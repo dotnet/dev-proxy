@@ -24,6 +24,8 @@ static class PluginServiceExtensions
     private static readonly Dictionary<string, PluginLoadContext> _pluginLoadContexts = [];
     private static readonly Lock _pluginLoadContextsLock = new();
 
+    private const string BuiltInPluginsPath = "~appFolder/plugins/DevProxy.Plugins.dll";
+
     public static IServiceCollection AddPlugins(
         this IServiceCollection services,
         IConfiguration configuration,
@@ -63,12 +65,12 @@ static class PluginServiceExtensions
             pluginReferences.Add(new()
             {
                 Name = "UrlDiscoveryPlugin",
-                PluginPath = "~appFolder/plugins/DevProxy.Plugins.dll"
+                PluginPath = BuiltInPluginsPath
             });
             pluginReferences.Add(new()
             {
                 Name = "PlainTextReporter",
-                PluginPath = "~appFolder/plugins/DevProxy.Plugins.dll"
+                PluginPath = BuiltInPluginsPath
             });
 
             globallyWatchedUrls.Clear();
@@ -106,10 +108,26 @@ static class PluginServiceExtensions
             // Load Handler Assembly if enabled
             var pluginLocation = Path.GetFullPath(Path.Combine(configFileDirectory, ProxyUtils.ReplacePathTokens(pluginRef.PluginPath.Replace('\\', Path.DirectorySeparatorChar))));
 
-            var pluginLoadContext = GetPluginLoadContext(pluginLocation);
-
             logger.LogDebug("Loading plugin {PluginName} from: {PluginLocation}", pluginRef.Name, pluginLocation);
-            var assembly = pluginLoadContext.LoadFromAssemblyName(new(Path.GetFileNameWithoutExtension(pluginLocation)));
+            Assembly assembly;
+            try
+            {
+                var pluginLoadContext = GetPluginLoadContext(pluginLocation);
+
+                assembly = pluginLoadContext.LoadFromAssemblyName(new(Path.GetFileNameWithoutExtension(pluginLocation)));
+            }
+            catch (Exception ex) when (IsBuiltInPluginsPath(pluginLocation))
+            {
+                if (string.IsNullOrWhiteSpace(pluginRef.Name))
+                {
+                    logger.LogError(ex, "Failed to load plugin {PluginName} from {PluginLocation}: {ErrorMessage}", pluginRef.Name, pluginLocation, ex.Message);
+                }
+                else
+                {
+                    logger.LogError(ex, "Failed to load plugin {PluginName} from {PluginLocation}: {ErrorMessage}. Docs: {DocsUrl}", pluginRef.Name, pluginLocation, ex.Message.TrimEnd().TrimEnd('.'), DocsLinks.Get(pluginRef.Name));
+                }
+                throw;
+            }
             var pluginUrlsList = pluginRef.UrlsToWatch?.Select(ConvertToRegex);
             HashSet<UrlToWatch>? pluginUrls = null;
 
@@ -132,7 +150,15 @@ static class PluginServiceExtensions
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Failed to load plugin {PluginName}: {ErrorMessage}", pluginRef.Name, ex.Message);
+                var docsLink = !string.IsNullOrWhiteSpace(pluginRef.Name) && DocsLinks.IsBuiltInPluginAssembly(assembly) ? DocsLinks.Get(pluginRef.Name) : null;
+                if (docsLink is null)
+                {
+                    logger.LogError(ex, "Failed to load plugin {PluginName}: {ErrorMessage}", pluginRef.Name, ex.Message);
+                }
+                else
+                {
+                    logger.LogError(ex, "Failed to load plugin {PluginName}: {ErrorMessage}. Docs: {DocsUrl}", pluginRef.Name, ex.Message.TrimEnd('.'), docsLink);
+                }
             }
         }
 
@@ -144,6 +170,13 @@ static class PluginServiceExtensions
             sp.GetServices<IPlugin>().OfType<IStdioPlugin>().ToList());
 
         return services;
+    }
+
+    private static bool IsBuiltInPluginsPath(string pluginLocation)
+    {
+        var builtInPluginsLocation = Path.GetFullPath(ProxyUtils.ReplacePathTokens(BuiltInPluginsPath.Replace('/', Path.DirectorySeparatorChar)));
+        var comparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        return string.Equals(pluginLocation, builtInPluginsLocation, comparison);
     }
 
     private static void RegisterPlugin(
@@ -166,7 +199,15 @@ static class PluginServiceExtensions
         // communicate through STDIO (JSON-RPC) rather than HTTP
         if (urlsToWatch.Count == 0 && !isStdioMode)
         {
-            logger.LogError("Plugin {PluginName} must have at least one URL to watch. Please add a URL to watch in the configuration file or use the --urls-to-watch option.", pluginRef.Name);
+            var docsLink = DocsLinks.ForPlugin(pluginType);
+            if (docsLink is null)
+            {
+                logger.LogError("Plugin {PluginName} must have at least one URL to watch. Please add a URL to watch in the configuration file or use the --urls-to-watch option.", pluginRef.Name);
+            }
+            else
+            {
+                logger.LogError("Plugin {PluginName} must have at least one URL to watch. Please add a URL to watch in the configuration file or use the --urls-to-watch option. Docs: {DocsUrl}", pluginRef.Name, docsLink);
+            }
             return;
         }
 
@@ -178,12 +219,7 @@ static class PluginServiceExtensions
             {
                 var plugin = (IPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, urlsToWatch) ??
                     throw new InvalidOperationException($"Failed to create instance of plugin type {pluginType}");
-                // we don't have a cancellation token right now, because this
-                // stage is synchronous, but if the implementation changes
-                // in the future then we won't need to change the interface
-#pragma warning disable VSTHRD002
-                plugin.InitializeAsync(new() { ServiceProvider = sp, IsProxyCommand = DevProxyCommand.IsRootCommand }, CancellationToken.None).Wait();
-#pragma warning restore VSTHRD002
+                InitializePlugin(plugin, sp, logger);
                 return plugin;
             });
             logger.LogDebug("Registered plugin {PluginName}.", pluginRef.Name);
@@ -197,15 +233,33 @@ static class PluginServiceExtensions
         {
             var plugin = (IPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, configSection, urlsToWatch) ??
                 throw new InvalidOperationException($"Failed to create instance of plugin type {pluginType}");
+            InitializePlugin(plugin, sp, logger);
+            return plugin;
+        });
+        logger.LogDebug("Registered plugin {PluginName}.", pluginRef.Name);
+    }
+
+    private static void InitializePlugin(IPlugin plugin, IServiceProvider serviceProvider, ILogger logger)
+    {
+        try
+        {
             // we don't have a cancellation token right now, because this
             // stage is synchronous, but if the implementation changes
             // in the future then we won't need to change the interface
 #pragma warning disable VSTHRD002
-            plugin.InitializeAsync(new() { ServiceProvider = sp, IsProxyCommand = DevProxyCommand.IsRootCommand }, CancellationToken.None).Wait();
+            plugin.InitializeAsync(new() { ServiceProvider = serviceProvider, IsProxyCommand = DevProxyCommand.IsRootCommand }, CancellationToken.None).Wait();
 #pragma warning restore VSTHRD002
-            return plugin;
-        });
-        logger.LogDebug("Registered plugin {PluginName}.", pluginRef.Name);
+        }
+        catch (Exception ex)
+        {
+            var docsLink = DocsLinks.ForPlugin(plugin.GetType());
+            if (docsLink is not null)
+            {
+                var message = (ex is AggregateException { InnerException: { } inner } ? inner.Message : ex.Message).TrimEnd('.');
+                logger.LogError("Failed to initialize plugin {PluginName}: {ErrorMessage}. Docs: {DocsUrl}", plugin.Name, message, docsLink);
+            }
+            throw;
+        }
     }
 
     internal static PluginLoadContext GetPluginLoadContext(string pluginLocation)
