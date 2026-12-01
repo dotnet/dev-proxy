@@ -458,4 +458,30 @@ public class OrphanedSystemProxyStateTests
             File.Delete(legacyPath);
         }
     }
+
+    [Fact]
+    public async Task RetiringRegistrations_LockedRecord_Throws()
+    {
+        var pid = Random.Shared.Next(int.MaxValue / 2, int.MaxValue);
+        var statePath = StateManager.GetInstanceStateFilePath(pid);
+        Assert.False(File.Exists(statePath));
+        var state = new ProxyInstanceState { Pid = pid, ProcessStartTime = DateTimeOffset.UnixEpoch, AsSystemProxy = true };
+        try
+        {
+            await StateManager.SaveStateAsync(state);
+
+            using (new FileStream(statePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                _ = await Assert.ThrowsAsync<IOException>(() => StateManager.LoadSystemProxyRegistrationsAsync());
+                _ = await Assert.ThrowsAsync<IOException>(() => StateManager.ClearSystemProxyFlagAsync(state));
+                _ = await Assert.ThrowsAsync<IOException>(() => StateManager.RetireOrphanedStateAsync(state));
+            }
+
+            Assert.Contains(await StateManager.LoadSystemProxyRegistrationsAsync(), s => s.Pid == pid);
+        }
+        finally
+        {
+            File.Delete(statePath);
+        }
+    }
 }

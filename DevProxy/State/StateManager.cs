@@ -277,6 +277,41 @@ internal static class StateManager
     }
 
     /// <summary>
+    /// Loads every state record that claims the system proxy, whether its process is alive
+    /// or not, without pruning any files. Unlike the other loaders, a record that exists but
+    /// can't be read (e.g. it's locked) throws instead of being skipped: retiring the
+    /// registrations after restoring the system proxy must not miss one, or it could later
+    /// change the restored settings again.
+    /// </summary>
+    public static async Task<List<ProxyInstanceState>> LoadSystemProxyRegistrationsAsync(CancellationToken cancellationToken = default)
+    {
+        var configFolder = GetConfigFolder();
+        if (!Directory.Exists(configFolder))
+        {
+            return [];
+        }
+
+        var registrations = new List<ProxyInstanceState>();
+        var seen = new HashSet<(int, DateTimeOffset?)>();
+
+        var stateFiles = Directory.GetFiles(configFolder, $"{StateFilePrefix}*{StateFileExtension}");
+        var legacyPath = GetStateFilePath();
+        var paths = File.Exists(legacyPath) ? [.. stateFiles, legacyPath] : stateFiles;
+
+        foreach (var filePath in paths)
+        {
+            var state = await ReadStateFromFileAsync(filePath, cancellationToken, propagateReadFailures: true);
+            if (state is { AsSystemProxy: true } &&
+                seen.Add((state.Pid, state.ProcessStartTime)))
+            {
+                registrations.Add(state);
+            }
+        }
+
+        return registrations;
+    }
+
+    /// <summary>
     /// Deletes the state file for a specific PID.
     /// Also cleans up the legacy state file if it belongs to this PID.
     /// </summary>
@@ -345,13 +380,14 @@ internal static class StateManager
     /// Records that the given instance no longer owns the system proxy, so stopping it or
     /// recovering after it crashes doesn't change the OS proxy settings. The on-disk record
     /// is re-read and only updated if it still describes the same instance, so a newer
-    /// instance that reused the PID keeps its own record.
+    /// instance that reused the PID keeps its own record. Throws if a record exists but
+    /// can't be read, so the caller doesn't assume the flag was cleared.
     /// </summary>
     public static async Task ClearSystemProxyFlagAsync(ProxyInstanceState expected, CancellationToken cancellationToken = default)
     {
         foreach (var filePath in new[] { GetInstanceStateFilePath(expected.Pid), GetStateFilePath() })
         {
-            var current = await ReadStateFromFileAsync(filePath, cancellationToken);
+            var current = await ReadStateFromFileAsync(filePath, cancellationToken, propagateReadFailures: true);
             if (current is { AsSystemProxy: true } &&
                 current.Pid == expected.Pid &&
                 current.ProcessStartTime == expected.ProcessStartTime)
@@ -519,11 +555,14 @@ internal static class StateManager
     /// Reads and deserializes a state file without verifying process liveness or
     /// pruning stale files. Returns null if the file doesn't exist or can't be
     /// parsed. Use this when the caller needs to inspect records of processes that
-    /// may no longer be alive (e.g. crash recovery).
+    /// may no longer be alive (e.g. crash recovery). With <paramref name="propagateReadFailures"/>,
+    /// a file that exists but can't be read throws instead of returning null; unparsable
+    /// content still returns null, because it can't become readable later.
     /// </summary>
     private static async Task<ProxyInstanceState?> ReadStateFromFileAsync(
         string filePath,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool propagateReadFailures = false)
     {
         if (!File.Exists(filePath))
         {
@@ -539,7 +578,7 @@ internal static class StateManager
         {
             return null;
         }
-        catch (IOException)
+        catch (IOException ex) when (!propagateReadFailures || ex is FileNotFoundException or DirectoryNotFoundException)
         {
             return null;
         }
@@ -553,7 +592,7 @@ internal static class StateManager
         CancellationToken cancellationToken,
         bool throwOnFailure = false)
     {
-        var current = await ReadStateFromFileAsync(filePath, cancellationToken);
+        var current = await ReadStateFromFileAsync(filePath, cancellationToken, propagateReadFailures: throwOnFailure);
         if (current is not null &&
             current.Pid == expected.Pid &&
             current.ProcessStartTime == expected.ProcessStartTime)

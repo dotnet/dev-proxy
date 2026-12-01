@@ -278,14 +278,16 @@ internal sealed class SystemProxyManager : ISystemProxyManager
 
     private static async Task RetireSystemProxyRegistrationsAsync()
     {
-        foreach (var state in (await StateManager.LoadAllStatesAsync()).Where(s => s.AsSystemProxy))
+        foreach (var state in await StateManager.LoadSystemProxyRegistrationsAsync())
         {
-            await StateManager.ClearSystemProxyFlagAsync(state);
-        }
-
-        foreach (var orphan in await StateManager.GetOrphanedSystemProxyStatesAsync())
-        {
-            await StateManager.RetireOrphanedStateAsync(orphan);
+            if (StateManager.IsInstanceAlive(state))
+            {
+                await StateManager.ClearSystemProxyFlagAsync(state);
+            }
+            else
+            {
+                await StateManager.RetireOrphanedStateAsync(state);
+            }
         }
     }
 
