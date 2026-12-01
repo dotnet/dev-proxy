@@ -961,10 +961,11 @@ sealed class DevProxyCommand : RootCommand
 
     private async Task ReconcileOrphanedSystemProxiesAsync(CancellationToken cancellationToken)
     {
-        // Announce the recovery before its first message, so the detached parent can echo
-        // everything it logs (e.g. proxy credentials that couldn't be restored) along with
-        // the summary.
-        var recoveryLogger = new FirstEntryAnnouncingLogger<SystemProxyManager>(
+        // Announce the recovery before its first message and mark every message it logs, so
+        // the detached parent can echo them (e.g. proxy credentials that couldn't be
+        // restored) along with the summary, even when the log level filters out the
+        // Information-level announcement and summary.
+        var recoveryLogger = new RecoveryLogger<SystemProxyManager>(
             _serviceProvider.GetRequiredService<ILogger<SystemProxyManager>>(),
             () => _logger.LogInformation("Restoring the system proxy " + CrashedInstanceRecoveryMarker + "..."));
         var reconciliation = await SystemProxyManager.ReconcileOrphanedSystemProxiesAsync(
@@ -992,7 +993,7 @@ sealed class DevProxyCommand : RootCommand
         }
     }
 
-    private sealed class FirstEntryAnnouncingLogger<T>(ILogger<T> inner, Action announce) : ILogger<T>
+    internal sealed class RecoveryLogger<T>(ILogger<T> inner, Action announce) : ILogger<T>
     {
         private bool _announced;
 
@@ -1011,7 +1012,8 @@ sealed class DevProxyCommand : RootCommand
                 _announced = true;
                 announce();
             }
-            inner.Log(logLevel, eventId, state, exception, formatter);
+            inner.Log(logLevel, eventId, state, exception,
+                (s, e) => $"{formatter(s, e)} (while restoring the system proxy {CrashedInstanceRecoveryMarker})");
         }
     }
 
