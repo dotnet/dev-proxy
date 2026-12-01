@@ -219,7 +219,7 @@ static class PluginServiceExtensions
             {
                 var plugin = (IPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, urlsToWatch) ??
                     throw new InvalidOperationException($"Failed to create instance of plugin type {pluginType}");
-                InitializePlugin(plugin, sp, logger);
+                InitializePlugin(plugin, sp);
                 return plugin;
             });
             logger.LogDebug("Registered plugin {PluginName}.", pluginRef.Name);
@@ -233,13 +233,13 @@ static class PluginServiceExtensions
         {
             var plugin = (IPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, configSection, urlsToWatch) ??
                 throw new InvalidOperationException($"Failed to create instance of plugin type {pluginType}");
-            InitializePlugin(plugin, sp, logger);
+            InitializePlugin(plugin, sp);
             return plugin;
         });
         logger.LogDebug("Registered plugin {PluginName}.", pluginRef.Name);
     }
 
-    private static void InitializePlugin(IPlugin plugin, IServiceProvider serviceProvider, ILogger logger)
+    private static void InitializePlugin(IPlugin plugin, IServiceProvider serviceProvider)
     {
         try
         {
@@ -256,6 +256,9 @@ static class PluginServiceExtensions
             if (docsLink is not null)
             {
                 var message = (ex is AggregateException { InnerException: { } inner } ? inner.Message : ex.Message).TrimEnd('.');
+                // Resolve the logger from the live provider; the one used during
+                // registration belongs to a provider that's already disposed.
+                var logger = serviceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("Plugins");
                 logger.LogError("Failed to initialize plugin {PluginName}: {ErrorMessage}. Docs: {DocsUrl}", plugin.Name, message, docsLink);
             }
             throw;
