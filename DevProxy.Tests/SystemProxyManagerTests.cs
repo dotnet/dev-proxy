@@ -342,6 +342,18 @@ public class SystemProxyResetDetectionTests
         Assert.Equal(2, exitCode);
     }
 
+    // Must be rejected before reset changes any system proxy settings
+    [Theory]
+    [InlineData("--output", "json", "system-proxy", "reset", "--force")]
+    [InlineData("--log-level", "debug", "system-proxy", "reset")]
+    [InlineData("-c", "devproxyrc.json", "system-proxy", "reset")]
+    public async Task RunResetStandalone_LeadingOptions_ReturnsUsageError(params string[] args)
+    {
+        var exitCode = await DevProxy.Commands.SystemProxyCommand.RunResetStandaloneAsync(args);
+
+        Assert.Equal(2, exitCode);
+    }
+
     [Theory]
     [InlineData("system-proxy", "reset")]
     [InlineData("system-proxy", "reset", "--force")]

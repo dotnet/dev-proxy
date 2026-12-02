@@ -578,7 +578,7 @@ sealed class DevProxyCommand : RootCommand
     internal static void WriteJsonParseErrors(ParseResult parseResult) =>
         WriteErrors(parseResult.Errors.Select(e => e.Message), json: true);
 
-    private static void WriteErrors(IEnumerable<string> errors, bool json)
+    internal static void WriteErrors(IEnumerable<string> errors, bool json)
     {
         // Usage errors must still be visible when normal logging is disabled,
         // for example by the jwt command or --log-level None.
