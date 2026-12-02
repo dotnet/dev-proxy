@@ -116,22 +116,16 @@ internal sealed class SystemProxyManager : IConfirmingSystemProxyManager
 
     public bool TryDisable() => Disable(() => Restore() != SystemProxyRestoreResult.Failed);
 
-    // Returns false when the system proxy may still point to Dev Proxy.
-    internal bool Disable(Func<bool> restore)
-    {
-        if (_savedSnapshotPaths.ContainsKey(_snapshotPath))
-        {
-            // The snapshot is gone or belongs to another process when 'system-proxy reset'
-            // already restored the settings or another instance took over. Restoring now
-            // would undo that, so leave the settings alone.
-            if (SystemProxySnapshotStore.Load(_snapshotPath)?.Pid != Environment.ProcessId)
-            {
-                return true;
-            }
-        }
+    // The snapshot is gone or belongs to another process when 'system-proxy reset'
+    // already restored the settings or another instance took over.
+    public bool OwnsRegistration =>
+        !_savedSnapshotPaths.ContainsKey(_snapshotPath) ||
+        SystemProxySnapshotStore.Load(_snapshotPath)?.Pid == Environment.ProcessId;
 
-        return restore();
-    }
+    // Returns false when the system proxy may still point to Dev Proxy.
+    internal bool Disable(Func<bool> restore) =>
+        // Restoring after a reset or takeover would undo it, so leave the settings alone.
+        !OwnsRegistration || restore();
 
     /// <summary>
     /// Puts back the OS proxy settings recorded before Dev Proxy registered itself, or turns

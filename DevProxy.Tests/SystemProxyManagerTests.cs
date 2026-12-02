@@ -168,6 +168,28 @@ public class SystemProxyManagerTests
     }
 
     [Fact]
+    public void SystemProxySession_RestartAfterTakeover_RegistersAgain()
+    {
+        var restarting = false;
+        var manager = new CountingSystemProxyManager();
+        var session = new SystemProxySession(() => restarting);
+
+        session.BeginRun();
+        var run = session.Track(manager);
+        run.Enable("127.0.0.1", 8000);
+        restarting = true;
+        run.Disable();
+        manager.OwnsRegistration = false;
+
+        restarting = false;
+        session.BeginRun();
+        session.Track(manager).Enable("127.0.0.1", 8000);
+
+        Assert.Equal(2, manager.EnableCount);
+        Assert.Equal(0, manager.DisableCount);
+    }
+
+    [Fact]
     public void SystemProxySession_RestartWithNewPort_AppliesNewEndpointWithoutDisabling()
     {
         var restarting = false;
@@ -342,6 +364,23 @@ public class SystemProxyManagerTests
     }
 
     [Fact]
+    public void RetainedSystemProxyBypass_AfterListenerStopsForRestart_SkipsRetainedEndpoint()
+    {
+        var restarting = false;
+        var session = new SystemProxySession(() => restarting);
+        var destination = new Uri("https://graph.microsoft.com/v1.0/me");
+        var devProxy = new WebProxy("http://127.0.0.1:8000");
+
+        session.BeginRun();
+        var run = session.Track(new CountingSystemProxyManager());
+        run.Enable("127.0.0.1", 8000);
+        restarting = true;
+        run.Disable();
+
+        Assert.Null(new RetainedSystemProxyBypass(devProxy, session).GetProxy(destination));
+    }
+
+    [Fact]
     public void RetainedSystemProxyBypass_AfterFailedPortChange_SkipsPreviousAndAttemptedEndpoints()
     {
         var restarting = false;
@@ -451,6 +490,7 @@ public class SystemProxyManagerTests
         }
 
         public bool DisableSucceeds { get; set; } = true;
+        public bool OwnsRegistration { get; set; } = true;
 
         public void Disable() => _ = TryDisable();
 

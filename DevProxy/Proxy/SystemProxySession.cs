@@ -23,6 +23,13 @@ internal interface IConfirmingSystemProxyManager : ISystemProxyManager
     /// have been removed.
     /// </summary>
     bool TryDisable();
+
+    /// <summary>
+    /// Returns false when this process registered the system proxy but no longer owns
+    /// the registration, for example after <c>system-proxy reset</c> or after another
+    /// instance took over.
+    /// </summary>
+    bool OwnsRegistration { get; }
 }
 
 /// <summary>
@@ -208,7 +215,10 @@ internal sealed class SystemProxySession(Func<bool> isRestarting)
         lock (_lock)
         {
             _claimedInCurrentRun = true;
-            if (string.Equals(_appliedEndpoint, endpoint, StringComparison.Ordinal))
+            // After a reset or takeover, register again rather than reporting a
+            // registration that now belongs to someone else.
+            if (string.Equals(_appliedEndpoint, endpoint, StringComparison.Ordinal) &&
+                manager.OwnsRegistration)
             {
                 return;
             }
@@ -233,6 +243,9 @@ internal sealed class SystemProxySession(Func<bool> isRestarting)
         {
             if (_registeredEndpoints.Count > 0 && isRestarting())
             {
+                // The listener is stopping, so requests made during shutdown, such as
+                // report flushes, must bypass the kept registration.
+                _claimedInCurrentRun = false;
                 return;
             }
 
