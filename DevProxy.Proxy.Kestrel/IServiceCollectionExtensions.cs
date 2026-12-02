@@ -36,9 +36,6 @@ public static class KestrelProxyServiceCollectionExtensions
             CertificateAuthority.CreateDefault(
                 sp.GetRequiredService<ILoggerFactory>().CreateLogger<CertificateAuthority>()));
         _ = services.AddSingleton(sp => sp.GetRequiredService<CertificateAuthority>().RootCertificate);
-        // Lets consumers built eagerly (e.g. CLI commands) defer loading/creating the root
-        // until they actually need it.
-        _ = services.AddSingleton(sp => new Lazy<X509Certificate2>(sp.GetRequiredService<X509Certificate2>));
 
         return services;
     }

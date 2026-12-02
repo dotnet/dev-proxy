@@ -62,6 +62,7 @@ public sealed class CertificateAuthority : IDisposable
     private readonly string _leafDirectory;
     private readonly ILogger _logger;
     private readonly Lazy<X509Certificate2> _root;
+    private bool _isRootPersisted;
     private readonly ConcurrentDictionary<string, X509Certificate2> _cache = new(StringComparer.OrdinalIgnoreCase);
 
     public CertificateAuthority(string rootPfxPath, string leafDirectory, ILogger? logger = null)
@@ -116,6 +117,23 @@ public sealed class CertificateAuthority : IDisposable
     /// <remarks>Loads or creates (and persists) the root on first access.</remarks>
     public X509Certificate2 RootCertificate => _root.Value;
 
+    /// <summary>Path of the PKCS#12 file that stores the root certificate and its private key.</summary>
+    public string RootCertificatePath => _rootPfxPath;
+
+    /// <summary>
+    /// Whether <see cref="RootCertificate"/> is stored on disk and will be reused by
+    /// subsequent runs. <c>false</c> when a newly generated root couldn't be saved.
+    /// </summary>
+    /// <remarks>Loads or creates (and persists) the root on first access.</remarks>
+    public bool IsRootPersisted
+    {
+        get
+        {
+            _ = RootCertificate;
+            return _isRootPersisted;
+        }
+    }
+
     public X509Certificate2 GetCertificateForHost(string host)
     {
         // Initialize the root first: creating a fresh root purges stale on-disk leaves,
@@ -146,6 +164,7 @@ public sealed class CertificateAuthority : IDisposable
             if (existing is not null)
             {
                 _logger.LogDebug("Loaded persisted root certificate from {Path}", _rootPfxPath);
+                _isRootPersisted = true;
                 return existing;
             }
 
@@ -210,6 +229,7 @@ public sealed class CertificateAuthority : IDisposable
 
             File.WriteAllBytes(_rootPfxPath, root.Export(X509ContentType.Pkcs12, string.Empty));
             _logger.LogInformation("Saved new root certificate to {Path}", _rootPfxPath);
+            _isRootPersisted = true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
