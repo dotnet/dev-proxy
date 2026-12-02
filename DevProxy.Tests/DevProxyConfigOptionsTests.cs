@@ -25,12 +25,11 @@ public class DevProxyConfigOptionsTests
     }
 
     [Fact]
-    public void ParseOptions_MultipleEnvValuesBeforeStdio_SelectsStdio()
+    public void ParseOptions_ReadsConfigFileAfterPluginSubcommand()
     {
         var options = new DevProxyConfigOptions();
-        options.ParseOptions(["--env", "A=1", "B=2", "stdio", "node", "server.js"]);
+        options.ParseOptions(["mocks", "from-http-responses", "r.http", "--mocks-file", "out.json", "-c", "mocks.json"]);
 
-        Assert.True(options.IsStdioMode);
-        Assert.Equal(new Dictionary<string, string> { ["A"] = "1", ["B"] = "2" }, options.Env);
+        Assert.Equal(Path.GetFullPath("mocks.json"), options.ConfigFile);
     }
 }
