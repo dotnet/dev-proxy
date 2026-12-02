@@ -191,7 +191,7 @@ public sealed class ProcessSmokeTests
                 {
                     File.Delete(logFile);
                 }
-                workDir.Delete(recursive: true);
+                DeleteWorkDir(workDir);
             }
         }
     }
@@ -302,7 +302,7 @@ public sealed class ProcessSmokeTests
                 {
                     File.Delete(logFile);
                 }
-                workDir.Delete(recursive: true);
+                DeleteWorkDir(workDir);
             }
         }
     }
@@ -371,7 +371,9 @@ public sealed class ProcessSmokeTests
                 await process.WaitForExitAsync(exitTimeout.Token);
 
                 // The parent has exited; if the daemon inherited our pipes, EOF never comes.
-                completed = await Task.WhenAny(eof, Task.Delay(TimeSpan.FromSeconds(15)));
+                using var eofTimeout = new CancellationTokenSource();
+                completed = await Task.WhenAny(eof, Task.Delay(TimeSpan.FromSeconds(15), eofTimeout.Token));
+                await eofTimeout.CancelAsync();
             }
             finally
             {
@@ -521,7 +523,7 @@ public sealed class ProcessSmokeTests
         }
         finally
         {
-            workDir.Delete(recursive: true);
+            DeleteWorkDir(workDir);
             // The host writes a timestamped log to the working dir's parent in some modes;
             // the temp dir delete above covers logs written under workDir. Best-effort.
         }
@@ -591,7 +593,7 @@ public sealed class ProcessSmokeTests
         }
         finally
         {
-            workDir.Delete(recursive: true);
+            DeleteWorkDir(workDir);
         }
     }
 
@@ -650,7 +652,7 @@ public sealed class ProcessSmokeTests
         }
         finally
         {
-            workDir.Delete(recursive: true);
+            DeleteWorkDir(workDir);
         }
     }
 
@@ -735,6 +737,31 @@ public sealed class ProcessSmokeTests
         }
     }
 
+    // On Windows, a killed process can keep its working directory in use for a moment after
+    // Kill returns, and descendants such as the stdio child can't be waited for.
+    private static void DeleteWorkDir(DirectoryInfo workDir)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (true)
+        {
+            workDir.Refresh();
+            if (!workDir.Exists)
+            {
+                return;
+            }
+
+            try
+            {
+                workDir.Delete(recursive: true);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(200);
+            }
+        }
+    }
+
     private static void StopHost(Process process)
     {
         try
@@ -766,7 +793,7 @@ public sealed class ProcessSmokeTests
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null)
         {
-            var candidate = Path.Combine(dir.FullName, "DevProxy", "bin", config, "net10.0", "devproxy.dll");
+            var candidate = Path.Combine(dir.FullName, "DevProxy", "bin", config, "net11.0", "devproxy.dll");
             if (File.Exists(candidate))
             {
                 return candidate;
