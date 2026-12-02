@@ -588,14 +588,6 @@ internal sealed class SystemProxyManager : ISystemProxyManager
     internal static Task<int?> FindLiveSystemProxyOwnerAsync(CancellationToken cancellationToken = default) =>
         FindLiveSystemProxyOwnerAsync(SystemProxySnapshotStore.DefaultPath, cancellationToken: cancellationToken);
 
-    /// <summary>
-    /// Finds the PID of a live process other than this one that owns the system proxy, so
-    /// this process can refuse to register as the system proxy. Ignoring this process
-    /// lets a hot reload register again. Returns null when no other live process owns it.
-    /// </summary>
-    internal static Task<int?> FindOtherLiveSystemProxyOwnerAsync(CancellationToken cancellationToken = default) =>
-        FindLiveSystemProxyOwnerAsync(SystemProxySnapshotStore.DefaultPath, Environment.ProcessId, cancellationToken);
-
     internal static async Task<int?> FindLiveSystemProxyOwnerAsync(string snapshotPath, int? ignoredPid = null, CancellationToken cancellationToken = default)
     {
         var snapshot = SystemProxySnapshotStore.Load(snapshotPath);

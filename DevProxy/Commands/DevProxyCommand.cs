@@ -603,10 +603,13 @@ sealed class DevProxyCommand : RootCommand
 
         // Only one instance can be the system proxy. This also runs on every hot reload,
         // so a reload doesn't take the system proxy over from an instance that registered
-        // while this one was restarting. Linux has no system proxy to register.
-        if (_proxyConfiguration.AsSystemProxy &&
-            (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()) &&
-            await SystemProxyManager.FindOtherLiveSystemProxyOwnerAsync(cancellationToken) is int systemProxyOwnerPid)
+        // while this one was restarting.
+        if (await FindBlockingSystemProxyOwnerAsync(
+                _proxyConfiguration.AsSystemProxy,
+                OperatingSystem.IsWindows() || OperatingSystem.IsMacOS(),
+                SystemProxySnapshotStore.DefaultPath,
+                Environment.ProcessId,
+                cancellationToken) is int systemProxyOwnerPid)
         {
             _logger.LogError("{SystemProxyOwned}", SystemProxyManager.FormatAlreadyOwnedError(systemProxyOwnerPid));
             return 1;
@@ -1024,6 +1027,23 @@ sealed class DevProxyCommand : RootCommand
             watchProcessTreeOption
         };
     }
+
+    /// <summary>
+    /// Finds the PID of another live process that owns the system proxy and so prevents
+    /// this one from registering as the system proxy. Ignores <paramref name="currentPid"/>
+    /// so a hot reload can register again. Returns null when nothing blocks startup:
+    /// this instance doesn't register as the system proxy, the platform has no system
+    /// proxy to register (Linux), or the owner is dead and left to orphan recovery.
+    /// </summary>
+    internal static Task<int?> FindBlockingSystemProxyOwnerAsync(
+        bool asSystemProxy,
+        bool platformRegistersSystemProxy,
+        string snapshotPath,
+        int currentPid,
+        CancellationToken cancellationToken) =>
+        asSystemProxy && platformRegistersSystemProxy
+            ? SystemProxyManager.FindLiveSystemProxyOwnerAsync(snapshotPath, currentPid, cancellationToken)
+            : Task.FromResult<int?>(null);
 
     // Shared by every startup recovery message so a detached parent can find them in the daemon's log.
     internal const string CrashedInstanceRecoveryMarker = "left by a crashed Dev Proxy instance";
