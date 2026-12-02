@@ -381,6 +381,31 @@ sealed class DevProxyCommand : RootCommand
         return exitCode;
     }
 
+    // Plugin commands only exist when the configuration that loads their
+    // plugin is selected, so they must accept the config file option.
+    // Options must follow the subcommand (see GetLeadingOptionsError) and
+    // ConfigFileOption isn't recursive, so add a recursive copy.
+    internal static void AddConfigFileOption(Command command, Action<OptionResult> validator)
+    {
+        static bool DeclaresConfigFile(Command c) =>
+            c.Options.Any(o => o.Name == ConfigFileOptionName || o.Aliases.Contains("-c")) ||
+            c.Subcommands.Any(DeclaresConfigFile);
+
+        if (DeclaresConfigFile(command))
+        {
+            return;
+        }
+
+        var option = new Option<string?>(ConfigFileOptionName, "-c")
+        {
+            HelpName = ConfigFileOption.HelpName,
+            Description = ConfigFileOption.Description,
+            Recursive = true
+        };
+        option.Validators.Add(validator);
+        command.Add(option);
+    }
+
     internal static Option<bool?> CreateInstallCertOption(Option<bool?> asSystemProxyOption, IProxyConfiguration proxyConfiguration)
     {
         var installCertOption = new Option<bool?>(InstallCertOptionName)
@@ -607,8 +632,7 @@ sealed class DevProxyCommand : RootCommand
 
     private void ConfigureCommand(DevProxyConfigOptions configOptions)
     {
-        ConfigFileOption.Validators.Clear();
-        ConfigFileOption.Validators.Add(input =>
+        void ValidateConfigFile(OptionResult input)
         {
             var filePath = configOptions.ConfigFile ?? ProxyUtils.ReplacePathTokens(input.Tokens[0].Value);
             if (string.IsNullOrEmpty(filePath))
@@ -620,7 +644,10 @@ sealed class DevProxyCommand : RootCommand
             {
                 input.AddError($"Configuration file '{filePath}' does not exist. Check the file path and try again.");
             }
-        });
+        }
+
+        ConfigFileOption.Validators.Clear();
+        ConfigFileOption.Validators.Add(ValidateConfigFile);
 
         var ipAddressOption = new Option<string?>(IpAddressOptionName)
         {
@@ -881,6 +908,7 @@ sealed class DevProxyCommand : RootCommand
         {
             var (plugin, command) = group.First();
             HelpDocs.Set(command, DocsLinks.ForPlugin(plugin.GetType()));
+            AddConfigFileOption(command, ValidateConfigFile);
             commands.Add(command);
             if (group.Count() > 1)
             {
@@ -1080,4 +1108,4 @@ sealed class DevProxyCommand : RootCommand
 
         await StateManager.SaveStateAsync(state);
     }
-}
+}

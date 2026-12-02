@@ -90,4 +90,29 @@ public class DevProxyCommandTests
             Assert.Contains($"devproxy {expectedCommandPath} [options]", error, StringComparison.Ordinal);
         }
     }
+
+    [Theory]
+    [InlineData("mocks", "from-http-responses", "r.http", "-c", "mocks.json")]
+    [InlineData("mocks", "--config-file", "mocks.json", "from-http-responses", "r.http")]
+    public void AddConfigFileOption_AcceptsConfigFileAfterPluginSubcommand(params string[] args)
+    {
+        var mocksCommand = new Command("mocks") { new Command("from-http-responses") { new Argument<string[]>("files") } };
+        DevProxyCommand.AddConfigFileOption(mocksCommand, _ => { });
+        var rootCommand = new RootCommand { mocksCommand };
+
+        var parseResult = rootCommand.Parse(args);
+
+        Assert.Empty(parseResult.Errors);
+        Assert.Equal("mocks.json", parseResult.GetValue<string?>(DevProxyCommand.ConfigFileOptionName));
+    }
+
+    [Fact]
+    public void AddConfigFileOption_KeepsPluginDeclaredOption()
+    {
+        var pluginOption = new Option<string>("--count", "-c");
+        var mocksCommand = new Command("mocks") { new Command("from-http-responses") { pluginOption } };
+        DevProxyCommand.AddConfigFileOption(mocksCommand, _ => { });
+
+        Assert.Empty(mocksCommand.Options);
+    }
 }

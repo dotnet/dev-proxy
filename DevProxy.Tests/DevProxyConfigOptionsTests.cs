@@ -23,4 +23,13 @@ public class DevProxyConfigOptionsTests
 
         Assert.Equal(expected, options.Discover);
     }
+
+    [Fact]
+    public void ParseOptions_ReadsConfigFileAfterPluginSubcommand()
+    {
+        var options = new DevProxyConfigOptions();
+        options.ParseOptions(["mocks", "from-http-responses", "r.http", "--mocks-file", "out.json", "-c", "mocks.json"]);
+
+        Assert.Equal(Path.GetFullPath("mocks.json"), options.ConfigFile);
+    }
 }
