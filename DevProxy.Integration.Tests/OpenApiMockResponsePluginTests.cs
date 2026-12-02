@@ -359,6 +359,31 @@ public sealed class OpenApiMockResponsePluginTests
         Assert.False(results[0].OriginReceived);
     }
 
+    [Theory]
+    [InlineData("{ \"status\": \"active\" }")]
+    [InlineData("{ \"name\": 42, \"status\": \"active\" }")]
+    [InlineData("{ \"name\": \"Megan Bowen\", \"status\": \"unknown\" }")]
+    public async Task LanguageModelResponseNotMatchingSchema_FallsBackToSchema(string response)
+    {
+        var client = new FakeLanguageModelClient(response);
+
+        var results = await GetAsync("/lm-schema", """
+            content:
+              application/json:
+                schema:
+                  type: object
+                  required: [name, status]
+                  properties:
+                    name: { type: string }
+                    status: { type: string, enum: [active, inactive] }
+            """, client);
+
+        var body = JsonNode.Parse(results[0].Body)!;
+        Assert.Equal("string", body["name"]!.GetValue<string>());
+        Assert.Equal("active", body["status"]!.GetValue<string>());
+        Assert.Equal(1, client.CompletionCount);
+    }
+
     [Fact]
     public async Task LanguageModelScalarWrapper_IsUnwrapped()
     {
