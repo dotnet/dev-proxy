@@ -64,7 +64,10 @@ static class ProxyHost
     }
 
     internal static WebApplication BuildApplication(
-        DevProxyConfigOptions options, ProcessEnvironment environment, HttpProxyEnvironment proxyEnvironment)
+        DevProxyConfigOptions options,
+        ProcessEnvironment environment,
+        HttpProxyEnvironment proxyEnvironment,
+        Action<IServiceCollection>? configureServices = null)
     {
         // Don't pass command-line args to WebApplication.CreateBuilder because:
         // 1. Dev Proxy uses System.CommandLine for CLI parsing, not ASP.NET Core's CommandLineConfigurationProvider
@@ -74,7 +77,7 @@ static class ProxyHost
         _ = builder.Configuration.ConfigureDevProxyConfig(options);
         try
         {
-            return BuildApplicationCore(builder, options, environment, proxyEnvironment);
+            return BuildApplicationCore(builder, options, environment, proxyEnvironment, configureServices);
         }
         catch
         {
@@ -86,7 +89,11 @@ static class ProxyHost
     }
 
     internal static WebApplication BuildApplicationCore(
-        WebApplicationBuilder builder, DevProxyConfigOptions options, ProcessEnvironment environment, HttpProxyEnvironment proxyEnvironment)
+        WebApplicationBuilder builder,
+        DevProxyConfigOptions options,
+        ProcessEnvironment environment,
+        HttpProxyEnvironment proxyEnvironment,
+        Action<IServiceCollection>? configureServices = null)
     {
         environment.Apply(builder.Configuration, options.Env);
         var changedProxyVariables = proxyEnvironment.GetChangedVariables();
@@ -94,6 +101,7 @@ static class ProxyHost
         _ = builder.Logging.ConfigureDevProxyLogging(builder.Configuration, options);
         var allowedOrigins = ApiSecurity.GetAllowedOrigins(builder.Configuration);
         _ = builder.Services.ConfigureDevProxyServices(builder.Configuration, options, allowedOrigins);
+        configureServices?.Invoke(builder.Services);
 
         var defaultApiPort = 8897;
         var apiPort = options.ApiPort ??

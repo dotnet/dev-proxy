@@ -14,8 +14,10 @@ using DevProxy.Logging;
 using DevProxy.Plugins.Mocking;
 using DevProxy.Proxy;
 using DevProxy.Proxy.Kestrel;
+using DevProxy.Proxy.Kestrel.Internal;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -137,6 +139,10 @@ public sealed class MemoryRetentionTests(ITestOutputHelper output)
         var options = new DevProxyConfigOptions();
         options.ParseOptions(args);
         var proxyEnvironment = new HttpProxyEnvironment();
+        // Starting the host creates the root and leaf certificates, so keep them in the
+        // temp folder instead of the user's Dev Proxy folder.
+        var rootCertPath = Path.Combine(configDir.FullName, "rootCert.pfx");
+        var leafCertDirectory = Path.Combine(configDir.FullName, "certificates");
 
         var generationRefs = new List<GenerationRefs>();
         try
@@ -144,7 +150,8 @@ public sealed class MemoryRetentionTests(ITestOutputHelper output)
             for (var generation = 1; generation <= generations; generation++)
             {
                 generationRefs.Add(await RunGenerationAsync(
-                    args, options, proxyEnvironment, configPath, origin.Host, generation, leakGenerations));
+                    args, options, proxyEnvironment, configPath, rootCertPath, leafCertDirectory,
+                    origin.Host, generation, leakGenerations));
             }
 
             await CollectUntilAsync(() => generationRefs.All(g => !g.IsAlive));
@@ -199,13 +206,24 @@ public sealed class MemoryRetentionTests(ITestOutputHelper output)
         DevProxyConfigOptions options,
         HttpProxyEnvironment proxyEnvironment,
         string configPath,
+        string rootCertPath,
+        string leafCertDirectory,
         string originHost,
         int generation,
         bool leakGeneration)
     {
         ConfigFileWatcher.Reset();
         using var environment = new ProcessEnvironment();
-        var app = ProxyHost.BuildApplication(options, environment, proxyEnvironment);
+        var app = ProxyHost.BuildApplication(
+            options,
+            environment,
+            proxyEnvironment,
+            services => services
+                .RemoveAll<CertificateAuthority>()
+                .AddSingleton(sp => new CertificateAuthority(
+                    rootCertPath,
+                    leafCertDirectory,
+                    sp.GetRequiredService<ILoggerFactory>().CreateLogger<CertificateAuthority>())));
         try
         {
             // Mirror the start-up steps of DevProxyCommand.InvokeAsync that set up plugins,
