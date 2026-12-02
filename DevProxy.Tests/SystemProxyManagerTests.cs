@@ -302,6 +302,33 @@ public class SystemProxySnapshotStoreTests
 
 public class SystemProxyResetDetectionTests
 {
+    [Fact]
+    public void Restore_UnreadableSnapshot_FailsAndKeepsIt()
+    {
+        var folder = Directory.CreateTempSubdirectory("devproxy-snapshot-");
+        try
+        {
+            var path = Path.Combine(folder.FullName, "system-proxy-backup.json");
+            SystemProxySnapshotStore.Save(path, new() { Pid = int.MaxValue, Windows = new() { ProxyEnable = 1, ProxyServer = "corp:8080" } });
+
+            using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.ThrowsAny<IOException>(() => SystemProxySnapshotStore.LoadOrThrowIfUnreadable(path));
+                // The snapshot is read before any system settings change, so this is safe to run.
+                if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())
+                {
+                    Assert.Equal(SystemProxyRestoreResult.Failed,
+                        new SystemProxyManager(NullLogger<SystemProxyManager>.Instance, path).Restore());
+                }
+            }
+
+            Assert.NotNull(SystemProxySnapshotStore.Load(path));
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
     [Theory]
     [InlineData("--bogus")]
     [InlineData("--output", "invalid")]

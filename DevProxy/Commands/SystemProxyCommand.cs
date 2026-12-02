@@ -90,22 +90,36 @@ sealed class SystemProxyCommand : Command
     {
         var (rootCommand, forceOption) = CreateStandaloneResetParser();
         var parseResult = rootCommand.Parse(args);
+        if (parseResult.Errors.Count > 0)
+        {
+            WriteParseErrors(parseResult);
+            return 2;
+        }
+
         var outputFormat = parseResult.GetValueOrDefault<OutputFormat?>(DevProxyCommand.OutputOptionName) ?? OutputFormat.Text;
         var logLevel = parseResult.GetValueOrDefault<LogLevel?>(DevProxyCommand.LogLevelOptionName) ?? LogLevel.Information;
 
         using var loggerFactory = CreateConsoleLoggerFactory(outputFormat, logLevel);
         var logger = loggerFactory.CreateLogger<SystemProxyCommand>();
-        if (parseResult.Errors.Count > 0)
-        {
-            foreach (var error in parseResult.Errors)
-            {
-                logger.LogError("{Message}", error.Message);
-            }
-            return 2;
-        }
-
         return await ResetCoreAsync(parseResult.GetValue(forceOption), outputFormat, logger,
             loggerFactory.CreateLogger<SystemProxyManager>(), CancellationToken.None);
+    }
+
+    // Usage errors must stay visible whatever --log-level requests, like in the full command tree.
+    private static void WriteParseErrors(ParseResult parseResult)
+    {
+        if (DevProxyCommand.IsJsonOutputRequested(parseResult))
+        {
+            DevProxyCommand.WriteJsonParseErrors(parseResult);
+            return;
+        }
+
+        using var loggerFactory = CreateConsoleLoggerFactory(OutputFormat.Text, LogLevel.Error);
+        var logger = loggerFactory.CreateLogger<SystemProxyCommand>();
+        foreach (var error in parseResult.Errors)
+        {
+            logger.LogError("{Message}", error.Message);
+        }
     }
 
     /// <summary>

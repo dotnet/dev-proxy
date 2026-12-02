@@ -136,7 +136,19 @@ internal sealed class SystemProxyManager : ISystemProxyManager
             return SystemProxyRestoreResult.NotSupported;
         }
 
-        var snapshot = SystemProxySnapshotStore.Load(_snapshotPath);
+        SystemProxySnapshot? snapshot;
+        try
+        {
+            snapshot = SystemProxySnapshotStore.LoadOrThrowIfUnreadable(_snapshotPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Falling back to turning the proxy off would lose the saved settings, so keep
+            // the snapshot and the registrations for a retry.
+            _logger.LogError(ex, "Couldn't read the saved system proxy settings in {Path}. Make sure no other program uses the file, then run 'devproxy system-proxy reset' again.", _snapshotPath);
+            return SystemProxyRestoreResult.Failed;
+        }
+
         bool succeeded;
         bool restoredPrevious;
         if (OperatingSystem.IsWindows())

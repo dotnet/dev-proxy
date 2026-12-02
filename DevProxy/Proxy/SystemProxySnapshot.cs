@@ -88,18 +88,44 @@ internal static class SystemProxySnapshotStore
 
     public static string DefaultPath => Path.Combine(StateManager.GetConfigFolder(), FileName);
 
+    /// <summary>
+    /// Loads the snapshot. Returns null when there's no snapshot, it's corrupt, or it can't be read.
+    /// </summary>
     public static SystemProxySnapshot? Load(string path)
     {
         try
         {
-            if (!File.Exists(path))
-            {
-                return null;
-            }
-
-            return JsonSerializer.Deserialize<SystemProxySnapshot>(File.ReadAllText(path));
+            return LoadOrThrowIfUnreadable(path);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Loads the snapshot. Returns null when there's no snapshot or it's corrupt, and throws
+    /// <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/> when it exists
+    /// but can't be read (e.g. another process locks it), so restoring doesn't mistake it for
+    /// a missing snapshot and discard the settings it holds.
+    /// </summary>
+    public static SystemProxySnapshot? LoadOrThrowIfUnreadable(string path)
+    {
+        string json;
+        try
+        {
+            json = File.ReadAllText(path);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<SystemProxySnapshot>(json);
+        }
+        catch (JsonException)
         {
             return null;
         }
