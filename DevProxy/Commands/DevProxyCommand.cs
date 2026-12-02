@@ -601,6 +601,17 @@ sealed class DevProxyCommand : RootCommand
 
         ConfigureFromOptions(parseResult);
 
+        // Only one instance can be the system proxy. This also runs on every hot reload,
+        // so a reload doesn't take the system proxy over from an instance that registered
+        // while this one was restarting. Linux has no system proxy to register.
+        if (_proxyConfiguration.AsSystemProxy &&
+            (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()) &&
+            await SystemProxyManager.FindOtherLiveSystemProxyOwnerAsync(cancellationToken) is int systemProxyOwnerPid)
+        {
+            _logger.LogError("{SystemProxyOwned}", SystemProxyManager.FormatAlreadyOwnedError(systemProxyOwnerPid));
+            return 1;
+        }
+
         var portConflict =
             await PortConflict.CheckAsync(PortKind.Proxy, _proxyConfiguration.IPAddress, _proxyConfiguration.Port, cancellationToken) ??
             await PortConflict.CheckAsync(PortKind.Api, _proxyConfiguration.ApiIpAddress, _proxyConfiguration.ApiPort, cancellationToken);

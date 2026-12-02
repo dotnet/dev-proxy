@@ -451,6 +451,46 @@ public class SystemProxyOwnerLookupTests
             folder.Delete(recursive: true);
         }
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FindLiveSystemProxyOwner_IgnoresGivenProcess(bool withSnapshot)
+    {
+        var folder = Directory.CreateTempSubdirectory("devproxy-owner-");
+        var statePath = StateManager.GetInstanceStateFilePath(Environment.ProcessId);
+        Assert.False(File.Exists(statePath));
+        try
+        {
+            // This process owns the system proxy, like an instance restarting for a hot reload.
+            var snapshotPath = Path.Combine(folder.FullName, "snapshot.json");
+            if (withSnapshot)
+            {
+                SystemProxySnapshotStore.Save(snapshotPath, new()
+                {
+                    Pid = Environment.ProcessId,
+                    ProcessStartTime = StateManager.GetCurrentProcessStartTime(),
+                });
+            }
+            else
+            {
+                await StateManager.SaveStateAsync(new()
+                {
+                    Pid = Environment.ProcessId,
+                    ProcessStartTime = StateManager.GetCurrentProcessStartTime(),
+                    AsSystemProxy = true,
+                });
+            }
+
+            Assert.Null(await SystemProxyManager.FindLiveSystemProxyOwnerAsync(snapshotPath, Environment.ProcessId));
+            Assert.Equal(Environment.ProcessId, await SystemProxyManager.FindLiveSystemProxyOwnerAsync(snapshotPath, Environment.ProcessId + 1));
+        }
+        finally
+        {
+            File.Delete(statePath);
+            folder.Delete(recursive: true);
+        }
+    }
 }
 
 [Collection("management-environment")]
