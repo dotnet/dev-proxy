@@ -211,6 +211,7 @@ sealed class ConfigCommand : Command
             };
             _ = Process.Start(cfgPsi);
         });
+        DevProxyCommand.AddConfigFileOption(configOpenCommand);
 
         var configValidateCommand = new Command("validate", "Validate a Dev Proxy configuration file without starting the proxy");
         var validateConfigFileOption = CreateValidateConfigFileOption();

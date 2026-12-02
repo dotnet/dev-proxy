@@ -48,6 +48,7 @@ sealed class OutdatedCommand : Command
             var outputFormat = parseResult.GetValueOrDefault<OutputFormat?>(DevProxyCommand.OutputOptionName) ?? OutputFormat.Text;
             await CheckVersionAsync(versionOnly, outputFormat);
         });
+        DevProxyCommand.AddConfigFileOption(this);
     }
 
     private async Task CheckVersionAsync(bool versionOnly, OutputFormat outputFormat)

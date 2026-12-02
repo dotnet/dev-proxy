@@ -341,7 +341,6 @@ sealed class DevProxyCommand : RootCommand
         IProxyConfiguration proxyConfiguration,
         IServiceProvider serviceProvider,
         UpdateNotification updateNotification,
-        DevProxyConfigOptions options,
         ILogger<DevProxyCommand> logger) : base($"Start Dev Proxy\n\nAPI:\n  Dev Proxy exposes an authenticated REST API for runtime management.\n  Use --api-port (default: {proxyConfiguration.ApiPort}) and --api-ip-address (default: 127.0.0.1).\n  The API bind address is independent of --ip-address.\n  Run 'devproxy status' for the API URL and token, or 'devproxy api show' for endpoints\n  ('devproxy api show --output json' includes request and response schemas).\n  Set the DEV_PROXY_API_TOKEN environment variable (at least 32 characters) to use a fixed API token instead of a generated one.")
     {
         _serviceProvider = serviceProvider;
@@ -351,7 +350,7 @@ sealed class DevProxyCommand : RootCommand
         _updateNotification = updateNotification;
         _logger = logger;
 
-        ConfigureCommand(options);
+        ConfigureCommand();
     }
 
     public async Task<int> InvokeAsync(string[] args, WebApplication app)
@@ -394,11 +393,12 @@ sealed class DevProxyCommand : RootCommand
         return exitCode;
     }
 
-    // Plugin commands only exist when the configuration that loads their
-    // plugin is selected, so they must accept the config file option.
-    // Options must follow the subcommand (see GetLeadingOptionsError) and
-    // ConfigFileOption isn't recursive, so add a recursive copy.
-    internal static void AddConfigFileOption(Command command, Action<OptionResult> validator)
+    // Subcommands that use the configuration, including plugin commands that
+    // only exist when the configuration that loads their plugin is selected,
+    // must accept the config file option. Options must follow the subcommand
+    // (see GetLeadingOptionsError) and ConfigFileOption isn't recursive, so
+    // add a recursive copy.
+    internal static void AddConfigFileOption(Command command)
     {
         static bool DeclaresConfigFile(Command c) =>
             c.Options.Any(o => o.Name == ConfigFileOptionName || o.Aliases.Contains("-c")) ||
@@ -415,8 +415,23 @@ sealed class DevProxyCommand : RootCommand
             Description = ConfigFileOption.Description,
             Recursive = true
         };
-        option.Validators.Add(validator);
+        option.Validators.Add(ValidateConfigFile);
         command.Add(option);
+    }
+
+    private static void ValidateConfigFile(OptionResult input)
+    {
+        var value = ProxyUtils.ReplacePathTokens(input.Tokens[0].Value);
+        if (string.IsNullOrEmpty(value))
+        {
+            return;
+        }
+
+        var filePath = Path.GetFullPath(value);
+        if (!File.Exists(filePath))
+        {
+            input.AddError($"Configuration file '{filePath}' does not exist. Check the file path and try again.");
+        }
     }
 
     internal static Option<bool?> CreateInstallCertOption(Option<bool?> asSystemProxyOption, IProxyConfiguration proxyConfiguration)
@@ -656,22 +671,8 @@ sealed class DevProxyCommand : RootCommand
         }
     }
 
-    private void ConfigureCommand(DevProxyConfigOptions configOptions)
+    private void ConfigureCommand()
     {
-        void ValidateConfigFile(OptionResult input)
-        {
-            var filePath = configOptions.ConfigFile ?? ProxyUtils.ReplacePathTokens(input.Tokens[0].Value);
-            if (string.IsNullOrEmpty(filePath))
-            {
-                return;
-            }
-
-            if (!File.Exists(filePath))
-            {
-                input.AddError($"Configuration file '{filePath}' does not exist. Check the file path and try again.");
-            }
-        }
-
         ConfigFileOption.Validators.Clear();
         ConfigFileOption.Validators.Add(ValidateConfigFile);
 
@@ -934,7 +935,7 @@ sealed class DevProxyCommand : RootCommand
         {
             var (plugin, command) = group.First();
             HelpDocs.Set(command, DocsLinks.ForPlugin(plugin.GetType()));
-            AddConfigFileOption(command, ValidateConfigFile);
+            AddConfigFileOption(command);
             commands.Add(command);
             _ = _pluginCommands.Add(command);
             if (group.Count() > 1)

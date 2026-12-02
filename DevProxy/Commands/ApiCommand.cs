@@ -33,6 +33,7 @@ sealed class ApiCommand : Command
             var outputFormat = parseResult.GetValueOrDefault<OutputFormat?>(DevProxyCommand.OutputOptionName) ?? OutputFormat.Text;
             PrintApiInfo(outputFormat);
         });
+        DevProxyCommand.AddConfigFileOption(apiShowCommand);
 
         var apiTokenCommand = new Command("token", """
             Print the API token of a running Dev Proxy instance.

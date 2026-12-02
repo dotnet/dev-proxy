@@ -92,18 +92,38 @@ public class DevProxyCommandTests
     }
 
     [Theory]
-    [InlineData("mocks", "from-http-responses", "r.http", "-c", "mocks.json")]
-    [InlineData("mocks", "--config-file", "mocks.json", "from-http-responses", "r.http")]
+    [InlineData("mocks", "from-http-responses", "r.http", "-c", "{0}")]
+    [InlineData("mocks", "--config-file", "{0}", "from-http-responses", "r.http")]
     public void AddConfigFileOption_AcceptsConfigFileAfterPluginSubcommand(params string[] args)
     {
-        var mocksCommand = new Command("mocks") { new Command("from-http-responses") { new Argument<string[]>("files") } };
-        DevProxyCommand.AddConfigFileOption(mocksCommand, _ => { });
-        var rootCommand = new RootCommand { mocksCommand };
+        var configFile = Path.GetTempFileName();
+        try
+        {
+            var mocksCommand = new Command("mocks") { new Command("from-http-responses") { new Argument<string[]>("files") } };
+            DevProxyCommand.AddConfigFileOption(mocksCommand);
+            var rootCommand = new RootCommand { mocksCommand };
 
-        var parseResult = rootCommand.Parse(args);
+            var parseResult = rootCommand.Parse([.. args.Select(a => a == "{0}" ? configFile : a)]);
 
-        Assert.Empty(parseResult.Errors);
-        Assert.Equal("mocks.json", parseResult.GetValue<string?>(DevProxyCommand.ConfigFileOptionName));
+            Assert.Empty(parseResult.Errors);
+            Assert.Equal(configFile, parseResult.GetValue<string?>(DevProxyCommand.ConfigFileOptionName));
+        }
+        finally
+        {
+            File.Delete(configFile);
+        }
+    }
+
+    [Fact]
+    public void AddConfigFileOption_RejectsMissingConfigFile()
+    {
+        var command = new Command("open");
+        DevProxyCommand.AddConfigFileOption(command);
+        var rootCommand = new RootCommand { new Command("config") { command } };
+
+        var parseResult = rootCommand.Parse(["config", "open", "-c", "missing-devproxyrc.json"]);
+
+        Assert.Contains(parseResult.Errors, e => e.Message.Contains("does not exist", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -111,7 +131,7 @@ public class DevProxyCommandTests
     {
         var pluginOption = new Option<string>("--count", "-c");
         var mocksCommand = new Command("mocks") { new Command("from-http-responses") { pluginOption } };
-        DevProxyCommand.AddConfigFileOption(mocksCommand, _ => { });
+        DevProxyCommand.AddConfigFileOption(mocksCommand);
 
         Assert.Empty(mocksCommand.Options);
     }
