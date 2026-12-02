@@ -197,8 +197,10 @@ internal sealed class StopCommand : Command
         }
     }
 
+    // Match the process identity rather than StartedAt, which changes when the instance
+    // restarts its host after a config reload.
     internal static ProxyInstanceState? FindKeptSystemProxyRecord(IEnumerable<ProxyInstanceState> orphans, ProxyInstanceState stopped) =>
-        orphans.FirstOrDefault(o => o.Pid == stopped.Pid && o.StartedAt == stopped.StartedAt);
+        orphans.FirstOrDefault(o => o.Pid == stopped.Pid && o.ProcessStartTime == stopped.ProcessStartTime);
 
     private static async Task<int> ForceStopAsync(ProxyInstanceState state, StopReporter reporter, CancellationToken cancellationToken)
     {
