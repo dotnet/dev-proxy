@@ -107,7 +107,7 @@ Code: `DevProxy/Proxy/RootCertificateTrust.cs` → installs the **public** cert 
 | 2.1 | Open `certmgr.msc` → **Trusted Root Certification Authorities → Certificates**. Search for a Dev Proxy cert | None present (clean machine) | ☐ | |
 | 2.2 | In the disposable environment, use the default launch with `--install-cert true`; omit `--detach` only if testing a prompt | CLI reports the cert was trusted; record the certificate fingerprint | ☐ | |
 | 2.3 | Refresh `certmgr.msc` | A Dev Proxy root cert now appears under current-user Trusted Root | ☐ | |
-| 2.4 | With proxy running + watching a host, `curl --proxy http://127.0.0.1:<boundPort> https://<watched-host>/` **without** `-k` (or explicitly configure Edge/Chrome to use the proxy) | Succeeds, no cert warning → MITM is trusted | ☐ | |
+| 2.4 | With proxy running + watching a host, `curl.exe --proxy http://127.0.0.1:<boundPort> https://<watched-host>/` **without** `-k` (or explicitly configure Edge/Chrome to use the proxy) | Succeeds, no cert warning → MITM is trusted | ☐ | |
 | 2.5 | Stop the owned proxy with `devproxy stop --pid <PID>`. Run `devproxy cert remove` with the same private certificate path in the disposable environment | CLI reports removal | ☐ | |
 | 2.6 | Refresh `certmgr.msc` | Dev Proxy root cert is gone | ☐ | |
 | 2.7 | Repeat the step 2.2 launch; confirm a **new** root is minted + trusted and HTTPS still works | Regenerate-on-trust works; record the new fingerprint for cleanup | ☐ | |
