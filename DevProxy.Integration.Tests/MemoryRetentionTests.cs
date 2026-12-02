@@ -239,7 +239,13 @@ public sealed class MemoryRetentionTests(ITestOutputHelper output)
             {
                 Assert.True(attempt < 10, $"Generation {generation} didn't restart after the config file changed.");
                 await File.WriteAllTextAsync(configPath, ConfigFile(originHost, generation * 100 + attempt));
-                _ = await Task.WhenAny(stopping.Task, Task.Delay(TimeSpan.FromSeconds(3)));
+                try
+                {
+                    await stopping.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                }
+                catch (TimeoutException)
+                {
+                }
             }
             Assert.True(ConfigFileWatcher.IsRestarting);
 
@@ -333,9 +339,11 @@ public sealed class MemoryRetentionTests(ITestOutputHelper output)
 #else
             "Release";
 #endif
+        // The test assembly targets the same framework as the host, so reuse its output folder name.
+        var targetFramework = Path.GetFileName(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory));
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            var candidate = Path.Combine(dir.FullName, "DevProxy", "bin", config, "net10.0", "plugins", "DevProxy.Plugins.dll");
+            var candidate = Path.Combine(dir.FullName, "DevProxy", "bin", config, targetFramework, "plugins", "DevProxy.Plugins.dll");
             if (File.Exists(candidate))
             {
                 return candidate;
