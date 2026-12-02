@@ -17,6 +17,12 @@ internal interface IConfirmingSystemProxyManager : ISystemProxyManager
     /// have been applied.
     /// </summary>
     bool TryEnable(string? ipAddress, int port);
+
+    /// <summary>
+    /// Removes Dev Proxy as the system proxy. Returns false when the settings may not
+    /// have been removed.
+    /// </summary>
+    bool TryDisable();
 }
 
 /// <summary>
@@ -46,6 +52,10 @@ internal interface IConfirmingSystemProxyManager : ISystemProxyManager
 ///         own transport, such as Azure.Identity token requests (for example, from the
 ///         API Center plugins), still use the OS proxy and can reach the stopped listener
 ///         until the new run binds.</item>
+///   <item>When removing the registration fails, the session keeps it and retries in
+///         <see cref="Release"/>. Until then, <see cref="HasRegistration"/> keeps the
+///         instance state marked as the system proxy so <c>stop --force</c> and orphan
+///         recovery can still clean it up.</item>
 ///   <item>When applying a changed endpoint fails, the OS can keep pointing at the
 ///         previous run's stopped endpoint until a later run applies it or the process
 ///         exits. The bypass keeps covering that endpoint in the meantime.</item>
@@ -77,6 +87,21 @@ internal sealed class SystemProxySession(Func<bool> isRestarting)
             lock (_lock)
             {
                 return _appliedEndpoint;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Returns true when the system proxy may still point to Dev Proxy, including a
+    /// registration kept because removing it failed.
+    /// </summary>
+    public bool HasRegistration
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _registeredEndpoints.Count > 0;
             }
         }
     }
@@ -144,31 +169,37 @@ internal sealed class SystemProxySession(Func<bool> isRestarting)
                 return;
             }
 
-            _currentManager.Disable();
-            _appliedEndpoint = null;
-            _registeredEndpoints.Clear();
+            _ = TryRelease(_currentManager);
         }
     }
 
     /// <summary>
     /// Releases the system proxy if it's still registered. Call after the restart loop
-    /// ends, when the host that registered it has already been disposed.
+    /// ends, when the host that registered it has already been disposed. Returns false
+    /// when the system proxy may still point to Dev Proxy.
     /// </summary>
-    public void Release(ISystemProxyManager manager)
+    public bool Release(IConfirmingSystemProxyManager manager)
     {
         ArgumentNullException.ThrowIfNull(manager);
 
         lock (_lock)
         {
-            if (_registeredEndpoints.Count == 0)
-            {
-                return;
-            }
-
-            manager.Disable();
-            _appliedEndpoint = null;
-            _registeredEndpoints.Clear();
+            return _registeredEndpoints.Count == 0 || TryRelease(manager);
         }
+    }
+
+    // Forgets the registration only once removing it succeeded, so a failed attempt
+    // keeps it for a later retry and for cleanup by other processes.
+    private bool TryRelease(IConfirmingSystemProxyManager manager)
+    {
+        if (!manager.TryDisable())
+        {
+            return false;
+        }
+
+        _appliedEndpoint = null;
+        _registeredEndpoints.Clear();
+        return true;
     }
 
     private void Enable(IConfirmingSystemProxyManager manager, string? ipAddress, int port)
@@ -205,9 +236,7 @@ internal sealed class SystemProxySession(Func<bool> isRestarting)
                 return;
             }
 
-            manager.Disable();
-            _appliedEndpoint = null;
-            _registeredEndpoints.Clear();
+            _ = TryRelease(manager);
         }
     }
 

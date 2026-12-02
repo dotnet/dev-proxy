@@ -1102,10 +1102,13 @@ sealed class DevProxyCommand : RootCommand
             ProcessStartTime = StateManager.GetCurrentProcessStartTime(),
             ConfigFile = _proxyConfiguration.ConfigFile,
             Port = _proxyConfiguration.Port,
-            AsSystemProxy = _proxyConfiguration.AsSystemProxy,
+            // Also report a registration kept because removing it failed, so stop --force
+            // and orphan recovery can still clean it up.
+            AsSystemProxy = _proxyConfiguration.AsSystemProxy ||
+                _app?.Services.GetService<SystemProxySession>()?.HasRegistration == true,
             SuppressTokenOutput = !ApiSecurity.ShouldDisplayToken
         };
 
         await StateManager.SaveStateAsync(state);
     }
-}
+}

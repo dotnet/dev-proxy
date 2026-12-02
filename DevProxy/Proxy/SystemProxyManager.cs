@@ -65,16 +65,21 @@ internal sealed class SystemProxyManager(ILogger<SystemProxyManager> logger) : I
         return true;
     }
 
-    public void Disable()
+    public void Disable() => _ = TryDisable();
+
+    public bool TryDisable()
     {
         if (OperatingSystem.IsWindows())
         {
-            DisableWindows();
+            return DisableWindows();
         }
-        else if (OperatingSystem.IsMacOS())
+
+        if (OperatingSystem.IsMacOS())
         {
-            _ = RunToggleScript("off");
+            return RunToggleScript("off");
         }
+
+        return true;
     }
 
     [SupportedOSPlatform("windows")]
@@ -102,22 +107,25 @@ internal sealed class SystemProxyManager(ILogger<SystemProxyManager> logger) : I
     }
 
     [SupportedOSPlatform("windows")]
-    private void DisableWindows()
+    private bool DisableWindows()
     {
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(InternetSettingsKey, writable: true);
             if (key is null)
             {
-                return;
+                // Without the key, no system proxy is configured.
+                return true;
             }
 
             key.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
             NotifyWinInetSettingsChanged();
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
             logger.LogError(ex, "Failed to clear the system proxy via the Windows registry.");
+            return false;
         }
     }
 

@@ -116,6 +116,54 @@ public class SystemProxyManagerTests
     }
 
     [Fact]
+    public void SystemProxySession_FailedReleaseUnclaimed_KeepsRegistrationForFinalCleanup()
+    {
+        var restarting = false;
+        var manager = new CountingSystemProxyManager();
+        var session = new SystemProxySession(() => restarting);
+
+        session.BeginRun();
+        session.Track(manager).Enable("127.0.0.1", 8000);
+        restarting = true;
+        session.Track(manager).Disable();
+        restarting = false;
+
+        manager.DisableSucceeds = false;
+        session.BeginRun();
+        _ = session.Track(manager);
+        session.ReleaseUnclaimed();
+
+        Assert.Equal(1, manager.DisableCount);
+        Assert.True(session.HasRegistration);
+
+        var failedCleanup = new CountingSystemProxyManager { DisableSucceeds = false };
+        Assert.False(session.Release(failedCleanup));
+        Assert.True(session.HasRegistration);
+
+        var cleanup = new CountingSystemProxyManager();
+        Assert.True(session.Release(cleanup));
+        Assert.Equal(1, cleanup.DisableCount);
+        Assert.False(session.HasRegistration);
+    }
+
+    [Fact]
+    public void SystemProxySession_FailedDisableOnStop_KeepsRegistrationForFinalCleanup()
+    {
+        var manager = new CountingSystemProxyManager { DisableSucceeds = false };
+        var session = new SystemProxySession(() => false);
+
+        session.BeginRun();
+        session.Track(manager).Enable("127.0.0.1", 8000);
+        session.Track(manager).Disable();
+
+        Assert.True(session.HasRegistration);
+
+        var cleanup = new CountingSystemProxyManager();
+        Assert.True(session.Release(cleanup));
+        Assert.Equal(1, cleanup.DisableCount);
+    }
+
+    [Fact]
     public void SystemProxySession_FailedEnable_RetriesOnRestartAndStillCleansUp()
     {
         var restarting = false;
@@ -289,6 +337,14 @@ public class SystemProxyManagerTests
             return EnableSucceeds;
         }
 
-        public void Disable() => DisableCount++;
+        public bool DisableSucceeds { get; set; } = true;
+
+        public void Disable() => _ = TryDisable();
+
+        public bool TryDisable()
+        {
+            DisableCount++;
+            return DisableSucceeds;
+        }
     }
 }

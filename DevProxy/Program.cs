@@ -576,9 +576,11 @@ do
 } while (shouldRestart);
 
 // Don't leave the system proxy pointing at Dev Proxy when a restart failed.
-systemProxySession.Release(new SystemProxyManager(NullLogger<SystemProxyManager>.Instance));
+var systemProxyReleased = systemProxySession.Release(new SystemProxyManager(NullLogger<SystemProxyManager>.Instance));
 
-if (DevProxyCommand.IsRootCommand)
+// When removing the system proxy failed, keep the instance state so orphan recovery
+// can remove it later.
+if (DevProxyCommand.IsRootCommand && systemProxyReleased)
 {
     await StateManager.DeleteStateAsync();
 }
