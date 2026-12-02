@@ -62,8 +62,10 @@ sealed class DevProxyCommand : RootCommand
     private static bool _hasGlobalOptionsResolved;
     private static bool _isStdioCommandResolved;
     private static bool _isJwtCommandResolved;
+    private static bool _isCertExportCommandResolved;
     private static bool _isRootCommandResolved;
     private static bool _isConfigValidateCommandResolved;
+    private static bool _isSystemProxyResetCommandResolved;
     private static bool _isPluginCommandResolved;
     private static bool _isDetachedModeResolved;
     private static bool _isInternalDaemonResolved;
@@ -159,6 +161,56 @@ sealed class DevProxyCommand : RootCommand
         }
     }
 
+    public static bool IsCertExportCommand
+    {
+        get
+        {
+            if (_isCertExportCommandResolved)
+            {
+                return field;
+            }
+
+            field = IsCertExportInvocation(Environment.GetCommandLineArgs()[1..]);
+            _isCertExportCommandResolved = true;
+            return field;
+        }
+    }
+
+    // Logging is configured before plugins register their options and commands, so this only
+    // recognizes invocations that parse as cert export using built-in options alone. Anything
+    // else (e.g. a plugin option or command) is left to CertCommand, which reroutes logging
+    // once the full command line is parsed.
+    internal static bool IsCertExportInvocation(string[] args)
+    {
+        var exportCommand = new Command("export") { TreatUnmatchedTokensAsErrors = false };
+        var rootCommand = new RootCommand
+        {
+            new Command("cert") { exportCommand },
+            new Option<string?>(ConfigFileOptionName, "-c")
+        };
+        // The install-cert validator only adds parse errors, which don't affect command detection
+        rootCommand.AddOptions(CreateRootOptions(new ProxyConfiguration(new ConfigurationBuilder().Build(), isCi: false)));
+
+        var parseResult = rootCommand.Parse(args);
+        if (parseResult.CommandResult.Command != exportCommand ||
+            parseResult.CommandResult.Parent is not CommandResult certResult)
+        {
+            return false;
+        }
+
+        // Every token before export must be cert or a built-in option and its values.
+        // Export options are validated by the real parse.
+        var recognizedTokens = parseResult.RootCommandResult.Children
+            .Concat(certResult.Children)
+            .OfType<OptionResult>()
+            .SelectMany(o => o.IdentifierToken is null ? o.Tokens : o.Tokens.Prepend(o.IdentifierToken))
+            .Append(certResult.IdentifierToken)
+            .ToHashSet();
+        return parseResult.Tokens
+            .TakeWhile(t => !ReferenceEquals(t, parseResult.CommandResult.IdentifierToken))
+            .All(recognizedTokens.Contains);
+    }
+
     public static bool IsConfigValidateCommand
     {
         get
@@ -171,6 +223,23 @@ sealed class DevProxyCommand : RootCommand
             var args = Environment.GetCommandLineArgs();
             field = IsValidateInvocation(args.Skip(1).ToArray());
             _isConfigValidateCommandResolved = true;
+            return field;
+        }
+    }
+
+    public static bool IsSystemProxyResetCommand
+    {
+        get
+        {
+            if (_isSystemProxyResetCommandResolved)
+            {
+                return field;
+            }
+
+            var args = Environment.GetCommandLineArgs();
+            field = SystemProxyCommand.IsResetInvocation(args.Skip(1).ToArray()) &&
+                !args.Any(arg => helpOptions.Contains(arg));
+            _isSystemProxyResetCommandResolved = true;
             return field;
         }
     }
@@ -503,6 +572,15 @@ sealed class DevProxyCommand : RootCommand
         {
             throw new InvalidOperationException("WebApplication instance is not set. Please provide it when invoking the command.");
         }
+
+        // Recover from a system-proxy registration left behind by a previous instance
+        // that crashed. This runs only once the command line resolved to starting the
+        // proxy, so other commands, including plugin commands, don't change the OS proxy
+        // settings. It must run before anything that loads instance state, which prunes
+        // the stale records it depends on. Detached daemons run it too, because only the
+        // daemon knows whether the command line resolved to starting the proxy. The
+        // parent process that spawned them echoes the outcome from the daemon's log.
+        await ReconcileOrphanedSystemProxiesAsync(cancellationToken);
         // Environment overrides from config and --env are applied by now, so this
         // validates and pins the effective token before anything reads it.
         if (!ApiSecurity.TryInitializeToken(out var tokenError))
@@ -646,6 +724,63 @@ sealed class DevProxyCommand : RootCommand
             }
         });
 
+        var options = CreateRootOptions(_proxyConfiguration);
+        options.Add(ConfigFileOption);
+        options.AddRange(_plugins
+            .SelectMany(p => p.GetOptions())
+            // remove duplicates by comparing the option names
+            .GroupBy(o => o.Name)
+            .Select(g => g.First()));
+        this.AddOptions(options.OrderByName());
+
+        var commands = new List<Command>
+        {
+            ActivatorUtilities.CreateInstance<ApiCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<MsGraphDbCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<ConfigCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<OutdatedCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<JwtCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<CertCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<StdioCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<StatusCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<StopCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<SystemProxyCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<LogsCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<ValidateCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<PluginCommand>(_serviceProvider)
+        };
+        var pluginCommands = _plugins.SelectMany(p => p.GetCommands().Select(c => (Plugin: p, Command: c)));
+        foreach (var group in pluginCommands.GroupBy(pc => pc.Command.Name))
+        {
+            var (plugin, command) = group.First();
+            HelpDocs.Set(command, DocsLinks.ForPlugin(plugin.GetType()));
+            commands.Add(command);
+            if (group.Count() > 1)
+            {
+                _logger.LogWarning(
+                    "Multiple plugins register the '{CommandName}' command. Only the first registration will be used",
+                    command.Name);
+            }
+        }
+        this.AddCommands(commands.OrderByName());
+
+        HelpExamples.Add(this, [
+            ("devproxy", "Start with default config"),
+            ("devproxy -c myconfig.json", "Start with custom config"),
+            ("devproxy -u \"https://api.example.com/*\"", "Watch specific URLs"),
+            ("devproxy --port 9000 --record", "Custom port, record requests"),
+        ]);
+        HelpExamples.Install(this);
+
+        DevProxyHelpAction.Install(this);
+
+        SetAction(InvokeAsync);
+    }
+
+    // Root options except --config-file, whose validator depends on the parsed config options.
+    // Shared with IsCertExportInvocation so it consumes option values exactly like the real parser.
+    private static List<Option> CreateRootOptions(IProxyConfiguration proxyConfiguration)
+    {
         var ipAddressOption = new Option<string?>(IpAddressOptionName)
         {
             Description = "The IP address for the proxy to bind to",
@@ -760,7 +895,7 @@ sealed class DevProxyCommand : RootCommand
             HelpName = "true|false"
         };
 
-        var installCertOption = CreateInstallCertOption(asSystemProxyOption, _proxyConfiguration);
+        var installCertOption = CreateInstallCertOption(asSystemProxyOption, proxyConfiguration);
 
         var timeoutOption = new Option<long?>(TimeoutOptionName, "-t")
         {
@@ -852,12 +987,11 @@ sealed class DevProxyCommand : RootCommand
             Recursive = true
         };
 
-        var options = new List<Option>
+        return new List<Option>
         {
             apiPortOption,
             apiIpAddressOption,
             asSystemProxyOption,
-            ConfigFileOption,
             detachedOption,
             discoverOption,
             envOption,
@@ -878,54 +1012,67 @@ sealed class DevProxyCommand : RootCommand
             watchProcessNamesOption,
             watchProcessTreeOption
         };
-        options.AddRange(_plugins
-            .SelectMany(p => p.GetOptions())
-            // remove duplicates by comparing the option names
-            .GroupBy(o => o.Name)
-            .Select(g => g.First()));
-        this.AddOptions(options.OrderByName());
+    }
 
-        var commands = new List<Command>
+    // Shared by every startup recovery message so a detached parent can find them in the daemon's log.
+    internal const string CrashedInstanceRecoveryMarker = "left by a crashed Dev Proxy instance";
+
+    private async Task ReconcileOrphanedSystemProxiesAsync(CancellationToken cancellationToken)
+    {
+        // Announce the recovery before its first message and mark every message it logs, so
+        // the detached parent can echo them (e.g. proxy credentials that couldn't be
+        // restored) along with the summary, even when the log level filters out the
+        // Information-level announcement and summary.
+        var recoveryLogger = new RecoveryLogger<SystemProxyManager>(
+            _serviceProvider.GetRequiredService<ILogger<SystemProxyManager>>(),
+            () => _logger.LogInformation("Restoring the system proxy " + CrashedInstanceRecoveryMarker + "..."));
+        var reconciliation = await SystemProxyManager.ReconcileOrphanedSystemProxiesAsync(
+            recoveryLogger, cancellationToken);
+        if (reconciliation.Outcome is SystemProxyManager.OrphanRestoreOutcome.Failed)
         {
-            ActivatorUtilities.CreateInstance<ApiCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<MsGraphDbCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<ConfigCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<OutdatedCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<JwtCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<CertCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<StdioCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<StatusCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<StopCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<LogsCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<ValidateCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<PluginCommand>(_serviceProvider)
-        };
-        var pluginCommands = _plugins.SelectMany(p => p.GetCommands().Select(c => (Plugin: p, Command: c)));
-        foreach (var group in pluginCommands.GroupBy(pc => pc.Command.Name))
+            _logger.LogError(
+                "Couldn't restore the system proxy " + CrashedInstanceRecoveryMarker + " (PID: {Pids}). Run 'devproxy system-proxy reset' or see https://go.devproxy.net?go=proxy-reset.",
+                string.Join(", ", reconciliation.OrphanedPids));
+            return;
+        }
+
+        foreach (var pid in reconciliation.OrphanedPids)
         {
-            var (plugin, command) = group.First();
-            HelpDocs.Set(command, DocsLinks.ForPlugin(plugin.GetType()));
-            commands.Add(command);
-            if (group.Count() > 1)
+            if (reconciliation.Outcome is SystemProxyManager.OrphanRestoreOutcome.Restored)
             {
-                _logger.LogWarning(
-                    "Multiple plugins register the '{CommandName}' command. Only the first registration will be used",
-                    command.Name);
+                _logger.LogInformation("Recovered system proxy " + CrashedInstanceRecoveryMarker + " (PID: {Pid}).", pid);
+            }
+            else
+            {
+                _logger.LogInformation(
+                    "Removed stale system-proxy registration " + CrashedInstanceRecoveryMarker + " (PID: {Pid}) while keeping the current system proxy owner unchanged.",
+                    pid);
             }
         }
-        this.AddCommands(commands.OrderByName());
+    }
 
-        HelpExamples.Add(this, [
-            ("devproxy", "Start with default config"),
-            ("devproxy -c myconfig.json", "Start with custom config"),
-            ("devproxy -u \"https://api.example.com/*\"", "Watch specific URLs"),
-            ("devproxy --port 9000 --record", "Custom port, record requests"),
-        ]);
-        HelpExamples.Install(this);
+    internal sealed class RecoveryLogger<T>(ILogger<T> inner, Action announce) : ILogger<T>
+    {
+        private bool _announced;
 
-        DevProxyHelpAction.Install(this);
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => inner.BeginScope(state);
 
-        SetAction(InvokeAsync);
+        public bool IsEnabled(LogLevel logLevel) => inner.IsEnabled(logLevel);
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (!inner.IsEnabled(logLevel))
+            {
+                return;
+            }
+            if (!_announced)
+            {
+                _announced = true;
+                announce();
+            }
+            inner.Log(logLevel, eventId, state, exception,
+                (s, e) => $"{formatter(s, e)} (while restoring the system proxy {CrashedInstanceRecoveryMarker})");
+        }
     }
 
     internal static void ApplyDiscoverOption(IProxyConfiguration proxyConfiguration, bool? isDiscover)
@@ -1104,4 +1251,4 @@ sealed class DevProxyCommand : RootCommand
 
         await StateManager.SaveStateAsync(state);
     }
-}
+}
