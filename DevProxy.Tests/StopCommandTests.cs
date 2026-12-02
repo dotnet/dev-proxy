@@ -5,6 +5,7 @@
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Commands;
 using DevProxy.Logging;
+using DevProxy.State;
 using System.CommandLine;
 using System.Globalization;
 using System.Text.Json;
@@ -35,6 +36,20 @@ public class StopCommandTests
         Assert.Equal(UnusedPid, json.RootElement.GetProperty("pid").GetInt32());
         Assert.Equal("notRunning", json.RootElement.GetProperty("status").GetString());
         Assert.Equal($"No running Dev Proxy instance with PID {UnusedPid}.", json.RootElement.GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public void FindKeptSystemProxyRecord_MatchesOnlyTheStoppedInstance()
+    {
+        var startedAt = DateTimeOffset.UtcNow;
+        var stopped = new ProxyInstanceState { Pid = 100, AsSystemProxy = true, StartedAt = startedAt };
+        var kept = new ProxyInstanceState { Pid = 100, AsSystemProxy = true, StartedAt = startedAt };
+        var otherInstance = new ProxyInstanceState { Pid = 200, AsSystemProxy = true, StartedAt = startedAt };
+        var reusedPid = new ProxyInstanceState { Pid = 100, AsSystemProxy = true, StartedAt = startedAt.AddMinutes(-5) };
+
+        Assert.Same(kept, StopCommand.FindKeptSystemProxyRecord([otherInstance, kept], stopped));
+        Assert.Null(StopCommand.FindKeptSystemProxyRecord([otherInstance, reusedPid], stopped));
+        Assert.Null(StopCommand.FindKeptSystemProxyRecord([], stopped));
     }
 
     internal static RootCommand CreateRootCommand(Command command) =>
