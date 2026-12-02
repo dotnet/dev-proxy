@@ -23,6 +23,7 @@ sealed class DevProxyCommand : RootCommand
     private readonly IProxyConfiguration _proxyConfiguration;
     private readonly ISet<UrlToWatch> _urlsToWatch;
     private readonly UpdateNotification _updateNotification;
+    private readonly DevProxyConfigOptions _configOptions;
     private WebApplication? _app;
 
     internal static readonly TimeSpan NewVersionCheckTimeout = TimeSpan.FromSeconds(5);
@@ -38,12 +39,14 @@ sealed class DevProxyCommand : RootCommand
     internal const string WatchProcessNamesOptionName = "--watch-process-names";
     internal const string WatchProcessTreeOptionName = "--watch-process-tree";
     internal const string ConfigFileOptionName = "--config-file";
+    private const string ConfigFileHelpName = "config-file";
+    private const string ConfigFileDescription = "Path to config file. If not specified, Dev Proxy searches for devproxyrc.jsonc or devproxyrc.json in the current directory, then in a .devproxy/ directory, then under the ~appFolder location. Supports ~appFolder and ~dataFolder tokens, and a leading ~/ for the home directory.";
     // Per instance: System.CommandLine records each command an option is added
     // to, so a static option would keep every hot-reload generation alive.
     private readonly Option<string?> _configFileOption = new(ConfigFileOptionName, "-c")
     {
-        HelpName = "config-file",
-        Description = "Path to config file. If not specified, Dev Proxy searches for devproxyrc.jsonc or devproxyrc.json in the current directory, then in a .devproxy/ directory, then under the ~appFolder location. Supports ~appFolder and ~dataFolder tokens, and a leading ~/ for the home directory."
+        HelpName = ConfigFileHelpName,
+        Description = ConfigFileDescription
     };
     internal const string NoFirstRunOptionName = "--no-first-run";
     internal const string NoWatchOptionName = "--no-watch";
@@ -73,6 +76,8 @@ sealed class DevProxyCommand : RootCommand
     private static bool _isInternalDaemonResolved;
     private static bool _stdioLogFilePathResolved;
     private static bool _detachedLogFilePathResolved;
+    private static volatile bool _isPluginCommandRunning;
+    private readonly HashSet<Command> _pluginCommands = [];
 
     public static bool HasGlobalOptions
     {
@@ -106,46 +111,11 @@ sealed class DevProxyCommand : RootCommand
         }
     }
 
-    // Detects the stdio subcommand rather than any argument equal to "stdio"
-    // (e.g. `jwt create --name stdio`). Tokens before the subcommand may only be
-    // options or their values. args excludes the program name.
-    internal static bool IsStdioSubcommand(string[] args)
-    {
-        var inMultiValueOption = false;
-        for (var i = 0; i < args.Length; i++)
-        {
-            if (string.Equals(args[i], "stdio", StringComparison.Ordinal))
-            {
-                return true;
-            }
-
-            if (args[i].StartsWith('-', StringComparison.Ordinal))
-            {
-                inMultiValueOption = _multiValueRootOptions.Contains(args[i]);
-                continue;
-            }
-
-            var isOptionValue = inMultiValueOption || (i > 0 && args[i - 1].StartsWith('-', StringComparison.Ordinal));
-            if (!isOptionValue)
-            {
-                return false;
-            }
-        }
-
-        return false;
-    }
-
-    // Root options that accept multiple values per token, so every value
-    // following them precedes the subcommand.
-    private static readonly HashSet<string> _multiValueRootOptions =
-    [
-        EnvOptionName,
-        "-e",
-        UrlsToWatchOptionName,
-        "-u",
-        WatchPidsOptionName,
-        WatchProcessNamesOptionName
-    ];
+    // Subcommands must be the first argument (see GetLeadingOptionsError), so an
+    // argument equal to "stdio" elsewhere (e.g. `jwt create --name stdio`) isn't
+    // the subcommand. args excludes the program name.
+    internal static bool IsStdioSubcommand(string[] args) =>
+        args.Length > 0 && string.Equals(args[0], "stdio", StringComparison.Ordinal);
 
     public static bool IsJwtCommand
     {
@@ -247,9 +217,8 @@ sealed class DevProxyCommand : RootCommand
     }
 
     /// <summary>
-    /// Returns true when args invoke 'validate' or 'config validate', allowing
-    /// global options (like --output) before the command. Help is excluded so
-    /// it's rendered by the full command tree.
+    /// Returns true when args invoke 'validate' or 'config validate'. Help is
+    /// excluded so it's rendered by the full command tree.
     /// </summary>
     internal static bool IsValidateInvocation(string[] args)
     {
@@ -258,8 +227,21 @@ sealed class DevProxyCommand : RootCommand
             return false;
         }
 
-        var commandTokens = new List<string>(2);
-        for (var i = 0; i < args.Length && commandTokens.Count < 2; i++)
+        if (args.Length == 0)
+        {
+            return false;
+        }
+        if (string.Equals(args[0], "validate", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        if (!string.Equals(args[0], "config", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        // Recursive options are allowed between 'config' and 'validate'
+        for (var i = 1; i < args.Length; i++)
         {
             var arg = args[i];
             if (string.Equals(arg, OutputOptionName, StringComparison.OrdinalIgnoreCase) ||
@@ -268,28 +250,13 @@ sealed class DevProxyCommand : RootCommand
                 i++;
                 continue;
             }
-            if (arg.StartsWith(OutputOptionName + "=", StringComparison.OrdinalIgnoreCase) ||
-                arg.StartsWith(OutputOptionName + ":", StringComparison.OrdinalIgnoreCase) ||
-                arg.StartsWith(LogLevelOptionName + "=", StringComparison.OrdinalIgnoreCase) ||
-                arg.StartsWith(LogLevelOptionName + ":", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(arg, NoColorOptionName, StringComparison.OrdinalIgnoreCase) ||
-                (commandTokens.Count > 0 && arg.StartsWith('-', StringComparison.Ordinal)))
+            if (arg.StartsWith('-', StringComparison.Ordinal))
             {
                 continue;
             }
-            if (arg.StartsWith('-', StringComparison.Ordinal))
-            {
-                // other root options may take values, so we can't tell what follows
-                break;
-            }
-            commandTokens.Add(arg);
+            return string.Equals(arg, "validate", StringComparison.OrdinalIgnoreCase);
         }
-
-        return commandTokens.Count > 0 &&
-            (string.Equals(commandTokens[0], "validate", StringComparison.OrdinalIgnoreCase) ||
-             (commandTokens.Count > 1 &&
-              string.Equals(commandTokens[0], "config", StringComparison.OrdinalIgnoreCase) &&
-              string.Equals(commandTokens[1], "validate", StringComparison.OrdinalIgnoreCase)));
+        return false;
     }
 
     public static bool IsPluginCommand
@@ -302,33 +269,20 @@ sealed class DevProxyCommand : RootCommand
             }
 
             var args = Environment.GetCommandLineArgs();
-            // skip global options supported by the standalone plugin command
-            // so that e.g. `devproxy --output json plugin list` is detected too
-            var i = 1;
-            while (i < args.Length)
-            {
-                if (string.Equals(args[i], OutputOptionName, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(args[i], LogLevelOptionName, StringComparison.OrdinalIgnoreCase))
-                {
-                    i += 2;
-                }
-                else if (args[i].StartsWith($"{OutputOptionName}=", StringComparison.OrdinalIgnoreCase) ||
-                    args[i].StartsWith($"{OutputOptionName}:", StringComparison.OrdinalIgnoreCase) ||
-                    args[i].StartsWith($"{LogLevelOptionName}=", StringComparison.OrdinalIgnoreCase) ||
-                    args[i].StartsWith($"{LogLevelOptionName}:", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(args[i], NoColorOptionName, StringComparison.OrdinalIgnoreCase))
-                {
-                    i++;
-                }
-                else
-                {
-                    break;
-                }
-            }
-            field = i < args.Length && string.Equals(args[i], "plugin", StringComparison.OrdinalIgnoreCase);
+            field = args.Length > 1 && string.Equals(args[1], "plugin", StringComparison.OrdinalIgnoreCase);
             _isPluginCommandResolved = true;
             return field;
         }
+    }
+
+    /// <summary>
+    /// True while a plugin-provided command is being invoked, so its messages
+    /// aren't filtered out like plugin initialization messages are.
+    /// </summary>
+    internal static bool IsPluginCommandRunning
+    {
+        get => _isPluginCommandRunning;
+        set => _isPluginCommandRunning = value;
     }
 
     public static bool IsDetachedMode
@@ -349,8 +303,8 @@ sealed class DevProxyCommand : RootCommand
 
     /// <summary>
     /// Determines if the root command (proxy itself) is being invoked.
-    /// Returns true when no subcommand is specified (only options or no args).
-    /// A subcommand is detected when the first non-program argument doesn't start with '-'.
+    /// Subcommands must be the first argument (enforced by GetLeadingOptionsError),
+    /// so it's the root command when there are no arguments or the first one is an option.
     /// </summary>
     public static bool IsRootCommand
     {
@@ -461,7 +415,7 @@ sealed class DevProxyCommand : RootCommand
         IProxyConfiguration proxyConfiguration,
         IServiceProvider serviceProvider,
         UpdateNotification updateNotification,
-        DevProxyConfigOptions options,
+        DevProxyConfigOptions configOptions,
         ILogger<DevProxyCommand> logger) : base($"Start Dev Proxy\n\nAPI:\n  Dev Proxy exposes an authenticated REST API for runtime management.\n  Use --api-port (default: {proxyConfiguration.ApiPort}) and --api-ip-address (default: 127.0.0.1).\n  The API bind address is independent of --ip-address.\n  Run 'devproxy status' for the API URL and token, or 'devproxy api show' for endpoints\n  ('devproxy api show --output json' includes request and response schemas).\n  Set the DEV_PROXY_API_TOKEN environment variable (at least 32 characters) to use a fixed API token instead of a generated one.")
     {
         _serviceProvider = serviceProvider;
@@ -469,9 +423,10 @@ sealed class DevProxyCommand : RootCommand
         _urlsToWatch = urlsToWatch;
         _proxyConfiguration = proxyConfiguration;
         _updateNotification = updateNotification;
+        _configOptions = configOptions;
         _logger = logger;
 
-        ConfigureCommand(options);
+        ConfigureCommand();
     }
 
     public async Task<int> InvokeAsync(string[] args, WebApplication app)
@@ -482,6 +437,12 @@ sealed class DevProxyCommand : RootCommand
         var parseResult = IsStdioCommand
             ? StdioCommand.ParseStdioArgs(this, args)
             : Parse(args);
+
+        if (GetLeadingOptionsError(parseResult, args) is { } leadingOptionsError)
+        {
+            WriteErrors([leadingOptionsError], IsJsonOutputRequested(parseResult));
+            return 2;
+        }
 
         if (parseResult.Action is ParseErrorAction parseErrorAction)
         {
@@ -494,6 +455,7 @@ sealed class DevProxyCommand : RootCommand
             parseErrorAction.ShowHelp = false;
         }
 
+        IsPluginCommandRunning = IsPluginProvidedCommand(parseResult);
         var exitCode = await parseResult.InvokeAsync(null, app.Lifetime.ApplicationStopping);
 
         // Return exit code 2 for input validation and parse errors to distinguish
@@ -506,6 +468,48 @@ sealed class DevProxyCommand : RootCommand
 
         return exitCode;
     }
+
+    // Subcommands that use the configuration, including plugin commands that
+    // only exist when the configuration that loads their plugin is selected,
+    // must accept the config file option. Options must follow the subcommand
+    // (see GetLeadingOptionsError) and the root config file option isn't recursive, so
+    // add a recursive copy. resolvedConfigFile is the config file path resolved
+    // before --env changed the environment, which is the file that was loaded.
+    internal static void AddConfigFileOption(Command command, string? resolvedConfigFile)
+    {
+        static bool DeclaresConfigFile(Command c) =>
+            c.Options.Any(o => o.Name == ConfigFileOptionName || o.Aliases.Contains("-c")) ||
+            c.Subcommands.Any(DeclaresConfigFile);
+
+        if (DeclaresConfigFile(command))
+        {
+            return;
+        }
+
+        var option = new Option<string?>(ConfigFileOptionName, "-c")
+        {
+            HelpName = ConfigFileHelpName,
+            Description = ConfigFileDescription,
+            Recursive = true
+        };
+        option.Validators.Add(CreateConfigFileValidator(resolvedConfigFile));
+        command.Add(option);
+    }
+
+    private static Action<OptionResult> CreateConfigFileValidator(string? resolvedConfigFile) => input =>
+    {
+        var filePath = resolvedConfigFile ?? ProxyUtils.ReplacePathTokens(input.Tokens[0].Value);
+        if (string.IsNullOrEmpty(filePath))
+        {
+            return;
+        }
+
+        filePath = Path.GetFullPath(filePath);
+        if (!File.Exists(filePath))
+        {
+            input.AddError($"Configuration file '{filePath}' does not exist. Check the file path and try again.");
+        }
+    };
 
     internal static Option<bool?> CreateInstallCertOption(Option<bool?> asSystemProxyOption, IProxyConfiguration proxyConfiguration)
     {
@@ -539,23 +543,67 @@ sealed class DevProxyCommand : RootCommand
         parseResult.GetResult(OutputOptionName) is OptionResult { Tokens: [var token, ..] } &&
         string.Equals(token.Value, nameof(OutputFormat.Json), StringComparison.OrdinalIgnoreCase);
 
-    internal static void WriteJsonParseErrors(ParseResult parseResult)
+    // Subcommands must be the first argument. This lets the root command be
+    // detected from the first argument (see IsRootCommand) before plugins,
+    // which can contribute their own subcommands, are loaded.
+    private bool IsPluginProvidedCommand(ParseResult parseResult)
+    {
+        for (SymbolResult? result = parseResult.CommandResult; result is CommandResult commandResult; result = result.Parent)
+        {
+            if (_pluginCommands.Contains(commandResult.Command))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal static string? GetLeadingOptionsError(ParseResult parseResult, string[] args)
+    {
+        if (args.Length == 0 ||
+            !args[0].StartsWith('-', StringComparison.Ordinal) ||
+            parseResult.CommandResult.Command is RootCommand)
+        {
+            return null;
+        }
+
+        var commandPath = new List<string>();
+        for (SymbolResult? result = parseResult.CommandResult;
+            result is CommandResult { Command: not RootCommand } commandResult;
+            result = result.Parent)
+        {
+            commandPath.Insert(0, commandResult.Command.Name);
+        }
+
+        return $"Options must follow the subcommand. Use: devproxy {string.Join(' ', commandPath)} [options]";
+    }
+
+    internal static void WriteJsonParseErrors(ParseResult parseResult) =>
+        WriteErrors(parseResult.Errors.Select(e => e.Message), json: true);
+
+    internal static void WriteErrors(IEnumerable<string> errors, bool json)
     {
         // Usage errors must still be visible when normal logging is disabled,
         // for example by the jwt command or --log-level None.
-        using var loggerFactory = LoggerFactory.Create(builder => builder
-            .SetMinimumLevel(LogLevel.Error)
-            .AddConsole(options =>
-            {
-                options.FormatterName = JsonConsoleFormatter.FormatterName;
-                options.LogToStandardErrorThreshold = LogLevel.Error;
-            })
-            .AddConsoleFormatter<JsonConsoleFormatter, ProxyConsoleFormatterOptions>());
+        using var loggerFactory = LoggerFactory.Create(builder =>
+        {
+            _ = builder
+                .SetMinimumLevel(LogLevel.Error)
+                .AddConsole(options =>
+                {
+                    options.FormatterName = json ? JsonConsoleFormatter.FormatterName : ProxyConsoleFormatter.DefaultCategoryName;
+                    options.LogToStandardErrorThreshold = LogLevel.Error;
+                });
+            _ = json
+                ? builder.AddConsoleFormatter<JsonConsoleFormatter, ProxyConsoleFormatterOptions>()
+                : builder.AddConsoleFormatter<ProxyConsoleFormatter, ProxyConsoleFormatterOptions>(options => options.PlainOutput = true);
+        });
         var logger = loggerFactory.CreateLogger<DevProxyCommand>();
 
-        foreach (var error in parseResult.Errors)
+        foreach (var error in errors)
         {
-            logger.LogError("{ParseError}", error.Message);
+            logger.LogError("{ParseError}", error);
         }
     }
 
@@ -709,21 +757,9 @@ sealed class DevProxyCommand : RootCommand
         }
     }
 
-    private void ConfigureCommand(DevProxyConfigOptions configOptions)
+    private void ConfigureCommand()
     {
-        _configFileOption.Validators.Add(input =>
-        {
-            var filePath = configOptions.ConfigFile ?? ProxyUtils.ReplacePathTokens(input.Tokens[0].Value);
-            if (string.IsNullOrEmpty(filePath))
-            {
-                return;
-            }
-
-            if (!File.Exists(filePath))
-            {
-                input.AddError($"Configuration file '{filePath}' does not exist. Check the file path and try again.");
-            }
-        });
+        _configFileOption.Validators.Add(CreateConfigFileValidator(_configOptions.ConfigFile));
 
         var options = CreateRootOptions(_proxyConfiguration);
         options.Add(_configFileOption);
@@ -755,7 +791,9 @@ sealed class DevProxyCommand : RootCommand
         {
             var (plugin, command) = group.First();
             HelpDocs.Set(command, DocsLinks.ForPlugin(plugin.GetType()));
+            AddConfigFileOption(command, _configOptions.ConfigFile);
             commands.Add(command);
+            _ = _pluginCommands.Add(command);
             if (group.Count() > 1)
             {
                 _logger.LogWarning(
