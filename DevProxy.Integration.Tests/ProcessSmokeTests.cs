@@ -494,15 +494,16 @@ public sealed class ProcessSmokeTests
     [InlineData(new[] { "cert", "export", "--output", "json" }, "json")]
     public async Task CertExport_WritesOnlyResultToStdout(string[] args, string output)
     {
-        var host = Path.Combine(Path.GetDirectoryName(LocateHostDll())!,
-            OperatingSystem.IsWindows() ? "devproxy.exe" : "devproxy");
         var workDir = Directory.CreateTempSubdirectory("devproxy-cert-export-");
         try
         {
             await WriteCommandConfigAsync(workDir.FullName);
+            var (host, environment, leafCacheDirectory) = GetIsolatedCommandHost(workDir.FullName);
+            var staleLeaf = Path.Combine(Directory.CreateDirectory(leafCacheDirectory).FullName, "stale.pfx");
+            await File.WriteAllTextAsync(staleLeaf, "");
             var file = Path.Combine(workDir.FullName, "ca.pem");
 
-            var result = await RunCommandAsync(host, workDir.FullName, [.. args, "--file", file], GetCommandEnvironment(workDir.FullName));
+            var result = await RunCommandAsync(host, workDir.FullName, [.. args, "--file", file], environment);
 
             Assert.Equal(0, result.ExitCode);
             Assert.True(File.Exists(file), result.Error);
@@ -519,6 +520,8 @@ public sealed class ProcessSmokeTests
             Assert.Equal(Path.GetFileName(file), Path.GetFileName(exportedPath));
             // First run creates the root certificate, which is logged to stderr
             Assert.Contains("root certificate", result.Error, StringComparison.Ordinal);
+            // Creating the root purges the leaf cache, which must be the isolated one
+            Assert.False(File.Exists(staleLeaf));
         }
         finally
         {
@@ -531,17 +534,16 @@ public sealed class ProcessSmokeTests
     [Fact]
     public async Task CertExport_AfterPluginOptionWithCertValue_ExportsCertificate()
     {
-        var host = Path.Combine(Path.GetDirectoryName(LocateHostDll())!,
-            OperatingSystem.IsWindows() ? "devproxy.exe" : "devproxy");
         var workDir = Directory.CreateTempSubdirectory("devproxy-cert-export-");
         try
         {
             await WriteCommandConfigAsync(workDir.FullName);
+            var (host, environment, _) = GetIsolatedCommandHost(workDir.FullName);
             var file = Path.Combine(workDir.FullName, "ca.pem");
 
             var result = await RunCommandAsync(host, workDir.FullName,
                 ["--mocks-file", "cert", "cert", "export", "--output", "json", "--file", file],
-                GetCommandEnvironment(workDir.FullName));
+                environment);
 
             Assert.Equal(0, result.ExitCode);
             Assert.True(File.Exists(file), result.Error);
@@ -559,14 +561,13 @@ public sealed class ProcessSmokeTests
     [InlineData("--no-mocks", "mocks", "from-http-responses", "cert", "export", "--mocks-file", "generated.json")]
     public async Task PluginCommand_WithCertExportArguments_ReportsPluginErrors(params string[] args)
     {
-        var host = Path.Combine(Path.GetDirectoryName(LocateHostDll())!,
-            OperatingSystem.IsWindows() ? "devproxy.exe" : "devproxy");
         var workDir = Directory.CreateTempSubdirectory("devproxy-cert-export-");
         try
         {
             await WriteCommandConfigAsync(workDir.FullName);
+            var (host, environment, _) = GetIsolatedCommandHost(workDir.FullName);
 
-            var result = await RunCommandAsync(host, workDir.FullName, args, GetCommandEnvironment(workDir.FullName));
+            var result = await RunCommandAsync(host, workDir.FullName, args, environment);
 
             Assert.Equal(1, result.ExitCode);
             Assert.Contains("No matching HTTP response files found", result.Error, StringComparison.Ordinal);
@@ -583,14 +584,13 @@ public sealed class ProcessSmokeTests
     [InlineData("--mocks-file", "cert", "jwt", "create", "--scopes", "export", "--output", "json")]
     public async Task JwtCreate_WithCertExportArguments_WritesResultToStdout(params string[] args)
     {
-        var host = Path.Combine(Path.GetDirectoryName(LocateHostDll())!,
-            OperatingSystem.IsWindows() ? "devproxy.exe" : "devproxy");
         var workDir = Directory.CreateTempSubdirectory("devproxy-cert-export-");
         try
         {
             await WriteCommandConfigAsync(workDir.FullName);
+            var (host, environment, _) = GetIsolatedCommandHost(workDir.FullName);
 
-            var result = await RunCommandAsync(host, workDir.FullName, args, GetCommandEnvironment(workDir.FullName));
+            var result = await RunCommandAsync(host, workDir.FullName, args, environment);
 
             Assert.Equal(0, result.ExitCode);
             Assert.False(string.IsNullOrEmpty(GetResultData(result.Output).GetProperty("token").GetString()));
@@ -622,9 +622,59 @@ public sealed class ProcessSmokeTests
         await File.WriteAllTextAsync(Path.Combine(workDir, "devproxyrc.json"), config.ToJsonString());
     }
 
-    // Isolates the root certificate so that tests don't create or reuse the user's one
-    private static Dictionary<string, string> GetCommandEnvironment(string workDir) =>
-        new() { ["DEV_PROXY_CERT_PATH"] = Path.Combine(workDir, "rootCert.pfx") };
+    // Isolates the root certificate and the leaf certificate cache, which is purged when a new root
+    // is created, so that tests don't create, reuse or delete the user's certificates
+    private static (string Host, Dictionary<string, string> Environment, string LeafCacheDirectory) GetIsolatedCommandHost(
+        string workDir)
+    {
+        var hostDir = Path.GetDirectoryName(LocateHostDll())!;
+        var environment = new Dictionary<string, string>
+        {
+            ["DEV_PROXY_CERT_PATH"] = Path.Combine(workDir, "rootCert.pfx")
+        };
+        if (OperatingSystem.IsWindows())
+        {
+            // The leaf cache lives next to the host on Windows, so run a copy of it
+            var isolatedHostDir = Path.Combine(workDir, "host");
+            CopyHost(hostDir, isolatedHostDir);
+            return (Path.Combine(isolatedHostDir, "devproxy.exe"), environment, Path.Combine(isolatedHostDir, "crts"));
+        }
+
+        // The leaf cache lives in the application data folder on macOS and Linux. On macOS it's
+        // resolved by CoreFoundation, which ignores HOME but honors CFFIXED_USER_HOME.
+        var home = Directory.CreateDirectory(Path.Combine(workDir, "home")).FullName;
+        environment["HOME"] = home;
+        string applicationData;
+        if (OperatingSystem.IsMacOS())
+        {
+            environment["CFFIXED_USER_HOME"] = home;
+            applicationData = Directory.CreateDirectory(Path.Combine(home, "Library", "Application Support")).FullName;
+        }
+        else
+        {
+            applicationData = Path.Combine(home, ".config");
+            environment["XDG_CONFIG_HOME"] = applicationData;
+        }
+        return (Path.Combine(hostDir, "devproxy"), environment, Path.Combine(applicationData, "dev-proxy", "crts"));
+    }
+
+    private static void CopyHost(string source, string destination)
+    {
+        _ = Directory.CreateDirectory(destination);
+        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+        {
+            var relativePath = Path.GetRelativePath(source, file);
+            // Skip certificates created by other runs of the shared host
+            if (relativePath.StartsWith($"crts{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
+                relativePath.Equals("rootCert.pfx", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            var target = Path.Combine(destination, relativePath);
+            _ = Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target);
+        }
+    }
 
     [Fact]
     public async Task Host_LoadsMockPluginFromConfig_AndServesMock()
