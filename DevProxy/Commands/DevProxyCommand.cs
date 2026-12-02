@@ -69,6 +69,8 @@ sealed class DevProxyCommand : RootCommand
     private static bool _isInternalDaemonResolved;
     private static bool _stdioLogFilePathResolved;
     private static bool _detachedLogFilePathResolved;
+    private static volatile bool _isPluginCommandRunning;
+    private readonly HashSet<Command> _pluginCommands = [];
 
     public static bool HasGlobalOptions
     {
@@ -197,6 +199,16 @@ sealed class DevProxyCommand : RootCommand
             _isPluginCommandResolved = true;
             return field;
         }
+    }
+
+    /// <summary>
+    /// True while a plugin-provided command is being invoked, so its messages
+    /// aren't filtered out like plugin initialization messages are.
+    /// </summary>
+    internal static bool IsPluginCommandRunning
+    {
+        get => _isPluginCommandRunning;
+        set => _isPluginCommandRunning = value;
     }
 
     public static bool IsDetachedMode
@@ -368,6 +380,7 @@ sealed class DevProxyCommand : RootCommand
             parseErrorAction.ShowHelp = false;
         }
 
+        IsPluginCommandRunning = IsPluginProvidedCommand(parseResult);
         var exitCode = await parseResult.InvokeAsync(null, app.Lifetime.ApplicationStopping);
 
         // Return exit code 2 for input validation and parse errors to distinguish
@@ -441,6 +454,19 @@ sealed class DevProxyCommand : RootCommand
     // Subcommands must be the first argument. This lets the root command be
     // detected from the first argument (see IsRootCommand) before plugins,
     // which can contribute their own subcommands, are loaded.
+    private bool IsPluginProvidedCommand(ParseResult parseResult)
+    {
+        for (SymbolResult? result = parseResult.CommandResult; result is CommandResult commandResult; result = result.Parent)
+        {
+            if (_pluginCommands.Contains(commandResult.Command))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     internal static string? GetLeadingOptionsError(ParseResult parseResult, string[] args)
     {
         if (args.Length == 0 ||
@@ -910,6 +936,7 @@ sealed class DevProxyCommand : RootCommand
             HelpDocs.Set(command, DocsLinks.ForPlugin(plugin.GetType()));
             AddConfigFileOption(command, ValidateConfigFile);
             commands.Add(command);
+            _ = _pluginCommands.Add(command);
             if (group.Count() > 1)
             {
                 _logger.LogWarning(

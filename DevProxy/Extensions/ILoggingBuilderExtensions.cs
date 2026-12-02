@@ -79,7 +79,8 @@ static class ILoggingBuilderExtensions
                 .AddFilter("Microsoft.Hosting.*", LogLevel.Error)
                 .AddFilter("Microsoft.AspNetCore.*", LogLevel.Error)
                 .AddFilter("Microsoft.Extensions.*", LogLevel.Error)
-                .AddFilter("System.*", LogLevel.Error)
+                .AddFilter("System.*", LogLevel.Error)
+
                 // Only show plugin messages when no global options are set
                 .AddFilter("DevProxy.Plugins.*", level =>
                     level >= configuredLogLevel &&
@@ -111,7 +112,9 @@ static class ILoggingBuilderExtensions
         }
 
         // For other subcommands (cert, config, outdated, msgraphdb), use plain
-        // logging without level labels, with plugin messages filtered out
+        // logging without level labels. Plugin messages are filtered out,
+        // except while a plugin-provided command runs, so that plugin
+        // initialization messages are hidden but the command's own aren't.
 
         // Structured results are logged at Information. When JSON output is
         // requested with a higher log level, let Information through the
@@ -125,8 +128,11 @@ static class ILoggingBuilderExtensions
             .AddFilter("Microsoft.Hosting.*", LogLevel.Error)
             .AddFilter("Microsoft.AspNetCore.*", LogLevel.Error)
             .AddFilter("Microsoft.Extensions.*", LogLevel.Error)
-            .AddFilter("System.*", LogLevel.Error)
-            .AddFilter("DevProxy.Plugins.*", LogLevel.None)
+            .AddFilter("System.*", LogLevel.Error)
+
+            .AddFilter("DevProxy.Plugins.*", level =>
+                level >= pipelineLogLevel &&
+                DevProxyCommand.IsPluginCommandRunning)
             .AddConsole(consoleOptions =>
                 {
                     consoleOptions.FormatterName = formatterName;
