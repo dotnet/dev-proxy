@@ -1228,6 +1228,13 @@ sealed class DevProxyCommand : RootCommand
         }
     }
 
+    // Also reports a registration kept because removing it failed, so stop --force and
+    // orphan recovery can still clean it up. Doesn't report a registration another
+    // instance took over, so stopping this one leaves the other's settings alone.
+    private bool IsSystemProxyRegistration(SystemProxySession? session) =>
+        session?.YieldedToOtherOwner != true &&
+        (_proxyConfiguration.AsSystemProxy || session?.HasRegistration == true);
+
     private async Task WriteInstanceStateAsync(string apiUrl)
     {
         // The proxy engine publishes its actually-bound port back to the shared
@@ -1249,10 +1256,7 @@ sealed class DevProxyCommand : RootCommand
             ProcessStartTime = StateManager.GetCurrentProcessStartTime(),
             ConfigFile = _proxyConfiguration.ConfigFile,
             Port = _proxyConfiguration.Port,
-            // Also report a registration kept because removing it failed, so stop --force
-            // and orphan recovery can still clean it up.
-            AsSystemProxy = _proxyConfiguration.AsSystemProxy ||
-                _app?.Services.GetService<SystemProxySession>()?.HasRegistration == true,
+            AsSystemProxy = IsSystemProxyRegistration(_app?.Services.GetService<SystemProxySession>()),
             SuppressTokenOutput = !ApiSecurity.ShouldDisplayToken
         };
 

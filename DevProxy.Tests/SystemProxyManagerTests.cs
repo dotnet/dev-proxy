@@ -167,8 +167,10 @@ public class SystemProxyManagerTests
         Assert.Null(session.AppliedEndpoint);
     }
 
-    [Fact]
-    public void SystemProxySession_RestartAfterTakeover_RegistersAgain()
+    [Theory]
+    [InlineData(8000)]
+    [InlineData(8001)]
+    public void SystemProxySession_RestartAfterTakeover_LeavesOtherOwnerAlone(int port)
     {
         var restarting = false;
         var manager = new CountingSystemProxyManager();
@@ -179,14 +181,39 @@ public class SystemProxyManagerTests
         run.Enable("127.0.0.1", 8000);
         restarting = true;
         run.Disable();
-        manager.OwnsRegistration = false;
+        manager.Ownership = SystemProxyOwnership.TakenOver;
+
+        restarting = false;
+        session.BeginRun();
+        session.Track(manager).Enable("127.0.0.1", port);
+
+        Assert.Equal(1, manager.EnableCount);
+        Assert.True(session.YieldedToOtherOwner);
+        Assert.False(session.HasRegistration);
+        Assert.Null(session.AppliedEndpoint);
+    }
+
+    [Fact]
+    public void SystemProxySession_RestartAfterReset_RegistersAgain()
+    {
+        var restarting = false;
+        var manager = new CountingSystemProxyManager();
+        var session = new SystemProxySession(() => restarting);
+
+        session.BeginRun();
+        var run = session.Track(manager);
+        run.Enable("127.0.0.1", 8000);
+        restarting = true;
+        run.Disable();
+        manager.Ownership = SystemProxyOwnership.Released;
 
         restarting = false;
         session.BeginRun();
         session.Track(manager).Enable("127.0.0.1", 8000);
 
         Assert.Equal(2, manager.EnableCount);
-        Assert.Equal(0, manager.DisableCount);
+        Assert.False(session.YieldedToOtherOwner);
+        Assert.True(session.HasRegistration);
     }
 
     [Fact]
@@ -490,7 +517,7 @@ public class SystemProxyManagerTests
         }
 
         public bool DisableSucceeds { get; set; } = true;
-        public bool OwnsRegistration { get; set; } = true;
+        public SystemProxyOwnership Ownership { get; set; } = SystemProxyOwnership.Owned;
 
         public void Disable() => _ = TryDisable();
 

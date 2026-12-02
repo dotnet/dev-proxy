@@ -25,11 +25,22 @@ internal interface IConfirmingSystemProxyManager : ISystemProxyManager
     bool TryDisable();
 
     /// <summary>
-    /// Returns false when this process registered the system proxy but no longer owns
-    /// the registration, for example after <c>system-proxy reset</c> or after another
-    /// instance took over.
+    /// Whether this process still owns the system proxy registration it made.
     /// </summary>
-    bool OwnsRegistration { get; }
+    SystemProxyOwnership Ownership { get; }
+}
+
+internal enum SystemProxyOwnership
+{
+    /// <summary>This process owns the registration or hasn't registered.</summary>
+    Owned,
+    /// <summary>
+    /// The registration was released, for example by <c>system-proxy reset</c>, or its
+    /// owner exited without restoring the settings.
+    /// </summary>
+    Released,
+    /// <summary>Another running process took over the registration.</summary>
+    TakenOver,
 }
 
 /// <summary>
@@ -79,6 +90,7 @@ internal sealed class SystemProxySession(Func<bool> isRestarting)
     // Empty when Dev Proxy isn't registered.
     private readonly HashSet<string> _registeredEndpoints = new(StringComparer.Ordinal);
     private bool _claimedInCurrentRun;
+    private bool _yieldedToOtherOwner;
 
     public SystemProxySession() : this(() => ConfigFileWatcher.IsRestarting)
     {
@@ -109,6 +121,21 @@ internal sealed class SystemProxySession(Func<bool> isRestarting)
             lock (_lock)
             {
                 return _registeredEndpoints.Count > 0;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Returns true when a restarted run skipped registering because another running
+    /// process took over the system proxy, so this instance isn't the system proxy.
+    /// </summary>
+    public bool YieldedToOtherOwner
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _yieldedToOtherOwner;
             }
         }
     }
@@ -215,10 +242,21 @@ internal sealed class SystemProxySession(Func<bool> isRestarting)
         lock (_lock)
         {
             _claimedInCurrentRun = true;
-            // After a reset or takeover, register again rather than reporting a
-            // registration that now belongs to someone else.
+            var ownership = manager.Ownership;
+            // A reload must not take the system proxy back from another running
+            // instance, so leave its settings alone and stop reporting this instance
+            // as the system proxy.
+            _yieldedToOtherOwner = ownership == SystemProxyOwnership.TakenOver;
+            if (_yieldedToOtherOwner)
+            {
+                _appliedEndpoint = null;
+                _registeredEndpoints.Clear();
+                return;
+            }
+
+            // After a reset, register again like a regular start.
             if (string.Equals(_appliedEndpoint, endpoint, StringComparison.Ordinal) &&
-                manager.OwnsRegistration)
+                ownership == SystemProxyOwnership.Owned)
             {
                 return;
             }

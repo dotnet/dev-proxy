@@ -118,14 +118,29 @@ internal sealed class SystemProxyManager : IConfirmingSystemProxyManager
 
     // The snapshot is gone or belongs to another process when 'system-proxy reset'
     // already restored the settings or another instance took over.
-    public bool OwnsRegistration =>
-        !_savedSnapshotPaths.ContainsKey(_snapshotPath) ||
-        SystemProxySnapshotStore.Load(_snapshotPath)?.Pid == Environment.ProcessId;
+    public SystemProxyOwnership Ownership
+    {
+        get
+        {
+            if (!_savedSnapshotPaths.ContainsKey(_snapshotPath))
+            {
+                return SystemProxyOwnership.Owned;
+            }
+
+            var snapshot = SystemProxySnapshotStore.Load(_snapshotPath);
+            if (snapshot?.Pid == Environment.ProcessId)
+            {
+                return SystemProxyOwnership.Owned;
+            }
+
+            return snapshot?.IsOwnerAlive() == true ? SystemProxyOwnership.TakenOver : SystemProxyOwnership.Released;
+        }
+    }
 
     // Returns false when the system proxy may still point to Dev Proxy.
     internal bool Disable(Func<bool> restore) =>
         // Restoring after a reset or takeover would undo it, so leave the settings alone.
-        !OwnsRegistration || restore();
+        Ownership != SystemProxyOwnership.Owned || restore();
 
     /// <summary>
     /// Puts back the OS proxy settings recorded before Dev Proxy registered itself, or turns
