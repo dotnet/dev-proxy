@@ -23,6 +23,7 @@ sealed class DevProxyCommand : RootCommand
     private readonly IProxyConfiguration _proxyConfiguration;
     private readonly ISet<UrlToWatch> _urlsToWatch;
     private readonly UpdateNotification _updateNotification;
+    private readonly DevProxyConfigOptions _configOptions;
     private WebApplication? _app;
 
     internal static readonly TimeSpan NewVersionCheckTimeout = TimeSpan.FromSeconds(5);
@@ -62,6 +63,7 @@ sealed class DevProxyCommand : RootCommand
     private static bool _hasGlobalOptionsResolved;
     private static bool _isStdioCommandResolved;
     private static bool _isJwtCommandResolved;
+    private static bool _isCertExportCommandResolved;
     private static bool _isRootCommandResolved;
     private static bool _isConfigValidateCommandResolved;
     private static bool _isPluginCommandResolved;
@@ -124,6 +126,56 @@ sealed class DevProxyCommand : RootCommand
             _isJwtCommandResolved = true;
             return field;
         }
+    }
+
+    public static bool IsCertExportCommand
+    {
+        get
+        {
+            if (_isCertExportCommandResolved)
+            {
+                return field;
+            }
+
+            field = IsCertExportInvocation(Environment.GetCommandLineArgs()[1..]);
+            _isCertExportCommandResolved = true;
+            return field;
+        }
+    }
+
+    // Logging is configured before plugins register their options and commands, so this only
+    // recognizes invocations that parse as cert export using built-in options alone. Anything
+    // else (e.g. a plugin option or command) is left to CertCommand, which reroutes logging
+    // once the full command line is parsed.
+    internal static bool IsCertExportInvocation(string[] args)
+    {
+        var exportCommand = new Command("export") { TreatUnmatchedTokensAsErrors = false };
+        var rootCommand = new RootCommand
+        {
+            new Command("cert") { exportCommand },
+            new Option<string?>(ConfigFileOptionName, "-c")
+        };
+        // The install-cert validator only adds parse errors, which don't affect command detection
+        rootCommand.AddOptions(CreateRootOptions(new ProxyConfiguration(new ConfigurationBuilder().Build(), isCi: false)));
+
+        var parseResult = rootCommand.Parse(args);
+        if (parseResult.CommandResult.Command != exportCommand ||
+            parseResult.CommandResult.Parent is not CommandResult certResult)
+        {
+            return false;
+        }
+
+        // Every token before export must be cert or a built-in option and its values.
+        // Export options are validated by the real parse.
+        var recognizedTokens = parseResult.RootCommandResult.Children
+            .Concat(certResult.Children)
+            .OfType<OptionResult>()
+            .SelectMany(o => o.IdentifierToken is null ? o.Tokens : o.Tokens.Prepend(o.IdentifierToken))
+            .Append(certResult.IdentifierToken)
+            .ToHashSet();
+        return parseResult.Tokens
+            .TakeWhile(t => !ReferenceEquals(t, parseResult.CommandResult.IdentifierToken))
+            .All(recognizedTokens.Contains);
     }
 
     public static bool IsConfigValidateCommand
@@ -341,6 +393,7 @@ sealed class DevProxyCommand : RootCommand
         IProxyConfiguration proxyConfiguration,
         IServiceProvider serviceProvider,
         UpdateNotification updateNotification,
+        DevProxyConfigOptions configOptions,
         ILogger<DevProxyCommand> logger) : base($"Start Dev Proxy\n\nAPI:\n  Dev Proxy exposes an authenticated REST API for runtime management.\n  Use --api-port (default: {proxyConfiguration.ApiPort}) and --api-ip-address (default: 127.0.0.1).\n  The API bind address is independent of --ip-address.\n  Run 'devproxy status' for the API URL and token, or 'devproxy api show' for endpoints\n  ('devproxy api show --output json' includes request and response schemas).\n  Set the DEV_PROXY_API_TOKEN environment variable (at least 32 characters) to use a fixed API token instead of a generated one.")
     {
         _serviceProvider = serviceProvider;
@@ -348,6 +401,7 @@ sealed class DevProxyCommand : RootCommand
         _urlsToWatch = urlsToWatch;
         _proxyConfiguration = proxyConfiguration;
         _updateNotification = updateNotification;
+        _configOptions = configOptions;
         _logger = logger;
 
         ConfigureCommand();
@@ -397,8 +451,9 @@ sealed class DevProxyCommand : RootCommand
     // only exist when the configuration that loads their plugin is selected,
     // must accept the config file option. Options must follow the subcommand
     // (see GetLeadingOptionsError) and ConfigFileOption isn't recursive, so
-    // add a recursive copy.
-    internal static void AddConfigFileOption(Command command)
+    // add a recursive copy. resolvedConfigFile is the config file path resolved
+    // before --env changed the environment, which is the file that was loaded.
+    internal static void AddConfigFileOption(Command command, string? resolvedConfigFile)
     {
         static bool DeclaresConfigFile(Command c) =>
             c.Options.Any(o => o.Name == ConfigFileOptionName || o.Aliases.Contains("-c")) ||
@@ -415,24 +470,24 @@ sealed class DevProxyCommand : RootCommand
             Description = ConfigFileOption.Description,
             Recursive = true
         };
-        option.Validators.Add(ValidateConfigFile);
+        option.Validators.Add(CreateConfigFileValidator(resolvedConfigFile));
         command.Add(option);
     }
 
-    private static void ValidateConfigFile(OptionResult input)
+    private static Action<OptionResult> CreateConfigFileValidator(string? resolvedConfigFile) => input =>
     {
-        var value = ProxyUtils.ReplacePathTokens(input.Tokens[0].Value);
-        if (string.IsNullOrEmpty(value))
+        var filePath = resolvedConfigFile ?? ProxyUtils.ReplacePathTokens(input.Tokens[0].Value);
+        if (string.IsNullOrEmpty(filePath))
         {
             return;
         }
 
-        var filePath = Path.GetFullPath(value);
+        filePath = Path.GetFullPath(filePath);
         if (!File.Exists(filePath))
         {
             input.AddError($"Configuration file '{filePath}' does not exist. Check the file path and try again.");
         }
-    }
+    };
 
     internal static Option<bool?> CreateInstallCertOption(Option<bool?> asSystemProxyOption, IProxyConfiguration proxyConfiguration)
     {
@@ -674,8 +729,66 @@ sealed class DevProxyCommand : RootCommand
     private void ConfigureCommand()
     {
         ConfigFileOption.Validators.Clear();
-        ConfigFileOption.Validators.Add(ValidateConfigFile);
+        ConfigFileOption.Validators.Add(CreateConfigFileValidator(_configOptions.ConfigFile));
 
+        var options = CreateRootOptions(_proxyConfiguration);
+        options.Add(ConfigFileOption);
+        options.AddRange(_plugins
+            .SelectMany(p => p.GetOptions())
+            // remove duplicates by comparing the option names
+            .GroupBy(o => o.Name)
+            .Select(g => g.First()));
+        this.AddOptions(options.OrderByName());
+
+        var commands = new List<Command>
+        {
+            ActivatorUtilities.CreateInstance<ApiCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<MsGraphDbCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<ConfigCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<OutdatedCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<JwtCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<CertCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<StdioCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<StatusCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<StopCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<LogsCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<ValidateCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<PluginCommand>(_serviceProvider)
+        };
+        var pluginCommands = _plugins.SelectMany(p => p.GetCommands().Select(c => (Plugin: p, Command: c)));
+        foreach (var group in pluginCommands.GroupBy(pc => pc.Command.Name))
+        {
+            var (plugin, command) = group.First();
+            HelpDocs.Set(command, DocsLinks.ForPlugin(plugin.GetType()));
+            AddConfigFileOption(command, _configOptions.ConfigFile);
+            commands.Add(command);
+            _ = _pluginCommands.Add(command);
+            if (group.Count() > 1)
+            {
+                _logger.LogWarning(
+                    "Multiple plugins register the '{CommandName}' command. Only the first registration will be used",
+                    command.Name);
+            }
+        }
+        this.AddCommands(commands.OrderByName());
+
+        HelpExamples.Add(this, [
+            ("devproxy", "Start with default config"),
+            ("devproxy -c myconfig.json", "Start with custom config"),
+            ("devproxy -u \"https://api.example.com/*\"", "Watch specific URLs"),
+            ("devproxy --port 9000 --record", "Custom port, record requests"),
+        ]);
+        HelpExamples.Install(this);
+
+        DevProxyHelpAction.Install(this);
+
+        SetAction(InvokeAsync);
+    }
+
+    // Root options except --config-file, whose validator depends on the parsed config options.
+    // Shared with IsCertExportInvocation so it consumes option values exactly like the real parser.
+    private static List<Option> CreateRootOptions(IProxyConfiguration proxyConfiguration)
+    {
         var ipAddressOption = new Option<string?>(IpAddressOptionName)
         {
             Description = "The IP address for the proxy to bind to",
@@ -790,7 +903,7 @@ sealed class DevProxyCommand : RootCommand
             HelpName = "true|false"
         };
 
-        var installCertOption = CreateInstallCertOption(asSystemProxyOption, _proxyConfiguration);
+        var installCertOption = CreateInstallCertOption(asSystemProxyOption, proxyConfiguration);
 
         var timeoutOption = new Option<long?>(TimeoutOptionName, "-t")
         {
@@ -882,12 +995,11 @@ sealed class DevProxyCommand : RootCommand
             Recursive = true
         };
 
-        var options = new List<Option>
+        return new List<Option>
         {
             apiPortOption,
             apiIpAddressOption,
             asSystemProxyOption,
-            ConfigFileOption,
             detachedOption,
             discoverOption,
             envOption,
@@ -908,56 +1020,6 @@ sealed class DevProxyCommand : RootCommand
             watchProcessNamesOption,
             watchProcessTreeOption
         };
-        options.AddRange(_plugins
-            .SelectMany(p => p.GetOptions())
-            // remove duplicates by comparing the option names
-            .GroupBy(o => o.Name)
-            .Select(g => g.First()));
-        this.AddOptions(options.OrderByName());
-
-        var commands = new List<Command>
-        {
-            ActivatorUtilities.CreateInstance<ApiCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<MsGraphDbCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<ConfigCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<OutdatedCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<JwtCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<CertCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<StdioCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<StatusCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<StopCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<LogsCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<ValidateCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<PluginCommand>(_serviceProvider)
-        };
-        var pluginCommands = _plugins.SelectMany(p => p.GetCommands().Select(c => (Plugin: p, Command: c)));
-        foreach (var group in pluginCommands.GroupBy(pc => pc.Command.Name))
-        {
-            var (plugin, command) = group.First();
-            HelpDocs.Set(command, DocsLinks.ForPlugin(plugin.GetType()));
-            AddConfigFileOption(command);
-            commands.Add(command);
-            _ = _pluginCommands.Add(command);
-            if (group.Count() > 1)
-            {
-                _logger.LogWarning(
-                    "Multiple plugins register the '{CommandName}' command. Only the first registration will be used",
-                    command.Name);
-            }
-        }
-        this.AddCommands(commands.OrderByName());
-
-        HelpExamples.Add(this, [
-            ("devproxy", "Start with default config"),
-            ("devproxy -c myconfig.json", "Start with custom config"),
-            ("devproxy -u \"https://api.example.com/*\"", "Watch specific URLs"),
-            ("devproxy --port 9000 --record", "Custom port, record requests"),
-        ]);
-        HelpExamples.Install(this);
-
-        DevProxyHelpAction.Install(this);
-
-        SetAction(InvokeAsync);
     }
 
     internal static void ApplyDiscoverOption(IProxyConfiguration proxyConfiguration, bool? isDiscover)

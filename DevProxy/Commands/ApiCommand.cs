@@ -15,12 +15,14 @@ namespace DevProxy.Commands;
 sealed class ApiCommand : Command
 {
     private readonly IProxyConfiguration _proxyConfiguration;
+    private readonly DevProxyConfigOptions _configOptions;
     private readonly ILogger _logger;
 
-    public ApiCommand(IProxyConfiguration proxyConfiguration, ILogger<ApiCommand> logger) :
+    public ApiCommand(IProxyConfiguration proxyConfiguration, DevProxyConfigOptions configOptions, ILogger<ApiCommand> logger) :
         base("api", "Manage Dev Proxy API information")
     {
         _proxyConfiguration = proxyConfiguration;
+        _configOptions = configOptions;
         _logger = logger;
         ConfigureCommand();
     }
@@ -33,7 +35,7 @@ sealed class ApiCommand : Command
             var outputFormat = parseResult.GetValueOrDefault<OutputFormat?>(DevProxyCommand.OutputOptionName) ?? OutputFormat.Text;
             PrintApiInfo(outputFormat);
         });
-        DevProxyCommand.AddConfigFileOption(apiShowCommand);
+        DevProxyCommand.AddConfigFileOption(apiShowCommand, _configOptions.ConfigFile);
 
         var apiTokenCommand = new Command("token", """
             Print the API token of a running Dev Proxy instance.

@@ -100,7 +100,7 @@ public class DevProxyCommandTests
         try
         {
             var mocksCommand = new Command("mocks") { new Command("from-http-responses") { new Argument<string[]>("files") } };
-            DevProxyCommand.AddConfigFileOption(mocksCommand);
+            DevProxyCommand.AddConfigFileOption(mocksCommand, resolvedConfigFile: null);
             var rootCommand = new RootCommand { mocksCommand };
 
             var parseResult = rootCommand.Parse([.. args.Select(a => a == "{0}" ? configFile : a)]);
@@ -118,7 +118,7 @@ public class DevProxyCommandTests
     public void AddConfigFileOption_RejectsMissingConfigFile()
     {
         var command = new Command("open");
-        DevProxyCommand.AddConfigFileOption(command);
+        DevProxyCommand.AddConfigFileOption(command, resolvedConfigFile: null);
         var rootCommand = new RootCommand { new Command("config") { command } };
 
         var parseResult = rootCommand.Parse(["config", "open", "-c", "missing-devproxyrc.json"]);
@@ -127,11 +127,33 @@ public class DevProxyCommandTests
     }
 
     [Fact]
+    public void AddConfigFileOption_ValidatesResolvedConfigFile()
+    {
+        // --env can change what a token such as ~dataFolder expands to after the
+        // config file was resolved and loaded, so validate the resolved path.
+        var configFile = Path.GetTempFileName();
+        try
+        {
+            var command = new Command("open");
+            DevProxyCommand.AddConfigFileOption(command, configFile);
+            var rootCommand = new RootCommand { new Command("config") { command } };
+
+            var parseResult = rootCommand.Parse(["config", "open", "-c", "missing-devproxyrc.json"]);
+
+            Assert.Empty(parseResult.Errors);
+        }
+        finally
+        {
+            File.Delete(configFile);
+        }
+    }
+
+    [Fact]
     public void AddConfigFileOption_KeepsPluginDeclaredOption()
     {
         var pluginOption = new Option<string>("--count", "-c");
         var mocksCommand = new Command("mocks") { new Command("from-http-responses") { pluginOption } };
-        DevProxyCommand.AddConfigFileOption(mocksCommand);
+        DevProxyCommand.AddConfigFileOption(mocksCommand, resolvedConfigFile: null);
 
         Assert.Empty(mocksCommand.Options);
     }
