@@ -47,10 +47,11 @@ Path-specific rules live in `.github/instructions/` (CLI commands, JSON schemas)
 - **Commit messages:** Clear, succinct, and reference the issue they close when applicable
 - **Versioning:** We follow semver. Use the `upgrade-devproxy-version` skill for version bumps
 - **Release:** After release builds, homebrew is updated manually. Use the `publish-to-winget` skill for winget submissions
+- **Pull requests:** Build and run tests before opening a PR. Use the `pr-review-loop` skill to open it and drive it through Copilot review. Never merge it yourself
 
 ## Testing Code Changes
 
-When testing code, features, or changes, **always launch the proxy in detached mode** with these settings to avoid conflicts:
+When testing code, features, or changes, use these **safe startup defaults** to avoid conflicts:
 
 ```bash
 dotnet run --project DevProxy -- --detach --as-system-proxy false --port 0 --api-port 0
@@ -60,9 +61,24 @@ dotnet run --project DevProxy -- --detach --as-system-proxy false --port 0 --api
 - `--port 0` — lets the OS assign a random available port for the proxy
 - `--api-port 0` — lets the OS assign a random available port for the API
 
+Also pass `--install-cert false` to disable certificate trust installation. Keep system-proxy registration and trust installation disabled unless those behaviors are explicitly under test.
+
+Change only a default that prevents the required reproduction:
+- **Foreground/TTY output or prompts:** omit `--detach`.
+- **Configured-port validation:** omit the relevant CLI port override so the configuration value is tested. Keep the other override unless it also masks the scenario.
+- **System-proxy lifecycle or native certificate trust:** test only in a disposable, isolated environment, such as a VM with separate native proxy settings and trust stores. A worktree, private certificate path, or isolated `HOME` alone is insufficient. Do not expose host settings, trust stores, credentials, or other users' traffic. If system-proxy registration requires certificate trust, explicitly include both behaviors in the test scope; do not bypass validation.
+
+Document each exception in the test matrix: the changed default, why it prevents reproduction, execution environment, safety controls, and cleanup verification. Use the [test-pr workflow](skills/test-pr/SKILL.md) for PR-specific examples and reporting requirements.
+
+For foreground runs, set a finite deadline, capture stdout/stderr separately or PTY output as appropriate, and verify readiness when a running proxy is required. Record launcher and child PIDs with process start times. Terminate only owned processes. Port-rejection cases must assert the expected diagnostic and exit status; runtime readiness is not required.
+
+Use private state, log, first-run, and certificate paths. Verify effective paths for the tested revision, including `DEV_PROXY_CERT_PATH`, and use the same private environment for startup, status, and cleanup. Private paths do not isolate native system changes.
+
+If an essential scenario cannot run safely, report **BLOCKED**, not **PASS**. Do not approve with essential scenarios blocked. These exceptions do not bypass higher-priority instructions. Identify any governing instruction that prevents an exception; repository edits cannot replace a governing copy already loaded into a session. Functional testing does not authorize fixing PR code or merging PRs.
+
 **Auth for M365/Azure:** No automated auth. You can try `m365 util accesstoken get` or `az account get-access-token` (use `-h` for options) but the user may not be signed in.
 
-**Cleanup:** After testing, stop the proxy using `devproxy stop` (preferred, cross-platform). If you started it with `dotnet run`, you can also stop it with `Ctrl+C` in that terminal; as a last resort, terminate the process using OS-specific tools (for example, `kill <PID>` on Unix-like systems or Task Manager on Windows). Clean up any generated log files (`devproxy-*.log`).
+**Cleanup:** Always clean up, including after failure or timeout. Stop only this run's instances using the matching build and `devproxy stop --pid <PID>` (preferred, cross-platform). For foreground runs, send Ctrl+C only to the owned terminal/process. Before forced termination, verify the recorded PID and process start time; include owned launchers and children. Never stop all instances or kill processes by name. Verify owned processes and listeners are gone. Remove only this run's state, certificates, fixtures, and `devproxy-*.log` files after collecting sanitized evidence. For native-setting tests, record the proxy and trust-store baselines and the test certificate fingerprint, restore and verify those baselines inside the disposable environment, then dispose of it. Report cleanup failures.
 
 ## Reference (Architecture)
 
