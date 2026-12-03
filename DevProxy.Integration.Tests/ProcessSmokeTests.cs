@@ -486,11 +486,10 @@ public sealed class ProcessSmokeTests
         }
     }
 
-    // Options before a command can't be fully resolved until plugins register theirs, so these
-    // run the real host to verify which command runs and where its output goes.
+    // Run the real host to verify which command runs and where its output goes.
     [Theory]
     [InlineData(new[] { "cert", "export" }, "text")]
-    [InlineData(new[] { "--log-level", "debug", "cert", "export" }, "text")]
+    [InlineData(new[] { "cert", "export", "--log-level", "debug" }, "text")]
     [InlineData(new[] { "cert", "export", "--output", "json" }, "json")]
     public async Task CertExport_WritesOnlyResultToStdout(string[] args, string output)
     {
@@ -529,10 +528,10 @@ public sealed class ProcessSmokeTests
         }
     }
 
-    // cert is the value of a plugin option here, so the export runs but plugins that initialize
-    // before the command is resolved may still log to stdout
+    // Options must follow the subcommand, so a plugin option before cert export is rejected
+    // without exporting the certificate
     [Fact]
-    public async Task CertExport_AfterPluginOptionWithCertValue_ExportsCertificate()
+    public async Task CertExport_AfterPluginOptionWithCertValue_IsRejected()
     {
         var workDir = Directory.CreateTempSubdirectory("devproxy-cert-export-");
         try
@@ -545,9 +544,8 @@ public sealed class ProcessSmokeTests
                 ["--mocks-file", "cert", "cert", "export", "--output", "json", "--file", file],
                 environment);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.True(File.Exists(file), result.Error);
-            Assert.Contains("\"path\"", result.Output, StringComparison.Ordinal);
+            Assert.Equal(2, result.ExitCode);
+            Assert.False(File.Exists(file));
         }
         finally
         {
@@ -557,8 +555,7 @@ public sealed class ProcessSmokeTests
 
     // cert and export are values of plugin options or arguments of a plugin command here
     [Theory]
-    [InlineData("--failure-rate", "10", "mocks", "from-http-responses", "cert", "export", "--mocks-file", "out.json")]
-    [InlineData("--no-mocks", "mocks", "from-http-responses", "cert", "export", "--mocks-file", "generated.json")]
+    [InlineData("mocks", "from-http-responses", "cert", "export", "--mocks-file", "out.json")]
     public async Task PluginCommand_WithCertExportArguments_ReportsPluginErrors(params string[] args)
     {
         var workDir = Directory.CreateTempSubdirectory("devproxy-cert-export-");
@@ -580,8 +577,8 @@ public sealed class ProcessSmokeTests
     }
 
     [Theory]
-    [InlineData("--mocks-file", "cert", "--watch-process-names", "export", "jwt", "create", "--output", "json")]
-    [InlineData("--mocks-file", "cert", "jwt", "create", "--scopes", "export", "--output", "json")]
+    [InlineData("jwt", "create", "--name", "cert", "--scopes", "export", "--output", "json")]
+    [InlineData("jwt", "create", "--scopes", "cert", "export", "--output", "json")]
     public async Task JwtCreate_WithCertExportArguments_WritesResultToStdout(params string[] args)
     {
         var workDir = Directory.CreateTempSubdirectory("devproxy-cert-export-");
