@@ -62,17 +62,17 @@ static async Task<int> StartDetachedProcessAsync(string[] args)
     // (plugin) management command. Don't prune state here, because the daemon needs it.
 
     // Check if an instance is already running as system proxy
-    var systemProxyInstance = await StateManager.FindSystemProxyInstanceAsync();
-    if (systemProxyInstance is not null)
+    var systemProxyOwnerPid = await SystemProxyManager.FindLiveSystemProxyOwnerAsync();
+    if (systemProxyOwnerPid is int ownerPid)
     {
         if (isJsonOutput)
         {
             await Console.Error.WriteLineAsync(
-                FormatJsonLogEntry("error", $"Dev Proxy is already running as system proxy (PID: {systemProxyInstance.Pid}). Use 'devproxy stop' to stop it first."));
+                FormatJsonLogEntry("error", SystemProxyManager.FormatAlreadyOwnedError(ownerPid)));
         }
         else
         {
-            await Console.Error.WriteLineAsync($"Dev Proxy is already running as system proxy (PID: {systemProxyInstance.Pid}).");
+            await Console.Error.WriteLineAsync($"Dev Proxy is already running as system proxy (PID: {ownerPid}).");
             await Console.Error.WriteLineAsync("Use 'devproxy stop' to stop it first.");
         }
         return 1;

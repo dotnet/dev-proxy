@@ -129,6 +129,18 @@ static class IServiceCollectionExtensions
             .AddSingleton<DevProxyCommand>()
             .AddSingleton<MSGraphDb>()
             .AddHttpClient()
+            // Handler rotation keeps the factory's expiry timers rooted, and through
+            // them every hot-reload generation's service provider. Never expire
+            // handlers and recycle pooled connections instead, so DNS changes are
+            // still picked up.
+            .ConfigureHttpClientDefaults(b => b
+                .SetHandlerLifetime(Timeout.InfiniteTimeSpan)
+                .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+                {
+                    PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+                }))
+            // Must follow the primary handler factory above so it configures the
+            // handler that factory creates.
             .AddRetainedSystemProxyBypass();
 
         _ = services.AddPlugins(configuration, options);

@@ -90,9 +90,16 @@ sealed class SystemProxyCommand : Command
     {
         var (rootCommand, forceOption) = CreateStandaloneResetParser();
         var parseResult = rootCommand.Parse(args);
+        // Validate like the full command tree before changing any system settings
+        if (DevProxyCommand.GetLeadingOptionsError(parseResult, args) is { } leadingOptionsError)
+        {
+            DevProxyCommand.WriteErrors([leadingOptionsError], DevProxyCommand.IsJsonOutputRequested(parseResult));
+            return 2;
+        }
+
         if (parseResult.Errors.Count > 0)
         {
-            WriteParseErrors(parseResult);
+            DevProxyCommand.WriteErrors(parseResult.Errors.Select(e => e.Message), DevProxyCommand.IsJsonOutputRequested(parseResult));
             return 2;
         }
 
@@ -103,23 +110,6 @@ sealed class SystemProxyCommand : Command
         var logger = loggerFactory.CreateLogger<SystemProxyCommand>();
         return await ResetCoreAsync(parseResult.GetValue(forceOption), outputFormat, logger,
             loggerFactory.CreateLogger<SystemProxyManager>(), CancellationToken.None);
-    }
-
-    // Usage errors must stay visible whatever --log-level requests, like in the full command tree.
-    private static void WriteParseErrors(ParseResult parseResult)
-    {
-        if (DevProxyCommand.IsJsonOutputRequested(parseResult))
-        {
-            DevProxyCommand.WriteJsonParseErrors(parseResult);
-            return;
-        }
-
-        using var loggerFactory = CreateConsoleLoggerFactory(OutputFormat.Text, LogLevel.Error);
-        var logger = loggerFactory.CreateLogger<SystemProxyCommand>();
-        foreach (var error in parseResult.Errors)
-        {
-            logger.LogError("{Message}", error.Message);
-        }
     }
 
     /// <summary>
@@ -147,6 +137,7 @@ sealed class SystemProxyCommand : Command
                 {
                     formatterOptions.IncludeScopes = false;
                     formatterOptions.ShowTimestamps = false;
+                    formatterOptions.PlainOutput = true;
                 })
                 .AddConsoleFormatter<JsonConsoleFormatter, ProxyConsoleFormatterOptions>(formatterOptions =>
                 {

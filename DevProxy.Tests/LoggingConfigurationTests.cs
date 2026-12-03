@@ -35,6 +35,43 @@ public class LoggingConfigurationTests
     }
 
     [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void ConfigureDevProxyLogging_UsesPlainOutputOnlyForSubcommands(bool isRootCommand, bool expectedPlainOutput)
+    {
+        using var configuration = new ConfigurationManager();
+        var services = new ServiceCollection();
+        services.AddLogging(builder => builder.ConfigureDevProxyLogging(configuration, new DevProxyConfigOptions(), isStdioCommand: false, isJwtCommand: false, isRootCommand));
+        using var provider = services.BuildServiceProvider();
+
+        var options = provider.GetRequiredService<IOptions<ProxyConsoleFormatterOptions>>().Value;
+
+        Assert.Equal(expectedPlainOutput, options.PlainOutput);
+    }
+
+    [Fact]
+    public void ConfigureDevProxyLogging_Subcommand_ShowsPluginMessagesOnlyWhilePluginCommandRuns()
+    {
+        using var configuration = new ConfigurationManager();
+        var services = new ServiceCollection();
+        services.AddLogging(builder => builder.ConfigureDevProxyLogging(configuration, new DevProxyConfigOptions(), isStdioCommand: false, isJwtCommand: false, isRootCommand: false));
+        using var provider = services.BuildServiceProvider();
+        var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("DevProxy.Plugins.Mocking.MockResponsePlugin");
+
+        Assert.False(logger.IsEnabled(LogLevel.Error));
+        DevProxyCommand.IsPluginCommandRunning = true;
+        try
+        {
+            Assert.True(logger.IsEnabled(LogLevel.Error));
+            Assert.False(logger.IsEnabled(LogLevel.Debug));
+        }
+        finally
+        {
+            DevProxyCommand.IsPluginCommandRunning = false;
+        }
+    }
+
+    [Theory]
     [InlineData(LogLevel.Warning)]
     [InlineData(LogLevel.Error)]
     [InlineData(LogLevel.Critical)]
