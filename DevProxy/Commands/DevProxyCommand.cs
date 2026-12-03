@@ -39,10 +39,14 @@ sealed class DevProxyCommand : RootCommand
     internal const string WatchProcessNamesOptionName = "--watch-process-names";
     internal const string WatchProcessTreeOptionName = "--watch-process-tree";
     internal const string ConfigFileOptionName = "--config-file";
-    internal static readonly Option<string?> ConfigFileOption = new(ConfigFileOptionName, "-c")
+    private const string ConfigFileHelpName = "config-file";
+    private const string ConfigFileDescription = "Path to config file. If not specified, Dev Proxy searches for devproxyrc.jsonc or devproxyrc.json in the current directory, then in a .devproxy/ directory, then under the ~appFolder location. Supports ~appFolder and ~dataFolder tokens, and a leading ~/ for the home directory.";
+    // Per instance: System.CommandLine records each command an option is added
+    // to, so a static option would keep every hot-reload generation alive.
+    private readonly Option<string?> _configFileOption = new(ConfigFileOptionName, "-c")
     {
-        HelpName = "config-file",
-        Description = "Path to config file. If not specified, Dev Proxy searches for devproxyrc.jsonc or devproxyrc.json in the current directory, then in a .devproxy/ directory, then under the ~appFolder location. Supports ~appFolder and ~dataFolder tokens, and a leading ~/ for the home directory."
+        HelpName = ConfigFileHelpName,
+        Description = ConfigFileDescription
     };
     internal const string NoFirstRunOptionName = "--no-first-run";
     internal const string NoWatchOptionName = "--no-watch";
@@ -468,7 +472,7 @@ sealed class DevProxyCommand : RootCommand
     // Subcommands that use the configuration, including plugin commands that
     // only exist when the configuration that loads their plugin is selected,
     // must accept the config file option. Options must follow the subcommand
-    // (see GetLeadingOptionsError) and ConfigFileOption isn't recursive, so
+    // (see GetLeadingOptionsError) and the root config file option isn't recursive, so
     // add a recursive copy. resolvedConfigFile is the config file path resolved
     // before --env changed the environment, which is the file that was loaded.
     internal static void AddConfigFileOption(Command command, string? resolvedConfigFile)
@@ -484,8 +488,8 @@ sealed class DevProxyCommand : RootCommand
 
         var option = new Option<string?>(ConfigFileOptionName, "-c")
         {
-            HelpName = ConfigFileOption.HelpName,
-            Description = ConfigFileOption.Description,
+            HelpName = ConfigFileHelpName,
+            Description = ConfigFileDescription,
             Recursive = true
         };
         option.Validators.Add(CreateConfigFileValidator(resolvedConfigFile));
@@ -755,11 +759,10 @@ sealed class DevProxyCommand : RootCommand
 
     private void ConfigureCommand()
     {
-        ConfigFileOption.Validators.Clear();
-        ConfigFileOption.Validators.Add(CreateConfigFileValidator(_configOptions.ConfigFile));
+        _configFileOption.Validators.Add(CreateConfigFileValidator(_configOptions.ConfigFile));
 
         var options = CreateRootOptions(_proxyConfiguration);
-        options.Add(ConfigFileOption);
+        options.Add(_configFileOption);
         options.AddRange(_plugins
             .SelectMany(p => p.GetOptions())
             // remove duplicates by comparing the option names
@@ -775,7 +778,7 @@ sealed class DevProxyCommand : RootCommand
             ActivatorUtilities.CreateInstance<OutdatedCommand>(_serviceProvider),
             ActivatorUtilities.CreateInstance<JwtCommand>(_serviceProvider),
             ActivatorUtilities.CreateInstance<CertCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<StdioCommand>(_serviceProvider),
+            ActivatorUtilities.CreateInstance<StdioCommand>(_serviceProvider, _configFileOption),
             ActivatorUtilities.CreateInstance<StatusCommand>(_serviceProvider),
             ActivatorUtilities.CreateInstance<StopCommand>(_serviceProvider),
             ActivatorUtilities.CreateInstance<SystemProxyCommand>(_serviceProvider),
