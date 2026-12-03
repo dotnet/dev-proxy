@@ -3,6 +3,7 @@
 // See the LICENSE file in the project root for more information.
 
 using System.Text.Json;
+using DevProxy.Commands;
 using DevProxy.Proxy;
 using DevProxy.State;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -460,6 +461,82 @@ public class SystemProxyOwnerLookupTests
         finally
         {
             File.Delete(statePath);
+            folder.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FindLiveSystemProxyOwner_IgnoresGivenProcess(bool withSnapshot)
+    {
+        var folder = Directory.CreateTempSubdirectory("devproxy-owner-");
+        var statePath = StateManager.GetInstanceStateFilePath(Environment.ProcessId);
+        Assert.False(File.Exists(statePath));
+        try
+        {
+            // This process owns the system proxy, like an instance restarting for a hot reload.
+            var snapshotPath = Path.Combine(folder.FullName, "snapshot.json");
+            if (withSnapshot)
+            {
+                SystemProxySnapshotStore.Save(snapshotPath, new()
+                {
+                    Pid = Environment.ProcessId,
+                    ProcessStartTime = StateManager.GetCurrentProcessStartTime(),
+                });
+            }
+            else
+            {
+                await StateManager.SaveStateAsync(new()
+                {
+                    Pid = Environment.ProcessId,
+                    ProcessStartTime = StateManager.GetCurrentProcessStartTime(),
+                    AsSystemProxy = true,
+                });
+            }
+
+            Assert.Null(await SystemProxyManager.FindLiveSystemProxyOwnerAsync(snapshotPath, Environment.ProcessId));
+            Assert.Equal(Environment.ProcessId, await SystemProxyManager.FindLiveSystemProxyOwnerAsync(snapshotPath, Environment.ProcessId + 1));
+        }
+        finally
+        {
+            File.Delete(statePath);
+            folder.Delete(recursive: true);
+        }
+    }
+
+    // The test process plays the live owner recorded in the snapshot. The snapshot is
+    // authoritative, so the shared instance records aren't read.
+    [Theory]
+    [InlineData("other live owner", true)]
+    [InlineData("hot reload of the owner", false)]
+    [InlineData("not as system proxy", false)]
+    [InlineData("platform without a system proxy", false)]
+    [InlineData("crashed owner", false)]
+    public async Task FindBlockingSystemProxyOwner_BlocksOnlyForAnotherLiveOwner(string scenario, bool blocks)
+    {
+        var folder = Directory.CreateTempSubdirectory("devproxy-owner-");
+        try
+        {
+            var snapshotPath = Path.Combine(folder.FullName, "snapshot.json");
+            var ownerPid = scenario == "crashed owner" ? int.MaxValue : Environment.ProcessId;
+            SystemProxySnapshotStore.Save(snapshotPath, new()
+            {
+                Pid = ownerPid,
+                ProcessStartTime = scenario == "crashed owner" ? DateTimeOffset.UnixEpoch : StateManager.GetCurrentProcessStartTime(),
+            });
+
+            var owner = await DevProxyCommand.FindBlockingSystemProxyOwnerAsync(
+                asSystemProxy: scenario != "not as system proxy",
+                platformRegistersSystemProxy: scenario != "platform without a system proxy",
+                snapshotPath,
+                currentPid: scenario == "hot reload of the owner" ? Environment.ProcessId : Environment.ProcessId + 1,
+                CancellationToken.None);
+
+            Assert.Equal(blocks ? ownerPid : (int?)null, owner);
+        }
+        finally
+        {
             folder.Delete(recursive: true);
         }
     }

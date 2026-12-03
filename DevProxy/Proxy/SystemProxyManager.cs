@@ -581,24 +581,28 @@ internal sealed class SystemProxyManager : ISystemProxyManager
     /// <summary>
     /// Finds the PID of a live process that owns the system proxy. The (foreground or
     /// detached) instance recorded in the snapshot file is authoritative, because the
-    /// latest instance to take over the system proxy rewrites it. Without a snapshot,
-    /// falls back to a running detached instance registered as the system proxy.
+    /// instance that registers as the system proxy rewrites it. Without a snapshot,
+    /// falls back to a running instance registered as the system proxy.
     /// Returns null when no live process owns it.
     /// </summary>
     internal static Task<int?> FindLiveSystemProxyOwnerAsync(CancellationToken cancellationToken = default) =>
-        FindLiveSystemProxyOwnerAsync(SystemProxySnapshotStore.DefaultPath, cancellationToken);
+        FindLiveSystemProxyOwnerAsync(SystemProxySnapshotStore.DefaultPath, cancellationToken: cancellationToken);
 
-    internal static async Task<int?> FindLiveSystemProxyOwnerAsync(string snapshotPath, CancellationToken cancellationToken = default)
+    internal static async Task<int?> FindLiveSystemProxyOwnerAsync(string snapshotPath, int? ignoredPid = null, CancellationToken cancellationToken = default)
     {
         var snapshot = SystemProxySnapshotStore.Load(snapshotPath);
         if (snapshot is not null)
         {
-            return snapshot.IsOwnerAlive() ? snapshot.Pid : null;
+            return snapshot.IsOwnerAlive() && snapshot.Pid != ignoredPid ? snapshot.Pid : null;
         }
 
-        var liveInstance = await StateManager.FindSystemProxyInstanceAsync(cancellationToken);
+        var liveInstance = (await StateManager.LoadRunningStatesAsync(cancellationToken))
+            .Find(s => s.AsSystemProxy && s.Pid != ignoredPid && StateManager.IsInstanceAlive(s));
         return liveInstance?.Pid;
     }
+
+    internal static string FormatAlreadyOwnedError(int ownerPid) =>
+        $"Dev Proxy is already running as system proxy (PID: {ownerPid}). Use 'devproxy stop' to stop it first.";
 
     /// <summary>
     /// Reconciles system-proxy registrations left behind by crashed or killed instances.
