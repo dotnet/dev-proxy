@@ -38,10 +38,19 @@ public sealed class CertCommandTests : IDisposable
         }
     }
 
-    private CertificateAuthority GetCertificateAuthority() =>
-        _certificateAuthority ??= new CertificateAuthority(
-            Path.Combine(_caDirectory, "rootCert.pfx"),
-            Path.Combine(_caDirectory, "certificates"));
+    private CertificateAuthority GetCertificateAuthority()
+    {
+        if (_certificateAuthority is null)
+        {
+            _certificateAuthority = new CertificateAuthority(
+                Path.Combine(_caDirectory, "rootCert.pfx"),
+                Path.Combine(_caDirectory, "certificates"));
+            // The root is created lazily; tests expect it on disk.
+            _ = _certificateAuthority.RootCertificate;
+        }
+
+        return _certificateAuthority;
+    }
 
     [Theory]
     [InlineData("Pem", null, "Pem")]
