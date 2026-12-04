@@ -299,6 +299,8 @@ static class PluginServiceExtensions
         return null;
     }
 
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("SingleFile", "IL3000:Avoid accessing Assembly file path when publishing as a single file",
+        Justification = "Plugin assemblies are loaded from disk; empty Location is handled by falling back to loaded types.")]
     private static List<string> GetTypeFullNames(Assembly assembly, string typeName)
     {
         if (string.IsNullOrEmpty(assembly.Location) || !File.Exists(assembly.Location))
