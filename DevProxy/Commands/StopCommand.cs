@@ -192,6 +192,18 @@ internal sealed class StopCommand : Command
                     return 1;
                 }
 
+                // The instance deletes its own state once it has removed the system proxy.
+                // A system-proxy record it kept marks a registration it couldn't remove,
+                // so leave it for orphan recovery.
+                var orphans = await StateManager.GetOrphanedSystemProxyStatesAsync(cancellationToken);
+                if (FindKeptSystemProxyRecord(orphans, state) is not null)
+                {
+                    reporter.Report(state.Pid, "stopped",
+                        $"Dev Proxy (PID: {state.Pid}) stopped, but it couldn't remove the system proxy.",
+                        "Run devproxy stop to restore the system proxy.");
+                    return 0;
+                }
+
                 await StateManager.DeleteStateAsync(state, cancellationToken);
                 reporter.Report(state.Pid, "stopped", $"Dev Proxy (PID: {state.Pid}) stopped.");
                 return 0;
@@ -211,6 +223,11 @@ internal sealed class StopCommand : Command
             return 1;
         }
     }
+
+    // Match the process identity rather than StartedAt, which changes when the instance
+    // restarts its host after a config reload.
+    internal static ProxyInstanceState? FindKeptSystemProxyRecord(IEnumerable<ProxyInstanceState> orphans, ProxyInstanceState stopped) =>
+        orphans.FirstOrDefault(o => o.Pid == stopped.Pid && o.ProcessStartTime == stopped.ProcessStartTime);
 
     private async Task<int> ForceStopAsync(ProxyInstanceState state, StopReporter reporter, CancellationToken cancellationToken)
     {

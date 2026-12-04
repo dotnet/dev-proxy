@@ -711,6 +711,10 @@ sealed class DevProxyCommand : RootCommand
                 return 1;
             }
 
+            // After a hot reload that turned off asSystemProxy, release the system proxy
+            // the previous run left registered.
+            _app.Services.GetService<SystemProxySession>()?.ReleaseUnclaimed();
+
             var serverAddresses = _app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>();
             var serverAddress = serverAddresses?.Addresses.FirstOrDefault();
             var address = ApiSecurity.GetApiUrl(serverAddress ??
@@ -1294,6 +1298,13 @@ sealed class DevProxyCommand : RootCommand
         }
     }
 
+    // Also reports a registration kept because removing it failed, so stop --force and
+    // orphan recovery can still clean it up. Doesn't report a registration another
+    // instance took over, so stopping this one leaves the other's settings alone.
+    private bool IsSystemProxyRegistration(SystemProxySession? session) =>
+        session?.YieldedToOtherOwner != true &&
+        (_proxyConfiguration.AsSystemProxy || session?.HasRegistration == true);
+
     private async Task WriteInstanceStateAsync(string apiUrl)
     {
         // The proxy engine publishes its actually-bound port back to the shared
@@ -1315,7 +1326,7 @@ sealed class DevProxyCommand : RootCommand
             ProcessStartTime = StateManager.GetCurrentProcessStartTime(),
             ConfigFile = _proxyConfiguration.ConfigFile,
             Port = _proxyConfiguration.Port,
-            AsSystemProxy = _proxyConfiguration.AsSystemProxy,
+            AsSystemProxy = IsSystemProxyRegistration(_app?.Services.GetService<SystemProxySession>()),
             SuppressTokenOutput = !ApiSecurity.ShouldDisplayToken
         };
 

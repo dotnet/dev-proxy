@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -60,7 +61,7 @@ internal enum SystemProxyRestoreResult
 /// it cannot be exercised on non-Windows hosts.
 /// </para>
 /// </summary>
-internal sealed class SystemProxyManager : ISystemProxyManager
+internal sealed class SystemProxyManager : IConfirmingSystemProxyManager
 {
     private const string InternetSettingsKey =
         @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
@@ -68,8 +69,11 @@ internal sealed class SystemProxyManager : ISystemProxyManager
     private const int InternetOptionRefresh = 37;
 
     private readonly ILogger<SystemProxyManager> _logger;
+    // Snapshot paths this process saved a snapshot to. Tracked per process rather than per
+    // instance: after a hot reload, the next host's manager doesn't register again when the
+    // endpoint is unchanged, but it must still leave a reset or takeover alone.
+    private static readonly ConcurrentDictionary<string, bool> _savedSnapshotPaths = new(StringComparer.Ordinal);
     private readonly string _snapshotPath;
-    private bool _savedSnapshot;
 
     public SystemProxyManager(ILogger<SystemProxyManager> logger) :
         this(logger, SystemProxySnapshotStore.DefaultPath)
@@ -82,47 +86,61 @@ internal sealed class SystemProxyManager : ISystemProxyManager
         _snapshotPath = snapshotPath;
     }
 
-    public void Enable(string? ipAddress, int port)
+    public void Enable(string? ipAddress, int port) => _ = TryEnable(ipAddress, port);
+
+    public bool TryEnable(string? ipAddress, int port)
     {
         if (OperatingSystem.IsWindows())
         {
             SaveSnapshot(CaptureWindows);
-            EnableWindows(SystemProxyAddress.ToHostPort(ipAddress, port));
+            return EnableWindows(SystemProxyAddress.ToHostPort(ipAddress, port));
         }
-        else if (OperatingSystem.IsMacOS())
+
+        if (OperatingSystem.IsMacOS())
         {
             SaveSnapshot(CaptureMacOS);
-            _ = RunToggleScript(
+            return RunToggleScript(
                 "on",
                 SystemProxyAddress.ResolveHost(ipAddress),
                 port.ToString(CultureInfo.InvariantCulture));
         }
-        else
-        {
-            _logger.LogWarning(
-                "Configure your operating system to use this proxy's port and address {Address}:{Port}",
-                SystemProxyAddress.ResolveHost(ipAddress),
-                port);
-        }
+
+        _logger.LogWarning(
+            "Configure your operating system to use this proxy's port and address {Address}:{Port}",
+            SystemProxyAddress.ResolveHost(ipAddress),
+            port);
+        return true;
     }
 
-    public void Disable() => Disable(() => _ = Restore());
+    public void Disable() => _ = TryDisable();
 
-    internal void Disable(Action restore)
+    public bool TryDisable() => Disable(() => Restore() != SystemProxyRestoreResult.Failed);
+
+    // The snapshot is gone or belongs to another process when 'system-proxy reset'
+    // already restored the settings or another instance took over.
+    public SystemProxyOwnership Ownership
     {
-        if (_savedSnapshot)
+        get
         {
-            // The snapshot is gone or belongs to another process when 'system-proxy reset'
-            // already restored the settings or another instance took over. Restoring now
-            // would undo that, so leave the settings alone.
-            if (SystemProxySnapshotStore.Load(_snapshotPath)?.Pid != Environment.ProcessId)
+            if (!_savedSnapshotPaths.ContainsKey(_snapshotPath))
             {
-                return;
+                return SystemProxyOwnership.Owned;
             }
-        }
 
-        restore();
+            var snapshot = SystemProxySnapshotStore.Load(_snapshotPath);
+            if (snapshot?.Pid == Environment.ProcessId)
+            {
+                return SystemProxyOwnership.Owned;
+            }
+
+            return snapshot?.IsOwnerAlive() == true ? SystemProxyOwnership.TakenOver : SystemProxyOwnership.Released;
+        }
     }
+
+    // Returns false when the system proxy may still point to Dev Proxy.
+    internal bool Disable(Func<bool> restore) =>
+        // Restoring after a reset or takeover would undo it, so leave the settings alone.
+        Ownership != SystemProxyOwnership.Owned || restore();
 
     /// <summary>
     /// Puts back the OS proxy settings recorded before Dev Proxy registered itself, or turns
@@ -226,7 +244,7 @@ internal sealed class SystemProxyManager : ISystemProxyManager
             snapshot.Pid = Environment.ProcessId;
             snapshot.ProcessStartTime = StateManager.GetCurrentProcessStartTime();
             SystemProxySnapshotStore.Save(_snapshotPath, snapshot);
-            _savedSnapshot = true;
+            _savedSnapshotPaths[_snapshotPath] = true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
@@ -321,7 +339,7 @@ internal sealed class SystemProxyManager : ISystemProxyManager
     }
 
     [SupportedOSPlatform("windows")]
-    private void EnableWindows(string hostPort)
+    private bool EnableWindows(string hostPort)
     {
         try
         {
@@ -329,16 +347,18 @@ internal sealed class SystemProxyManager : ISystemProxyManager
             if (key is null)
             {
                 _logger.LogError("Could not open the Windows Internet Settings registry key.");
-                return;
+                return false;
             }
 
             key.SetValue("ProxyServer", hostPort, RegistryValueKind.String);
             key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
             NotifyWinInetSettingsChanged();
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
             _logger.LogError(ex, "Failed to set the system proxy via the Windows registry.");
+            return false;
         }
     }
 
