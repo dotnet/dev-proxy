@@ -41,7 +41,7 @@ namespace DevProxy.Integration.Tests;
 public sealed class MemoryRetentionTests(ITestOutputHelper output)
 {
     private const string HotReloadSkipReason =
-        "Every previous hot-reload generation stays reachable on main. Passes with https://github.com/dotnet/dev-proxy/pull/2153.";
+        "One stopped hot-reload generation remains reachable with the process-wide SystemProxySession.";
 
     private const string FailedRequestsSkipReason =
         "Request logs of failed and cancelled requests stay buffered on main. Passes with https://github.com/dotnet/dev-proxy/pull/2151.";
@@ -59,7 +59,7 @@ public sealed class MemoryRetentionTests(ITestOutputHelper output)
 
     private readonly ITestOutputHelper _output = output;
 
-    // Skipped until the linked fix merges; remove the skip and the suppression then.
+    // Skipped until the remaining hot-reload retention is fixed.
 #pragma warning disable xUnit1004
     [Fact(Skip = HotReloadSkipReason)]
 #pragma warning restore xUnit1004
@@ -139,6 +139,7 @@ public sealed class MemoryRetentionTests(ITestOutputHelper output)
         var options = new DevProxyConfigOptions();
         options.ParseOptions(args);
         var proxyEnvironment = new HttpProxyEnvironment();
+        var systemProxySession = new SystemProxySession();
         // Starting the host creates the root and leaf certificates, so keep them in the
         // temp folder instead of the user's Dev Proxy folder.
         var rootCertPath = Path.Combine(configDir.FullName, "rootCert.pfx");
@@ -150,7 +151,7 @@ public sealed class MemoryRetentionTests(ITestOutputHelper output)
             for (var generation = 1; generation <= generations; generation++)
             {
                 generationRefs.Add(await RunGenerationAsync(
-                    args, options, proxyEnvironment, configPath, rootCertPath, leafCertDirectory,
+                    args, options, proxyEnvironment, systemProxySession, configPath, rootCertPath, leafCertDirectory,
                     origin.Host, generation, leakGenerations));
             }
 
@@ -205,6 +206,7 @@ public sealed class MemoryRetentionTests(ITestOutputHelper output)
         string[] args,
         DevProxyConfigOptions options,
         HttpProxyEnvironment proxyEnvironment,
+        SystemProxySession systemProxySession,
         string configPath,
         string rootCertPath,
         string leafCertDirectory,
@@ -213,11 +215,13 @@ public sealed class MemoryRetentionTests(ITestOutputHelper output)
         bool leakGeneration)
     {
         ConfigFileWatcher.Reset();
+        systemProxySession.BeginRun();
         using var environment = new ProcessEnvironment();
         var app = ProxyHost.BuildApplication(
             options,
             environment,
             proxyEnvironment,
+            systemProxySession,
             services => services
                 .RemoveAll<CertificateAuthority>()
                 .AddSingleton(sp => new CertificateAuthority(

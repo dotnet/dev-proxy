@@ -20,6 +20,11 @@ namespace Microsoft.Extensions.DependencyInjection;
 /// plugin (signing-key chain) all resolve the <b>same</b> certificate rather than each
 /// loading its own copy.
 /// </para>
+///
+/// <para>
+/// The root is loaded or created on first use, not when the CA is constructed, so
+/// commands that never need it (such as <c>--version</c>) don't write it to disk.
+/// </para>
 /// </summary>
 public static class KestrelProxyServiceCollectionExtensions
 {

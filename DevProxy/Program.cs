@@ -7,6 +7,7 @@ using DevProxy.Abstractions.Utils;
 using DevProxy.Commands;
 using DevProxy.Proxy;
 using DevProxy.State;
+using Microsoft.Extensions.Logging.Abstractions;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -61,17 +62,17 @@ static async Task<int> StartDetachedProcessAsync(string[] args)
     // (plugin) management command. Don't prune state here, because the daemon needs it.
 
     // Check if an instance is already running as system proxy
-    var systemProxyInstance = await StateManager.FindSystemProxyInstanceAsync();
-    if (systemProxyInstance is not null)
+    var systemProxyOwnerPid = await SystemProxyManager.FindLiveSystemProxyOwnerAsync();
+    if (systemProxyOwnerPid is int ownerPid)
     {
         if (isJsonOutput)
         {
             await Console.Error.WriteLineAsync(
-                FormatJsonLogEntry("error", $"Dev Proxy is already running as system proxy (PID: {systemProxyInstance.Pid}). Use 'devproxy stop' to stop it first."));
+                FormatJsonLogEntry("error", SystemProxyManager.FormatAlreadyOwnedError(ownerPid)));
         }
         else
         {
-            await Console.Error.WriteLineAsync($"Dev Proxy is already running as system proxy (PID: {systemProxyInstance.Pid}).");
+            await Console.Error.WriteLineAsync($"Dev Proxy is already running as system proxy (PID: {ownerPid}).");
             await Console.Error.WriteLineAsync("Use 'devproxy stop' to stop it first.");
         }
         return 1;
@@ -377,11 +378,11 @@ static async Task<string?> ReadDaemonLogAsync(int pid)
     }
 }
 
-static async Task<int> RunProxyAsync(string[] args, DevProxyConfigOptions options, HttpProxyEnvironment proxyEnvironment)
+static async Task<int> RunProxyAsync(string[] args, DevProxyConfigOptions options, HttpProxyEnvironment proxyEnvironment, SystemProxySession systemProxySession)
 {
     // Keep overrides through host shutdown, but restore inherited values before a hot reload.
     using var environment = new ProcessEnvironment();
-    var app = BuildApplication(options, environment, proxyEnvironment);
+    var app = BuildApplication(options, environment, proxyEnvironment, systemProxySession);
     try
     {
         var devProxyCommand = app.Services.GetRequiredService<DevProxyCommand>();
@@ -427,16 +428,18 @@ options.ParseOptions(args);
 int exitCode;
 bool shouldRestart;
 var proxyEnvironment = new HttpProxyEnvironment();
+var systemProxySession = new SystemProxySession();
 do
 {
     try
     {
         // Reset the restart flag before each run
         ConfigFileWatcher.Reset();
-        // RunProxyAsync only returns after the host has fully stopped, which
-        // means the proxy engine's shutdown (including system proxy
-        // deregistration) has completed — so it's safe to start a new instance.
-        exitCode = await RunProxyAsync(args, options, proxyEnvironment);
+        systemProxySession.BeginRun();
+        // RunProxyAsync only returns after the host has fully stopped, so it's safe
+        // to start a new instance. On a restart, the system proxy stays registered
+        // and the next run only updates it if the endpoint changed.
+        exitCode = await RunProxyAsync(args, options, proxyEnvironment, systemProxySession);
 
         shouldRestart = ConfigFileWatcher.IsRestarting;
     }
@@ -449,7 +452,12 @@ do
     }
 } while (shouldRestart);
 
-if (DevProxyCommand.IsRootCommand)
+// Don't leave the system proxy pointing at Dev Proxy when a restart failed.
+var systemProxyReleased = systemProxySession.Release(new SystemProxyManager(NullLogger<SystemProxyManager>.Instance));
+
+// When removing the system proxy failed, keep the instance state so orphan recovery
+// can remove it later.
+if (DevProxyCommand.IsRootCommand && systemProxyReleased)
 {
     await StateManager.DeleteStateAsync();
 }

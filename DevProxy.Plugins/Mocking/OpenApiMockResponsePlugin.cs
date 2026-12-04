@@ -9,6 +9,7 @@ using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Proxy.Http;
 using DevProxy.Abstractions.Utils;
 using DevProxy.Plugins.Behavior;
+using DevProxy.Plugins.Utils;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -133,7 +134,7 @@ public sealed class OpenApiMockResponsePlugin(
             var cacheKey = $"{method.Method} {pathTemplate}";
             var lazyBody = snapshot.ResponseCache.GetOrAdd(cacheKey, _ => new(() =>
                 // don't tie the cached generation to a single request's lifetime
-                GenerateBodyAsync(method.Method, pathTemplate, operation, contentType!, mediaType, CancellationToken.None)));
+                GenerateBodyAsync(snapshot, method.Method, pathTemplate, operation, contentType!, mediaType, CancellationToken.None)));
             try
             {
                 var generated = await lazyBody.Value;
@@ -217,13 +218,36 @@ public sealed class OpenApiMockResponsePlugin(
 
             PrioritizeConcretePaths(document);
             // the spec changed, so previously generated responses might be invalid
-            _snapshot = new(document, new(StringComparer.Ordinal));
+            _snapshot = new(
+                document,
+                new(StringComparer.Ordinal),
+                // OAS 3.1 requires null to be listed in enums, unlike OAS 3.0 nullable enums
+                readResult.Diagnostic?.SpecificationVersion >= OpenApiSpecVersion.OpenApi3_1,
+                GetDocumentUri(Configuration.SpecFile));
 
             Logger.LogInformation("Loaded OpenAPI spec {SpecFile} with {PathCount} paths", Configuration.SpecFile, document.Paths?.Count ?? 0);
         }
         catch (Exception ex)
         {
             Logger.LogError(ex, "Failed to load OpenAPI spec {SpecFile}", Configuration.SpecFile);
+        }
+    }
+
+    // used to resolve self-relative references, like 'pets.yaml#/components/schemas/Cat'
+    private static Uri? GetDocumentUri(string specFile)
+    {
+        if (IsRemoteSpec(specFile))
+        {
+            return new(specFile);
+        }
+
+        try
+        {
+            return new(Path.GetFullPath(specFile));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or UriFormatException)
+        {
+            return null;
         }
     }
 
@@ -309,7 +333,7 @@ public sealed class OpenApiMockResponsePlugin(
         contentType.Contains("json", StringComparison.OrdinalIgnoreCase) ||
         contentType.Contains('*', StringComparison.Ordinal);
 
-    private async Task<GeneratedBody?> GenerateBodyAsync(string method, string pathTemplate, OpenApiOperation operation, string contentType, IOpenApiMediaType mediaType, CancellationToken cancellationToken)
+    private async Task<GeneratedBody?> GenerateBodyAsync(SpecSnapshot snapshot, string method, string pathTemplate, OpenApiOperation operation, string contentType, IOpenApiMediaType mediaType, CancellationToken cancellationToken)
     {
         var isJson = IsJsonContentType(contentType);
 
@@ -327,7 +351,7 @@ public sealed class OpenApiMockResponsePlugin(
 
         if (isJson)
         {
-            var generated = await GenerateWithLanguageModelAsync(method, pathTemplate, operation, mediaType.Schema, cancellationToken);
+            var generated = await GenerateWithLanguageModelAsync(snapshot, method, pathTemplate, operation, mediaType.Schema, cancellationToken);
             if (generated is not null)
             {
                 return new(generated);
@@ -370,7 +394,7 @@ public sealed class OpenApiMockResponsePlugin(
         return node.ToJsonString(ProxyUtils.JsonSerializerOptions);
     }
 
-    private async Task<string?> GenerateWithLanguageModelAsync(string method, string pathTemplate, OpenApiOperation operation, IOpenApiSchema schema, CancellationToken cancellationToken)
+    private async Task<string?> GenerateWithLanguageModelAsync(SpecSnapshot snapshot, string method, string pathTemplate, OpenApiOperation operation, IOpenApiSchema schema, CancellationToken cancellationToken)
     {
         try
         {
@@ -408,6 +432,16 @@ public sealed class OpenApiMockResponsePlugin(
                 return null;
             }
 
+            var errors = OpenApiSchemaValidator.Validate(json, schema, SchemaValidationDirection.Response,
+                strictNullableEnums: snapshot.StrictNullableEnums, documentUri: snapshot.DocumentUri);
+            if (errors.Count > 0)
+            {
+                Logger.LogWarning("Language model response for {Method} {Path} doesn't match the schema: {Errors}. Generating response from schema",
+                    method, pathTemplate, FormatValidationErrors(errors));
+                Logger.LogDebug("Language model response: {Response}", response?.Response);
+                return null;
+            }
+
             return json.ToJsonString(ProxyUtils.JsonSerializerOptions);
         }
         catch (Exception ex)
@@ -415,6 +449,13 @@ public sealed class OpenApiMockResponsePlugin(
             Logger.LogWarning(ex, "Failed to generate response for {Method} {Path} using language model. Generating response from schema", method, pathTemplate);
             return null;
         }
+    }
+
+    private static string FormatValidationErrors(List<SchemaValidationError> errors)
+    {
+        const int maxErrors = 5;
+        var formatted = string.Join("; ", errors.Take(maxErrors).Select(e => $"{e.Path}: {e.Message}"));
+        return errors.Count > maxErrors ? $"{formatted}; and {errors.Count - maxErrors} more" : formatted;
     }
 
     private static JsonNode? NormalizeToExpectedType(JsonNode? json, string? expectedType)
@@ -504,7 +545,9 @@ public sealed class OpenApiMockResponsePlugin(
 
     private sealed record SpecSnapshot(
         OpenApiDocument Document,
-        ConcurrentDictionary<string, Lazy<Task<GeneratedBody?>>> ResponseCache);
+        ConcurrentDictionary<string, Lazy<Task<GeneratedBody?>>> ResponseCache,
+        bool StrictNullableEnums,
+        Uri? DocumentUri);
 
     // Body is null for responses without a body. A null GeneratedBody means
     // that the response can't be generated

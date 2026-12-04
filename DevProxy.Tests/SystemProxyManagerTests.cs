@@ -3,9 +3,12 @@
 // See the LICENSE file in the project root for more information.
 
 using System.Text.Json;
+using DevProxy.Commands;
 using DevProxy.Proxy;
 using DevProxy.State;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using System.Net;
 
 using Xunit;
 
@@ -23,14 +26,15 @@ public class SystemProxyManagerTests
             var manager = new SystemProxyManager(NullLogger<SystemProxyManager>.Instance, path);
             manager.SaveSnapshot(snapshot => snapshot.Windows = new() { ProxyEnable = 1, ProxyServer = "corp:8080" });
             var restoreCalls = 0;
-            void Restore()
+            bool Restore()
             {
                 restoreCalls++;
                 SystemProxySnapshotStore.Delete(path);
+                return true;
             }
 
-            manager.Disable(Restore);
-            manager.Disable(Restore);
+            _ = manager.Disable(Restore);
+            _ = manager.Disable(Restore);
 
             Assert.Equal(1, restoreCalls);
         }
@@ -61,9 +65,15 @@ public class SystemProxyManagerTests
             }
             var restoreCalls = 0;
 
-            manager.Disable(() => restoreCalls++);
-            manager.Disable(() => restoreCalls++);
+            Assert.True(manager.Disable(() => ++restoreCalls > 0));
+            Assert.True(manager.Disable(() => ++restoreCalls > 0));
 
+            Assert.Equal(0, restoreCalls);
+
+            // After a hot reload, the next host's manager doesn't register again when the
+            // endpoint is unchanged, but must still leave the settings alone.
+            var nextRunManager = new SystemProxyManager(NullLogger<SystemProxyManager>.Instance, path);
+            Assert.True(nextRunManager.Disable(() => ++restoreCalls > 0));
             Assert.Equal(0, restoreCalls);
         }
         finally
@@ -128,6 +138,395 @@ public class SystemProxyManagerTests
         Assert.Equal(
             ["/Applications/Dev Proxy/toggle-proxy.sh", "on", "proxy host", "8897"],
             startInfo.ArgumentList);
+    }
+
+    [Fact]
+    public void SystemProxySession_RestartWithSameEndpoint_KeepsSystemProxyRegistered()
+    {
+        var restarting = false;
+        var manager = new CountingSystemProxyManager();
+        var session = new SystemProxySession(() => restarting);
+
+        session.BeginRun();
+        var run = session.Track(manager);
+        run.Enable("0.0.0.0", 8000);
+        restarting = true;
+        run.Disable();
+
+        restarting = false;
+        session.BeginRun();
+        run = session.Track(manager);
+        run.Enable("127.0.0.1", 8000);
+        session.ReleaseUnclaimed();
+
+        Assert.Equal(1, manager.EnableCount);
+        Assert.Equal(0, manager.DisableCount);
+
+        run.Disable();
+
+        Assert.Equal(1, manager.DisableCount);
+        Assert.Null(session.AppliedEndpoint);
+    }
+
+    [Theory]
+    [InlineData(8000)]
+    [InlineData(8001)]
+    public void SystemProxySession_RestartAfterTakeover_LeavesOtherOwnerAlone(int port)
+    {
+        var restarting = false;
+        var manager = new CountingSystemProxyManager();
+        var session = new SystemProxySession(() => restarting);
+
+        session.BeginRun();
+        var run = session.Track(manager);
+        run.Enable("127.0.0.1", 8000);
+        restarting = true;
+        run.Disable();
+        manager.Ownership = SystemProxyOwnership.TakenOver;
+
+        restarting = false;
+        session.BeginRun();
+        session.Track(manager).Enable("127.0.0.1", port);
+
+        Assert.Equal(1, manager.EnableCount);
+        Assert.True(session.YieldedToOtherOwner);
+        Assert.False(session.HasRegistration);
+        Assert.Null(session.AppliedEndpoint);
+    }
+
+    [Fact]
+    public void SystemProxySession_RestartAfterReset_RegistersAgain()
+    {
+        var restarting = false;
+        var manager = new CountingSystemProxyManager();
+        var session = new SystemProxySession(() => restarting);
+
+        session.BeginRun();
+        var run = session.Track(manager);
+        run.Enable("127.0.0.1", 8000);
+        restarting = true;
+        run.Disable();
+        manager.Ownership = SystemProxyOwnership.Released;
+
+        restarting = false;
+        session.BeginRun();
+        session.Track(manager).Enable("127.0.0.1", 8000);
+
+        Assert.Equal(2, manager.EnableCount);
+        Assert.False(session.YieldedToOtherOwner);
+        Assert.True(session.HasRegistration);
+    }
+
+    [Fact]
+    public void SystemProxySession_RestartWithNewPort_AppliesNewEndpointWithoutDisabling()
+    {
+        var restarting = false;
+        var manager = new CountingSystemProxyManager();
+        var session = new SystemProxySession(() => restarting);
+
+        session.BeginRun();
+        session.Track(manager).Enable("127.0.0.1", 8000);
+        restarting = true;
+        session.Track(manager).Disable();
+
+        restarting = false;
+        session.BeginRun();
+        session.Track(manager).Enable("127.0.0.1", 8001);
+
+        Assert.Equal(2, manager.EnableCount);
+        Assert.Equal(0, manager.DisableCount);
+        Assert.Equal("127.0.0.1:8001", session.AppliedEndpoint);
+    }
+
+    [Fact]
+    public void SystemProxySession_RestartWithoutSystemProxy_ReleasesPreviousRegistration()
+    {
+        var restarting = false;
+        var manager = new CountingSystemProxyManager();
+        var session = new SystemProxySession(() => restarting);
+
+        session.BeginRun();
+        session.Track(manager).Enable("127.0.0.1", 8000);
+        restarting = true;
+        session.Track(manager).Disable();
+
+        restarting = false;
+        session.BeginRun();
+        _ = session.Track(manager);
+        session.ReleaseUnclaimed();
+
+        Assert.Equal(1, manager.DisableCount);
+        Assert.Null(session.AppliedEndpoint);
+    }
+
+    [Fact]
+    public void SystemProxySession_FailedRestart_ReleaseDisablesSystemProxy()
+    {
+        var manager = new CountingSystemProxyManager();
+        var session = new SystemProxySession(() => true);
+
+        session.BeginRun();
+        session.Track(manager).Enable("127.0.0.1", 8000);
+        session.Track(manager).Disable();
+        Assert.Equal(0, manager.DisableCount);
+
+        var cleanup = new CountingSystemProxyManager();
+        session.Release(cleanup);
+        session.Release(cleanup);
+
+        Assert.Equal(1, cleanup.DisableCount);
+        Assert.Null(session.AppliedEndpoint);
+    }
+
+    [Fact]
+    public void SystemProxySession_FailedReleaseUnclaimed_KeepsRegistrationForFinalCleanup()
+    {
+        var restarting = false;
+        var manager = new CountingSystemProxyManager();
+        var session = new SystemProxySession(() => restarting);
+
+        session.BeginRun();
+        session.Track(manager).Enable("127.0.0.1", 8000);
+        restarting = true;
+        session.Track(manager).Disable();
+        restarting = false;
+
+        manager.DisableSucceeds = false;
+        session.BeginRun();
+        _ = session.Track(manager);
+        session.ReleaseUnclaimed();
+
+        Assert.Equal(1, manager.DisableCount);
+        Assert.True(session.HasRegistration);
+
+        var failedCleanup = new CountingSystemProxyManager { DisableSucceeds = false };
+        Assert.False(session.Release(failedCleanup));
+        Assert.True(session.HasRegistration);
+
+        var cleanup = new CountingSystemProxyManager();
+        Assert.True(session.Release(cleanup));
+        Assert.Equal(1, cleanup.DisableCount);
+        Assert.False(session.HasRegistration);
+    }
+
+    [Fact]
+    public void SystemProxySession_FailedDisableOnStop_KeepsRegistrationForFinalCleanup()
+    {
+        var manager = new CountingSystemProxyManager { DisableSucceeds = false };
+        var session = new SystemProxySession(() => false);
+
+        session.BeginRun();
+        session.Track(manager).Enable("127.0.0.1", 8000);
+        session.Track(manager).Disable();
+
+        Assert.True(session.HasRegistration);
+
+        var cleanup = new CountingSystemProxyManager();
+        Assert.True(session.Release(cleanup));
+        Assert.Equal(1, cleanup.DisableCount);
+    }
+
+    [Fact]
+    public void SystemProxySession_FailedEnable_RetriesOnRestartAndStillCleansUp()
+    {
+        var restarting = false;
+        var manager = new CountingSystemProxyManager { EnableSucceeds = false };
+        var session = new SystemProxySession(() => restarting);
+
+        session.BeginRun();
+        session.Track(manager).Enable("127.0.0.1", 8000);
+        restarting = true;
+        session.Track(manager).Disable();
+
+        restarting = false;
+        manager.EnableSucceeds = true;
+        session.BeginRun();
+        session.Track(manager).Enable("127.0.0.1", 8000);
+
+        Assert.Equal(2, manager.EnableCount);
+        Assert.Equal(0, manager.DisableCount);
+        Assert.Equal("127.0.0.1:8000", session.AppliedEndpoint);
+
+        manager.EnableSucceeds = false;
+        restarting = true;
+        session.Track(manager).Disable();
+        session.BeginRun();
+        session.Track(manager).Enable("127.0.0.1", 8001);
+        Assert.Null(session.AppliedEndpoint);
+
+        var cleanup = new CountingSystemProxyManager();
+        session.Release(cleanup);
+
+        Assert.Equal(1, cleanup.DisableCount);
+    }
+
+    [Fact]
+    public void RetainedSystemProxyBypass_BeforeRestartedRunBinds_SkipsOnlyRetainedEndpoint()
+    {
+        var restarting = false;
+        var manager = new CountingSystemProxyManager();
+        var session = new SystemProxySession(() => restarting);
+        var destination = new Uri("https://example.com/schema.json");
+        var devProxy = new WebProxy("http://127.0.0.1:8000");
+        var upstream = new WebProxy("http://corp-proxy:3128");
+
+        session.BeginRun();
+        var run = session.Track(manager);
+        run.Enable("0.0.0.0", 8000);
+        Assert.Equal(devProxy.Address, new RetainedSystemProxyBypass(devProxy, session).GetProxy(destination));
+
+        restarting = true;
+        run.Disable();
+        restarting = false;
+        session.BeginRun();
+
+        var bypass = new RetainedSystemProxyBypass(devProxy, session);
+        Assert.Null(bypass.GetProxy(destination));
+        Assert.True(bypass.IsBypassed(destination));
+        Assert.Equal(upstream.Address, new RetainedSystemProxyBypass(upstream, session).GetProxy(destination));
+
+        session.Track(manager).Enable("127.0.0.1", 8000);
+
+        Assert.Equal(devProxy.Address, bypass.GetProxy(destination));
+        Assert.False(bypass.IsBypassed(destination));
+    }
+
+    [Fact]
+    public void RetainedSystemProxyBypass_AfterListenerStopsForRestart_SkipsRetainedEndpoint()
+    {
+        var restarting = false;
+        var session = new SystemProxySession(() => restarting);
+        var destination = new Uri("https://graph.microsoft.com/v1.0/me");
+        var devProxy = new WebProxy("http://127.0.0.1:8000");
+
+        session.BeginRun();
+        var run = session.Track(new CountingSystemProxyManager());
+        run.Enable("127.0.0.1", 8000);
+        restarting = true;
+        run.Disable();
+
+        Assert.Null(new RetainedSystemProxyBypass(devProxy, session).GetProxy(destination));
+    }
+
+    [Fact]
+    public void RetainedSystemProxyBypass_AfterFailedPortChange_SkipsPreviousAndAttemptedEndpoints()
+    {
+        var restarting = false;
+        var manager = new CountingSystemProxyManager();
+        var session = new SystemProxySession(() => restarting);
+        var destination = new Uri("https://example.com/schema.json");
+        var previous = new RetainedSystemProxyBypass(new WebProxy("http://127.0.0.1:8000"), session);
+        var attempted = new RetainedSystemProxyBypass(new WebProxy("http://127.0.0.1:8001"), session);
+
+        session.BeginRun();
+        session.Track(manager).Enable("127.0.0.1", 8000);
+        restarting = true;
+        session.Track(manager).Disable();
+        restarting = false;
+
+        manager.EnableSucceeds = false;
+        session.BeginRun();
+        session.Track(manager).Enable("127.0.0.1", 8001);
+        restarting = true;
+        session.Track(manager).Disable();
+        restarting = false;
+
+        session.BeginRun();
+        Assert.Null(previous.GetProxy(destination));
+        Assert.Null(attempted.GetProxy(destination));
+
+        manager.EnableSucceeds = true;
+        session.Track(manager).Enable("127.0.0.1", 8002);
+        restarting = true;
+        session.Track(manager).Disable();
+        restarting = false;
+
+        session.BeginRun();
+        Assert.NotNull(previous.GetProxy(destination));
+        Assert.NotNull(attempted.GetProxy(destination));
+    }
+
+    [Fact]
+    public void RetainedSystemProxyBypass_ExpandedIPv6Endpoint_MatchesCompressedProxyAddress()
+    {
+        var restarting = false;
+        var manager = new CountingSystemProxyManager();
+        var session = new SystemProxySession(() => restarting);
+
+        session.BeginRun();
+        var run = session.Track(manager);
+        run.Enable("0:0:0:0:0:0:0:1", 8000);
+        restarting = true;
+        run.Disable();
+        restarting = false;
+        session.BeginRun();
+
+        var bypass = new RetainedSystemProxyBypass(new WebProxy("http://[::1]:8000"), session);
+        Assert.Null(bypass.GetProxy(new Uri("https://example.com/schema.json")));
+    }
+
+    [Fact]
+    public void AddRetainedSystemProxyBypass_RoutesDefaultHttpClientThroughBypass()
+    {
+        var services = new ServiceCollection();
+        _ = services.AddSingleton(new SystemProxySession(() => false));
+        _ = services.AddHttpClient().AddRetainedSystemProxyBypass();
+        using var provider = services.BuildServiceProvider();
+
+        var handler = provider.GetRequiredService<IHttpMessageHandlerFactory>().CreateHandler();
+        while (handler is DelegatingHandler delegatingHandler)
+        {
+            handler = delegatingHandler.InnerHandler!;
+        }
+
+        var proxy = handler switch
+        {
+            SocketsHttpHandler socketsHandler => socketsHandler.Proxy,
+            HttpClientHandler httpClientHandler => httpClientHandler.Proxy,
+            _ => null
+        };
+        _ = Assert.IsType<RetainedSystemProxyBypass>(proxy);
+    }
+
+    [Fact]
+    public void CreateLanguageModelHttpClient_RoutesThroughBypass()
+    {
+        var services = new ServiceCollection();
+        _ = services.AddSingleton(new SystemProxySession(() => false));
+        using var provider = services.BuildServiceProvider();
+
+        using var client = IServiceCollectionExtensions.CreateLanguageModelHttpClient(provider);
+
+        var field = typeof(HttpMessageInvoker).GetField("_handler", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var handler = Assert.IsType<SocketsHttpHandler>(field.GetValue(client));
+        _ = Assert.IsType<RetainedSystemProxyBypass>(handler.Proxy);
+        Assert.False(handler.AllowAutoRedirect);
+    }
+
+    private sealed class CountingSystemProxyManager : IConfirmingSystemProxyManager
+    {
+        public bool EnableSucceeds { get; set; } = true;
+        public int EnableCount { get; private set; }
+        public int DisableCount { get; private set; }
+
+        public void Enable(string? ipAddress, int port) => _ = TryEnable(ipAddress, port);
+
+        public bool TryEnable(string? ipAddress, int port)
+        {
+            EnableCount++;
+            return EnableSucceeds;
+        }
+
+        public bool DisableSucceeds { get; set; } = true;
+        public SystemProxyOwnership Ownership { get; set; } = SystemProxyOwnership.Owned;
+
+        public void Disable() => _ = TryDisable();
+
+        public bool TryDisable()
+        {
+            DisableCount++;
+            return DisableSucceeds;
+        }
     }
 }
 
@@ -342,6 +741,18 @@ public class SystemProxyResetDetectionTests
         Assert.Equal(2, exitCode);
     }
 
+    // Must be rejected before reset changes any system proxy settings
+    [Theory]
+    [InlineData("--output", "json", "system-proxy", "reset", "--force")]
+    [InlineData("--log-level", "debug", "system-proxy", "reset")]
+    [InlineData("-c", "devproxyrc.json", "system-proxy", "reset")]
+    public async Task RunResetStandalone_LeadingOptions_ReturnsUsageError(params string[] args)
+    {
+        var exitCode = await DevProxy.Commands.SystemProxyCommand.RunResetStandaloneAsync(args);
+
+        Assert.Equal(2, exitCode);
+    }
+
     [Theory]
     [InlineData("system-proxy", "reset")]
     [InlineData("system-proxy", "reset", "--force")]
@@ -448,6 +859,82 @@ public class SystemProxyOwnerLookupTests
         finally
         {
             File.Delete(statePath);
+            folder.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FindLiveSystemProxyOwner_IgnoresGivenProcess(bool withSnapshot)
+    {
+        var folder = Directory.CreateTempSubdirectory("devproxy-owner-");
+        var statePath = StateManager.GetInstanceStateFilePath(Environment.ProcessId);
+        Assert.False(File.Exists(statePath));
+        try
+        {
+            // This process owns the system proxy, like an instance restarting for a hot reload.
+            var snapshotPath = Path.Combine(folder.FullName, "snapshot.json");
+            if (withSnapshot)
+            {
+                SystemProxySnapshotStore.Save(snapshotPath, new()
+                {
+                    Pid = Environment.ProcessId,
+                    ProcessStartTime = StateManager.GetCurrentProcessStartTime(),
+                });
+            }
+            else
+            {
+                await StateManager.SaveStateAsync(new()
+                {
+                    Pid = Environment.ProcessId,
+                    ProcessStartTime = StateManager.GetCurrentProcessStartTime(),
+                    AsSystemProxy = true,
+                });
+            }
+
+            Assert.Null(await SystemProxyManager.FindLiveSystemProxyOwnerAsync(snapshotPath, Environment.ProcessId));
+            Assert.Equal(Environment.ProcessId, await SystemProxyManager.FindLiveSystemProxyOwnerAsync(snapshotPath, Environment.ProcessId + 1));
+        }
+        finally
+        {
+            File.Delete(statePath);
+            folder.Delete(recursive: true);
+        }
+    }
+
+    // The test process plays the live owner recorded in the snapshot. The snapshot is
+    // authoritative, so the shared instance records aren't read.
+    [Theory]
+    [InlineData("other live owner", true)]
+    [InlineData("hot reload of the owner", false)]
+    [InlineData("not as system proxy", false)]
+    [InlineData("platform without a system proxy", false)]
+    [InlineData("crashed owner", false)]
+    public async Task FindBlockingSystemProxyOwner_BlocksOnlyForAnotherLiveOwner(string scenario, bool blocks)
+    {
+        var folder = Directory.CreateTempSubdirectory("devproxy-owner-");
+        try
+        {
+            var snapshotPath = Path.Combine(folder.FullName, "snapshot.json");
+            var ownerPid = scenario == "crashed owner" ? int.MaxValue : Environment.ProcessId;
+            SystemProxySnapshotStore.Save(snapshotPath, new()
+            {
+                Pid = ownerPid,
+                ProcessStartTime = scenario == "crashed owner" ? DateTimeOffset.UnixEpoch : StateManager.GetCurrentProcessStartTime(),
+            });
+
+            var owner = await DevProxyCommand.FindBlockingSystemProxyOwnerAsync(
+                asSystemProxy: scenario != "not as system proxy",
+                platformRegistersSystemProxy: scenario != "platform without a system proxy",
+                snapshotPath,
+                currentPid: scenario == "hot reload of the owner" ? Environment.ProcessId : Environment.ProcessId + 1,
+                CancellationToken.None);
+
+            Assert.Equal(blocks ? ownerPid : (int?)null, owner);
+        }
+        finally
+        {
             folder.Delete(recursive: true);
         }
     }

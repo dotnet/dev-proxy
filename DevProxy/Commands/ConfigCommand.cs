@@ -48,18 +48,21 @@ sealed class ConfigCommand : Command
     private readonly ILogger _logger;
     private readonly IProxyConfiguration _proxyConfiguration;
     private readonly HttpClient _httpClient;
+    private readonly DevProxyConfigOptions _configOptions;
     private const string ConfigTemplatesFolder = "config-templates";
     private static readonly string[] configFilePatterns = ["*.json", "*.yaml", "*.yml"];
 
     public ConfigCommand(
         HttpClient httpClient,
         IProxyConfiguration proxyConfiguration,
+        DevProxyConfigOptions configOptions,
         ILogger<ConfigCommand> logger) :
         base("config", "Manage Dev Proxy configs")
     {
         _proxyConfiguration = proxyConfiguration;
         _logger = logger;
         _httpClient = httpClient;
+        _configOptions = configOptions;
         _httpClient.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("dev-proxy", ProxyUtils.ProductVersion));
         ConfigureCommand();
     }
@@ -111,6 +114,7 @@ sealed class ConfigCommand : Command
                     formatterOptions.IncludeScopes = false;
                     formatterOptions.ShowSkipMessages = true;
                     formatterOptions.ShowTimestamps = false;
+                    formatterOptions.PlainOutput = true;
                 })
                 .AddConsoleFormatter<JsonConsoleFormatter, ProxyConsoleFormatterOptions>(formatterOptions =>
                 {
@@ -210,6 +214,7 @@ sealed class ConfigCommand : Command
             };
             _ = Process.Start(cfgPsi);
         });
+        DevProxyCommand.AddConfigFileOption(configOpenCommand, _configOptions.ConfigFile);
 
         var configValidateCommand = new Command("validate", "Validate a Dev Proxy configuration file without starting the proxy");
         var validateConfigFileOption = CreateValidateConfigFileOption();

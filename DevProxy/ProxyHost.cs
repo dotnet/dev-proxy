@@ -67,6 +67,7 @@ static class ProxyHost
         DevProxyConfigOptions options,
         ProcessEnvironment environment,
         HttpProxyEnvironment proxyEnvironment,
+        SystemProxySession systemProxySession,
         Action<IServiceCollection>? configureServices = null)
     {
         // Don't pass command-line args to WebApplication.CreateBuilder because:
@@ -77,7 +78,7 @@ static class ProxyHost
         _ = builder.Configuration.ConfigureDevProxyConfig(options);
         try
         {
-            return BuildApplicationCore(builder, options, environment, proxyEnvironment, configureServices);
+            return BuildApplicationCore(builder, options, environment, proxyEnvironment, systemProxySession, configureServices);
         }
         catch
         {
@@ -93,6 +94,7 @@ static class ProxyHost
         DevProxyConfigOptions options,
         ProcessEnvironment environment,
         HttpProxyEnvironment proxyEnvironment,
+        SystemProxySession systemProxySession,
         Action<IServiceCollection>? configureServices = null)
     {
         environment.Apply(builder.Configuration, options.Env);
@@ -100,6 +102,7 @@ static class ProxyHost
         _ = Announcement.ShowOnceAsync();
         _ = builder.Logging.ConfigureDevProxyLogging(builder.Configuration, options);
         var allowedOrigins = ApiSecurity.GetAllowedOrigins(builder.Configuration);
+        _ = builder.Services.AddSingleton(systemProxySession);
         _ = builder.Services.ConfigureDevProxyServices(builder.Configuration, options, allowedOrigins);
         configureServices?.Invoke(builder.Services);
 
@@ -113,7 +116,12 @@ static class ProxyHost
         }
         _ = builder.WebHost.ConfigureKestrel(options =>
         {
-            options.Listen(apiAddress, apiPort);
+            // An out-of-range port would throw while building the app. Skip it so
+            // DevProxyCommand can report it as a configuration error instead.
+            if (DevProxyCommand.IsValidPort(apiPort))
+            {
+                options.Listen(apiAddress, apiPort);
+            }
         });
 
         var app = builder.Build();

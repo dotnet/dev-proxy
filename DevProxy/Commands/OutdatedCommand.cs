@@ -14,16 +14,19 @@ sealed class OutdatedCommand : Command
 {
     private readonly IProxyConfiguration _proxyConfiguration;
     private readonly UpdateNotification _updateNotification;
+    private readonly DevProxyConfigOptions _configOptions;
     private readonly ILogger _logger;
 
     public OutdatedCommand(
         IProxyConfiguration proxyConfiguration,
         UpdateNotification updateNotification,
+        DevProxyConfigOptions configOptions,
         ILogger<OutdatedCommand> logger) :
         base("outdated", "Check for new version")
     {
         _proxyConfiguration = proxyConfiguration;
         _updateNotification = updateNotification;
+        _configOptions = configOptions;
         _logger = logger;
 
         ConfigureCommand();
@@ -48,6 +51,7 @@ sealed class OutdatedCommand : Command
             var outputFormat = parseResult.GetValueOrDefault<OutputFormat?>(DevProxyCommand.OutputOptionName) ?? OutputFormat.Text;
             await CheckVersionAsync(versionOnly, outputFormat);
         });
+        DevProxyCommand.AddConfigFileOption(this, _configOptions.ConfigFile);
     }
 
     private async Task CheckVersionAsync(bool versionOnly, OutputFormat outputFormat)
