@@ -19,6 +19,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using System.Web;
 
 namespace DevProxy.Plugins.Generation;
@@ -159,7 +160,7 @@ public sealed class MockGeneratorPlugin(
         await File.WriteAllTextAsync(mocksFilePath, JsonSerializer.Serialize(mocksFile, ProxyUtils.JsonSerializerOptions), cancellationToken);
 
         var configFilePath = Path.Combine(folderName, ConfigFileName);
-        await File.WriteAllTextAsync(configFilePath, JsonSerializer.Serialize(CreateReplayConfig(), ProxyUtils.JsonSerializerOptions), cancellationToken);
+        await File.WriteAllTextAsync(configFilePath, JsonSerializer.Serialize(CreateReplayConfig(mocks), ProxyUtils.JsonSerializerOptions), cancellationToken);
 
         if (Logger.IsEnabled(LogLevel.Information))
         {
@@ -671,10 +672,28 @@ public sealed class MockGeneratorPlugin(
     // replay watches the same URLs as the recording, so that watched requests
     // that weren't recorded are blocked instead of reaching the live API.
     // Patterns are redacted like mock URLs, so a replacement credential still matches
-    private ReplayConfig CreateReplayConfig() => new()
+    private ReplayConfig CreateReplayConfig(IEnumerable<RecordedMock> mocks)
     {
-        UrlsToWatch = [.. UrlsToWatch.Select(u => $"{(u.Exclude ? "!" : "")}{GetUrl(ProxyUtils.RegexToPattern(u.Url))}")]
-    };
+        var urlsToWatch = new List<string>();
+        foreach (var urlToWatch in UrlsToWatch)
+        {
+            var pattern = ProxyUtils.RegexToPattern(urlToWatch.Url);
+            var redactedPattern = GetUrl(pattern);
+            // a redacted exclusion can also match recorded requests that used
+            // another credential, which would then bypass the mocks on replay
+            if (urlToWatch.Exclude && redactedPattern != pattern)
+            {
+                var redactedRegex = new Regex(ProxyUtils.PatternToRegex(redactedPattern), RegexOptions.IgnoreCase);
+                if (mocks.Any(m => redactedRegex.IsMatch(m.RequestUrl)))
+                {
+                    Logger.LogWarning("Removed the exclusion '!{Pattern}' from the replay urlsToWatch, because after redaction it matches recorded requests", redactedPattern);
+                    continue;
+                }
+            }
+            urlsToWatch.Add($"{(urlToWatch.Exclude ? "!" : "")}{redactedPattern}");
+        }
+        return new() { UrlsToWatch = [.. urlsToWatch] };
+    }
 
     private sealed record RecordedMock(MockResponse Mock, byte[]? BinaryBody, string ResponseKey, string RequestUrl, string? RequestBody, string? RequestContentType);
 

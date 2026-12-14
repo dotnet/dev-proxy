@@ -812,6 +812,32 @@ public sealed class GenerationPluginsIntegrationTests
         }
     }
 
+    [Fact]
+    public async Task MockGenerator_DropsRedactedExclusionsThatMatchRecordedRequests()
+    {
+        var generator = CreateMockGenerator("{}",
+            "!https://api.contoso.com/items?api_key=excluded",
+            "!https://api.contoso.com/health?token=excluded",
+            "https://api.contoso.com/*");
+        var (dir, folder) = await GenerateMocksAsync(generator, [
+            JsonExchange("GET", "https://api.contoso.com/items?api_key=recorded", "[]")]);
+        try
+        {
+            using var config = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(folder.FullName, "devproxyrc.json")));
+            Assert.Equal(
+                ["!https://api.contoso.com/health?token=*", "https://api.contoso.com/*"],
+                config.RootElement.GetProperty("urlsToWatch").EnumerateArray().Select(u => u.GetString()));
+
+            using var replay = await ReplayHost.StartAsync(folder.FullName);
+            Assert.Equal(HttpStatusCode.OK, (await replay.SendIfWatchedAsync("GET", "https://api.contoso.com/items?api_key=recorded"))?.Status);
+            Assert.Null(await replay.SendIfWatchedAsync("GET", "https://api.contoso.com/health?token=other"));
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
     /// <summary>
     /// Replays a generated mocks folder with MockResponsePlugin, configured
     /// with the folder's devproxyrc.json.
