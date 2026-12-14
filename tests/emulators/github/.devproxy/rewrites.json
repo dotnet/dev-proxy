@@ -1,0 +1,9 @@
+{
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.1.0/rewriteplugin.rewritesfile.schema.json",
+  "rewrites": [
+    {
+      "in": { "url": "^https://api\\.github\\.com/(.*)$" },
+      "out": { "url": "${env:GITHUB_EMULATOR_URL}/$1" }
+    }
+  ]
+}

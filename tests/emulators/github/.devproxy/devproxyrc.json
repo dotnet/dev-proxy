@@ -1,0 +1,44 @@
+{
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.1.0/rc.schema.json",
+  "plugins": [
+    {
+      "name": "RetryAfterPlugin",
+      "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
+    },
+    {
+      "name": "RewritePlugin",
+      "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
+      "configSection": "routeToEmulator"
+    },
+    {
+      "name": "RateLimitingPlugin",
+      "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
+      "configSection": "rateLimiting"
+    }
+  ],
+  "urlsToWatch": [
+    "https://api.github.com/*"
+  ],
+  "routeToEmulator": {
+    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.1.0/rewriteplugin.schema.json",
+    "rewritesFile": "rewrites.json"
+  },
+  "rateLimiting": {
+    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.1.0/ratelimitingplugin.schema.json",
+    "headerLimit": "X-RateLimit-Limit",
+    "headerRemaining": "X-RateLimit-Remaining",
+    "headerReset": "X-RateLimit-Reset",
+    "resetFormat": "UtcEpochSeconds",
+    "costPerRequest": 1,
+    "rateLimit": 5,
+    "warningThresholdPercent": 0,
+    "resetTimeWindowSeconds": 60,
+    "whenLimitExceeded": "Throttle"
+  },
+  "logLevel": "information",
+  "newVersionNotification": "none",
+  "showSkipMessages": true
+}
