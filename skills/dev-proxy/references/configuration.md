@@ -196,6 +196,8 @@ Put `RetryAfterPlugin` first in the plugins list. It checks for early retries wh
 
 Dev Proxy also can't check an early retry when your app cancels it while sending the request body. Dev Proxy drops the request before any plugin sees it, so the verdict can report a pass.
 
+The same applies to an early retry whose request body takes more than 5 minutes after the `Retry-After` period ends to upload. By the time plugins check the request, `RetryAfterPlugin` no longer tracks that period, so the verdict can report a pass.
+
 `devproxy config validate` and startup warn about plugin orders that keep plugins from checking or reporting: `RetryAfterPlugin` that isn't the first enabled plugin, or a reporter before a plugin that produces a report.
 
 ## API Authentication and Binding
