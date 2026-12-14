@@ -476,7 +476,7 @@ public sealed class GenerationPluginsIntegrationTests
         TestExchange
             .Request(
                 "GET",
-                "https://api.contoso.com/me?api_key=canary-query&page=2",
+                "https://api.contoso.com/me?api_key=canary-query&page=2&x-api-key=canary-apikey",
                 headers: [("Authorization", "Bearer canary-auth")])
             .WithResponse(
                 HttpStatusCode.OK,
@@ -497,7 +497,7 @@ public sealed class GenerationPluginsIntegrationTests
                 headers: [("Location", "https://app.contoso.com/callback?code=canary-code&state=s1#access_token=canary-fragment&state=s1")])
             .AsRequestLog(MessageType.InterceptedResponse)];
 
-    private static readonly string[] Canaries = ["canary-query", "canary-auth", "canary-cookie", "canary-email", "canary-secret", "canary-token", "canary-refresh", "canary-pascal", "canary-code", "canary-fragment"];
+    private static readonly string[] Canaries = ["canary-query", "canary-auth", "canary-cookie", "canary-email", "canary-secret", "canary-token", "canary-refresh", "canary-pascal", "canary-code", "canary-fragment", "canary-apikey"];
 
     private static async Task<string> ReadFolderAsync(DirectoryInfo folder) =>
         string.Join('\n', await Task.WhenAll(folder.GetFiles("*", SearchOption.AllDirectories).Select(f => File.ReadAllTextAsync(f.FullName))));
@@ -515,7 +515,7 @@ public sealed class GenerationPluginsIntegrationTests
 
             var mocks = ReadMocks(folder);
             var me = mocks.Single(m => m.GetProperty("request").GetProperty("url").GetString()!.Contains("/me", StringComparison.Ordinal));
-            Assert.Equal("https://api.contoso.com/me?api_key=*&page=2", me.GetProperty("request").GetProperty("url").GetString());
+            Assert.Equal("https://api.contoso.com/me?api_key=*&page=2&x-api-key=*", me.GetProperty("request").GetProperty("url").GetString());
             Assert.Contains(me.GetProperty("response").GetProperty("headers").EnumerateArray(), h =>
                 h.GetProperty("name").GetString() == "Set-Cookie" &&
                 h.GetProperty("value").GetString() == "session=REDACTED; Path=/; HttpOnly");
@@ -658,6 +658,25 @@ public sealed class GenerationPluginsIntegrationTests
             var third = await replay.SendAsync("GET", "https://api.contoso.com/items?api_key=other");
             Assert.Equal(HttpStatusCode.OK, third.Status);
             Assert.Equal("""{"page":1,"updated":true}""", JsonSerializer.Serialize(JsonElement.Parse(third.Body)));
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task MockGenerator_ReplaysJsonStringResponsesVerbatim()
+    {
+        var plugin = CreateMockGenerator();
+        var (dir, folder) = await GenerateMocksAsync(plugin, [
+            JsonExchange("GET", "https://api.contoso.com/status", "\"ok\""),
+            JsonExchange("GET", "https://api.contoso.com/file", "\"@devproxyrc.json\"")]);
+        try
+        {
+            using var replay = await ReplayHost.StartAsync(folder.FullName);
+            Assert.Equal("\"ok\"", (await replay.SendAsync("GET", "https://api.contoso.com/status")).Body);
+            Assert.Equal("\"@devproxyrc.json\"", (await replay.SendAsync("GET", "https://api.contoso.com/file")).Body);
         }
         finally
         {

@@ -15,6 +15,7 @@ using Microsoft.Extensions.Logging;
 using Newtonsoft.Json.Linq;
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Web;
@@ -308,7 +309,9 @@ public sealed class MockGeneratorPlugin(
         }));
 
     private static bool IsSensitiveFormField(string? name) =>
-        name is not null && Http.SensitiveQueryParameters.Contains(name, StringComparer.OrdinalIgnoreCase);
+        name is not null &&
+        (Http.SensitiveQueryParameters.Contains(name, StringComparer.OrdinalIgnoreCase) ||
+        AuthDetector.IsAuthQueryParameter(name));
 
     /// <summary>
     /// Returns the JSON body of the response, or for any other content, its bytes
@@ -330,12 +333,18 @@ public sealed class MockGeneratorPlugin(
 
             try
             {
-                var body = response.BodyString;
-                if (!Configuration.IncludeSensitiveInformation)
+                var original = response.BodyString;
+                var body = Configuration.IncludeSensitiveInformation ? original : RedactJson(original);
+                var parsed = JsonSerializer.Deserialize<JsonElement>(body, ProxyUtils.JsonSerializerOptions);
+                if (parsed.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
                 {
-                    body = RedactJson(body);
+                    return (parsed, null);
                 }
-                return (JsonSerializer.Deserialize<dynamic>(body, ProxyUtils.JsonSerializerOptions), null);
+
+                // MockResponsePlugin replays string bodies verbatim (and reads
+                // @-prefixed ones from disk), so keep other documents as bytes
+                Logger.LogDebug("JSON response isn't an object or an array. Storing it as is");
+                return (null, body == original ? response.Body.ToArray() : GetEncoding(response.ContentType).GetBytes(body));
             }
             catch (Exception ex)
             {
@@ -346,6 +355,22 @@ public sealed class MockGeneratorPlugin(
 
         Logger.LogDebug("Response is binary");
         return (null, response.Body.ToArray());
+    }
+
+    private static Encoding GetEncoding(string contentType)
+    {
+        var charset = contentType.Split(';').Skip(1)
+            .Select(p => p.Split('=', 2))
+            .FirstOrDefault(p => p.Length == 2 && p[0].Trim().Equals("charset", StringComparison.OrdinalIgnoreCase))?[1]
+            .Trim().Trim('"');
+        try
+        {
+            return charset is null ? Encoding.UTF8 : Encoding.GetEncoding(charset);
+        }
+        catch (ArgumentException)
+        {
+            return Encoding.UTF8;
+        }
     }
 
     // matches application/json, text/json and structured +json media types
