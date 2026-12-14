@@ -194,6 +194,8 @@ With `--output json`, the summary is a JSONL record:
 
 Put `RetryAfterPlugin` first in the plugins list. It checks for early retries when a request arrives, so a plugin before it, such as `LatencyPlugin`, can delay a request that the client then cancels, or fail it, before `RetryAfterPlugin` sees it. The early retry goes unnoticed and the verdict can report a false pass.
 
+Dev Proxy also can't check an early retry when your app cancels it while sending the request body. Dev Proxy drops the request before any plugin sees it, so the verdict can report a pass.
+
 `devproxy config validate` and startup warn about plugin orders that keep plugins from checking or reporting: `RetryAfterPlugin` that isn't the first enabled plugin, or a reporter before a plugin that produces a report.
 
 ## API Authentication and Binding
