@@ -2,6 +2,7 @@ using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Utils;
 using DevProxy.Logging;
+using DevProxy.Plugins;
 using DevProxy.Proxy;
 using DevProxy.Proxy.Kestrel;
 using DevProxy.State;
@@ -22,6 +23,7 @@ sealed class DevProxyCommand : RootCommand
     private readonly ILogger _logger;
     private readonly IProxyConfiguration _proxyConfiguration;
     private readonly ISet<UrlToWatch> _urlsToWatch;
+    private readonly EnabledPluginDeclarations _enabledPluginDeclarations;
     private readonly UpdateNotification _updateNotification;
     private readonly DevProxyConfigOptions _configOptions;
     private WebApplication? _app;
@@ -412,6 +414,7 @@ sealed class DevProxyCommand : RootCommand
     public DevProxyCommand(
         IEnumerable<IPlugin> plugins,
         ISet<UrlToWatch> urlsToWatch,
+        EnabledPluginDeclarations enabledPluginDeclarations,
         IProxyConfiguration proxyConfiguration,
         IServiceProvider serviceProvider,
         UpdateNotification updateNotification,
@@ -421,6 +424,7 @@ sealed class DevProxyCommand : RootCommand
         _serviceProvider = serviceProvider;
         _plugins = plugins;
         _urlsToWatch = urlsToWatch;
+        _enabledPluginDeclarations = enabledPluginDeclarations;
         _proxyConfiguration = proxyConfiguration;
         _updateNotification = updateNotification;
         _configOptions = configOptions;
@@ -630,6 +634,25 @@ sealed class DevProxyCommand : RootCommand
             : $"'{value}' is not a valid value for '{setting}' in the configuration file. Specify a number between 0 and {System.Net.IPEndPoint.MaxPort}.";
     }
 
+    // Without enabled plugins, Dev Proxy starts even without URLs to watch, so
+    // users can start from an empty config and add plugins through hot reload.
+    internal static string? GetPluginStartupError(int enabledPluginDeclarations, int registeredPlugins, int urlsToWatch)
+    {
+        if (enabledPluginDeclarations == 0)
+        {
+            return null;
+        }
+        if (urlsToWatch == 0)
+        {
+            return "You haven't configured any URLs to watch. Please add URLs to your configuration file or use the --urls-to-watch option. Dev Proxy will exit.";
+        }
+        if (registeredPlugins == 0)
+        {
+            return "None of the enabled plugins could be loaded. Fix the errors above or disable the plugins in your configuration file. Dev Proxy will exit.";
+        }
+        return null;
+    }
+
     private async Task<int> InvokeAsync(ParseResult parseResult, CancellationToken cancellationToken)
     {
         if (_app is null)
@@ -652,15 +675,15 @@ sealed class DevProxyCommand : RootCommand
             _logger.LogError("{TokenError}", tokenError);
             return 1;
         }
-        if (!_plugins.Any())
+        var pluginStartupError = GetPluginStartupError(_enabledPluginDeclarations.Count, _plugins.Count(), _urlsToWatch.Count);
+        if (pluginStartupError is not null)
         {
-            _logger.LogError("You haven't configured any plugins. Please add plugins to your configuration file. Dev Proxy will exit.");
+            _logger.LogError("{PluginStartupError}", pluginStartupError);
             return 1;
         }
-        if (_urlsToWatch.Count == 0)
+        if (_enabledPluginDeclarations.Count == 0)
         {
-            _logger.LogError("You haven't configured any URLs to watch. Please add URLs to your configuration file or use the --urls-to-watch option. Dev Proxy will exit.");
-            return 1;
+            _logger.LogInformation("No plugins are enabled. Dev Proxy will pass requests through without changing them. Add plugins to your configuration file and Dev Proxy will reload to apply them.");
         }
 
         ConfigureFromOptions(parseResult);

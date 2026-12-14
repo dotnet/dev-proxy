@@ -50,6 +50,7 @@ sealed class ConfigCommand : Command
     private readonly HttpClient _httpClient;
     private readonly DevProxyConfigOptions _configOptions;
     private const string ConfigTemplatesFolder = "config-templates";
+    private const string NoEnabledPluginsWarning = "No enabled plugins configured. Dev Proxy will pass requests through without changing them";
     private static readonly string[] configFilePatterns = ["*.json", "*.yaml", "*.yml"];
 
     public ConfigCommand(
@@ -703,15 +704,18 @@ sealed class ConfigCommand : Command
             var configFileDirectory = Path.GetDirectoryName(resolvedConfigFile) ?? ".";
 
             List<PluginEntry>? pluginEntries = null;
-            if (TryGetPropertyIgnoreCase(configDoc.RootElement, "plugins", out var pluginsElement) &&
-                pluginsElement.ValueKind == JsonValueKind.Array)
+            if (!TryGetPropertyIgnoreCase(configDoc.RootElement, "plugins", out var pluginsElement))
+            {
+                warnings.Add(new("plugins", NoEnabledPluginsWarning));
+            }
+            else if (pluginsElement.ValueKind == JsonValueKind.Array)
             {
                 pluginEntries = GetPluginEntries(pluginsElement, configuration);
-                ValidatePlugins(pluginEntries, configFileDirectory, errors, pluginNames);
+                ValidatePlugins(pluginEntries, configFileDirectory, errors, warnings, pluginNames);
             }
             else
             {
-                errors.Add(new("plugins", "No plugins configured"));
+                errors.Add(new("plugins", $"Expected an array but got {pluginsElement.ValueKind}"));
             }
 
             if (TryGetPropertyIgnoreCase(configDoc.RootElement, "urlsToWatch", out var urlsElement) &&
@@ -795,6 +799,7 @@ sealed class ConfigCommand : Command
         List<PluginEntry> pluginEntries,
         string configFileDirectory,
         List<ValidationMessage> errors,
+        List<ValidationMessage> warnings,
         List<string> pluginNames)
     {
         var hasEnabledPlugins = false;
@@ -861,7 +866,7 @@ sealed class ConfigCommand : Command
 
         if (!hasEnabledPlugins)
         {
-            errors.Add(new("plugins", "No enabled plugins found"));
+            warnings.Add(new("plugins", NoEnabledPluginsWarning));
         }
     }
 
