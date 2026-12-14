@@ -7,6 +7,7 @@ using System.Net;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using DevProxy.Abstractions.Models;
 using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
@@ -252,13 +253,19 @@ public sealed class GenerationPluginsIntegrationTests
         }
     }
 
-    private static MockGeneratorPlugin CreateMockGenerator(string configJson = "{}") =>
+    private static MockGeneratorPlugin CreateMockGenerator(string configJson = "{}", params string[] urlsToWatch) =>
         new(
             TestDefaults.HttpClient,
             NullLogger<MockGeneratorPlugin>.Instance,
-            Watch,
+            UrlsToWatch(urlsToWatch.Length > 0 ? urlsToWatch : ["https://api.contoso.com/*"]),
             new TestProxyConfiguration(),
             PluginConfig.FromJson(configJson));
+
+    // builds urlsToWatch the way Dev Proxy does from config patterns
+    private static HashSet<UrlToWatch> UrlsToWatch(IEnumerable<string> patterns) =>
+        [.. patterns.Select(p => new UrlToWatch(
+            new Regex(ProxyUtils.PatternToRegex(p.TrimStart('!')), RegexOptions.IgnoreCase),
+            p.StartsWith('!')))];
 
     private static async Task<(DirectoryInfo Dir, DirectoryInfo Folder)> GenerateMocksAsync(MockGeneratorPlugin plugin, IEnumerable<RequestLog> logs)
     {
@@ -753,6 +760,38 @@ public sealed class GenerationPluginsIntegrationTests
         }
     }
 
+    [Fact]
+    public async Task MockGenerator_ReplayWatchesRecordedUrls()
+    {
+        var generator = CreateMockGenerator("{}",
+            "!https://api.contoso.com/health",
+            "https://api.contoso.com/*",
+            "https://*.fabrikam.com/*");
+        var (dir, folder) = await GenerateMocksAsync(generator, [
+            JsonExchange("GET", "https://api.contoso.com/items", "[]")]);
+        try
+        {
+            using var config = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(folder.FullName, "devproxyrc.json")));
+            Assert.Equal(
+                ["!https://api.contoso.com/health", "https://api.contoso.com/*", "https://*.fabrikam.com/*"],
+                config.RootElement.GetProperty("urlsToWatch").EnumerateArray().Select(u => u.GetString()));
+
+            using var replay = await ReplayHost.StartAsync(folder.FullName);
+
+            Assert.Equal(HttpStatusCode.OK, (await replay.SendIfWatchedAsync("GET", "https://api.contoso.com/items"))?.Status);
+            // watched hosts without recorded mocks fail locally instead of reaching the API
+            Assert.Equal(HttpStatusCode.BadGateway, (await replay.SendIfWatchedAsync("GET", "https://api.contoso.com/orders"))?.Status);
+            Assert.Equal(HttpStatusCode.BadGateway, (await replay.SendIfWatchedAsync("GET", "https://login.fabrikam.com/token"))?.Status);
+            // excluded and unwatched URLs pass through
+            Assert.Null(await replay.SendIfWatchedAsync("GET", "https://api.contoso.com/health"));
+            Assert.Null(await replay.SendIfWatchedAsync("GET", "https://example.com/"));
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
     /// <summary>
     /// Replays a generated mocks folder with MockResponsePlugin, configured
     /// with the folder's devproxyrc.json.
@@ -761,11 +800,13 @@ public sealed class GenerationPluginsIntegrationTests
     {
         private readonly MockResponsePlugin _plugin;
         private readonly PluginTestHost _host;
+        private readonly ISet<UrlToWatch> _urlsToWatch;
 
-        private ReplayHost(MockResponsePlugin plugin, PluginTestHost host)
+        private ReplayHost(MockResponsePlugin plugin, PluginTestHost host, ISet<UrlToWatch> urlsToWatch)
         {
             _plugin = plugin;
             _host = host;
+            _urlsToWatch = urlsToWatch;
         }
 
         public static async Task<ReplayHost> StartAsync(string folder)
@@ -773,10 +814,11 @@ public sealed class GenerationPluginsIntegrationTests
             var configFile = Path.Combine(folder, "devproxyrc.json");
             using var rc = JsonDocument.Parse(await File.ReadAllTextAsync(configFile));
             var proxyConfig = new TestProxyConfiguration { ConfigFile = configFile };
+            var urlsToWatch = UrlsToWatch(rc.RootElement.GetProperty("urlsToWatch").EnumerateArray().Select(u => u.GetString()!));
             var plugin = new MockResponsePlugin(
                 TestDefaults.HttpClient,
                 NullLogger<MockResponsePlugin>.Instance,
-                KestrelProxyHarness.BuildUrlsToWatch("api.contoso.com"),
+                urlsToWatch,
                 proxyConfig,
                 PluginConfig.FromJson(rc.RootElement.GetProperty("mockResponsePlugin").GetRawText()));
             var host = new PluginTestHost(proxyConfig);
@@ -787,8 +829,15 @@ public sealed class GenerationPluginsIntegrationTests
                 command.Options.Add(option);
             }
             plugin.OptionsLoaded(new OptionsLoadedArgs(command.Parse([])));
-            return new(plugin, host);
+            return new(plugin, host, urlsToWatch);
         }
+
+        /// <summary>
+        /// Returns <c>null</c> when the URL isn't watched, so the proxy would pass
+        /// the request through to the live API.
+        /// </summary>
+        public async Task<(HttpStatusCode Status, string Body)?> SendIfWatchedAsync(string method, string url) =>
+            ProxyUtils.MatchesUrlToWatch(_urlsToWatch, url) ? await SendAsync(method, url) : null;
 
         public async Task<(HttpStatusCode Status, string Body)> SendAsync(string method, string url, string? body = null)
         {

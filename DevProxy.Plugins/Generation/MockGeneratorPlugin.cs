@@ -159,7 +159,7 @@ public sealed class MockGeneratorPlugin(
         await File.WriteAllTextAsync(mocksFilePath, JsonSerializer.Serialize(mocksFile, ProxyUtils.JsonSerializerOptions), cancellationToken);
 
         var configFilePath = Path.Combine(folderName, ConfigFileName);
-        await File.WriteAllTextAsync(configFilePath, JsonSerializer.Serialize(CreateReplayConfig(mocks), ProxyUtils.JsonSerializerOptions), cancellationToken);
+        await File.WriteAllTextAsync(configFilePath, JsonSerializer.Serialize(CreateReplayConfig(), ProxyUtils.JsonSerializerOptions), cancellationToken);
 
         if (Logger.IsEnabled(LogLevel.Information))
         {
@@ -668,12 +668,11 @@ public sealed class MockGeneratorPlugin(
         }
     }
 
-    private static ReplayConfig CreateReplayConfig(IEnumerable<RecordedMock> mocks) => new()
+    // replay watches the same URLs as the recording, so that watched requests
+    // that weren't recorded are blocked instead of reaching the live API
+    private ReplayConfig CreateReplayConfig() => new()
     {
-        UrlsToWatch = [.. mocks
-            .Select(m => Uri.TryCreate(m.Mock.Request!.Url.Replace("*", "", StringComparison.Ordinal), UriKind.Absolute, out var uri) ? $"{uri.Scheme}://{uri.Authority}/*" : null)
-            .OfType<string>()
-            .Distinct(StringComparer.OrdinalIgnoreCase)]
+        UrlsToWatch = [.. UrlsToWatch.Select(u => $"{(u.Exclude ? "!" : "")}{ProxyUtils.RegexToPattern(u.Url)}")]
     };
 
     private sealed record RecordedMock(MockResponse Mock, byte[]? BinaryBody, string ResponseKey, string RequestUrl, string? RequestBody, string? RequestContentType);
