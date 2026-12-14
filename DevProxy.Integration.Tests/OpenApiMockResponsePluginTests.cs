@@ -1346,9 +1346,12 @@ public sealed class OpenApiMockResponsePluginTests
                 ConfigFile = Path.Combine(dir.FullName, "devproxyrc.json"),
             };
             var specFileJson = specFile.Replace("\\", "\\\\", StringComparison.Ordinal);
-            var config = PluginConfig.FromJson(string.IsNullOrEmpty(configJson) ?
-                $$"""{ "specFile": "{{specFileJson}}" }""" :
-                $$"""{ "specFile": "{{specFileJson}}", {{configJson}} }""");
+            // most tests cover reflection, which is off by default
+            if (!configJson.Contains("\"reflectRequest\"", StringComparison.Ordinal))
+            {
+                configJson = string.IsNullOrEmpty(configJson) ? "\"reflectRequest\": true" : "\"reflectRequest\": true, " + configJson;
+            }
+            var config = PluginConfig.FromJson($$"""{ "specFile": "{{specFileJson}}", {{configJson}} }""");
 
             using var plugin = new OpenApiMockResponsePlugin(
                 TestDefaults.HttpClient,

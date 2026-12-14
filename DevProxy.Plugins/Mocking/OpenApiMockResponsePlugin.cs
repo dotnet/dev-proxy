@@ -29,7 +29,7 @@ public sealed class OpenApiMockResponsePluginConfiguration
 {
     public string SpecFile { get; set; } = string.Empty;
     public bool UseLanguageModel { get; set; } = true;
-    public bool ReflectRequest { get; set; } = true;
+    public bool ReflectRequest { get; set; }
 #pragma warning disable CA2227 // needed for configuration binding
     public Dictionary<string, string> ReflectRequestMappings { get; set; } = [];
 #pragma warning restore CA2227

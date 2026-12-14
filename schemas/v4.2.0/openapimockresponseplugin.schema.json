@@ -18,7 +18,7 @@
     },
     "reflectRequest": {
       "type": "boolean",
-      "default": true,
+      "default": false,
       "description": "Whether to reflect request values in JSON object responses. Path and query parameters set response properties with the same name, and for POST, PUT and PATCH requests, JSON request body fields set response properties with the same name. Values are only set when they're valid for the response property's schema."
     },
     "reflectRequestMappings": {
