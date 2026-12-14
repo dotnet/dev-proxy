@@ -336,15 +336,17 @@ public sealed class MockGeneratorPlugin(
                 var original = response.BodyString;
                 var body = Configuration.IncludeSensitiveInformation ? original : RedactJson(original);
                 var parsed = JsonSerializer.Deserialize<JsonElement>(body, ProxyUtils.JsonSerializerOptions);
-                if (parsed.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+                var encoding = GetEncoding(response.ContentType);
+                if (parsed.ValueKind is JsonValueKind.Object or JsonValueKind.Array && encoding.CodePage == Encoding.UTF8.CodePage)
                 {
                     return (parsed, null);
                 }
 
-                // MockResponsePlugin replays string bodies verbatim (and reads
-                // @-prefixed ones from disk), so keep other documents as bytes
-                Logger.LogDebug("JSON response isn't an object or an array. Storing it as is");
-                return (null, body == original ? response.Body.ToArray() : GetEncoding(response.ContentType).GetBytes(body));
+                // MockResponsePlugin replays inline bodies as UTF-8 and string
+                // bodies verbatim (reading @-prefixed ones from disk), so keep
+                // other documents as bytes in their declared charset
+                Logger.LogDebug("JSON response isn't a UTF-8 object or array. Storing it as is");
+                return (null, body == original ? response.Body.ToArray() : encoding.GetBytes(body));
             }
             catch (Exception ex)
             {

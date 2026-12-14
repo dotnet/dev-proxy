@@ -684,6 +684,31 @@ public sealed class GenerationPluginsIntegrationTests
         }
     }
 
+    [Fact]
+    public async Task MockGenerator_KeepsNonUtf8JsonInItsCharset()
+    {
+        var plugin = CreateMockGenerator();
+        var latin1 = Encoding.Latin1;
+        var (dir, folder) = await GenerateMocksAsync(plugin, [
+            TestExchange
+                .Request("GET", "https://api.contoso.com/latin1")
+                .WithResponse(HttpStatusCode.OK, [("Content-Type", "application/json; charset=iso-8859-1")], latin1.GetBytes("""{ "name": "Zoë", "access_token": "canary" }"""))
+                .AsRequestLog(MessageType.InterceptedResponse)]);
+        try
+        {
+            var mock = Assert.Single(ReadMocks(folder));
+            var file = mock.GetProperty("response").GetProperty("body").GetString()!;
+            Assert.StartsWith("@", file, StringComparison.Ordinal);
+            var json = JsonElement.Parse(latin1.GetString(await File.ReadAllBytesAsync(Path.Combine(folder.FullName, file[1..]))));
+            Assert.Equal("Zoë", json.GetProperty("name").GetString());
+            Assert.Equal("REDACTED", json.GetProperty("access_token").GetString());
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
     /// <summary>
     /// Replays a generated mocks folder with MockResponsePlugin, configured
     /// with the folder's devproxyrc.json.
