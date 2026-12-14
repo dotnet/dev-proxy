@@ -259,8 +259,8 @@ public sealed class ProcessSmokeTests
                 pid = int.Parse(lines.Single(line => line.StartsWith("PID:", StringComparison.Ordinal))["PID:".Length..].Trim(),
                     System.Globalization.CultureInfo.InvariantCulture);
                 logFile = lines.Single(line => line.StartsWith("Log file:", StringComparison.Ordinal))["Log file:".Length..].Trim();
-                Assert.Contains($"devproxy api token --pid {pid}", startup.Output, StringComparison.Ordinal);
             }
+            Assert.Contains($"devproxy api token --pid {pid}", startup.Output, StringComparison.Ordinal);
             Assert.DoesNotContain(SyntheticApiToken, startup.Output, StringComparison.Ordinal);
             Assert.DoesNotContain(SyntheticApiToken, startup.Error, StringComparison.Ordinal);
 

@@ -184,6 +184,7 @@ static async Task<int> StartDetachedProcessAsync(string[] args)
                         state.ApiUrl,
                         state.LogFile
                     }));
+                    await Console.Out.WriteLineAsync(FormatJsonLogEntry("info", $"Get the API token with devproxy api token --pid {state.Pid}."));
                 }
                 else
                 {
