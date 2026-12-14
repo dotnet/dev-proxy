@@ -4,6 +4,7 @@
 
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Utils;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 
 namespace DevProxy.Proxy;
@@ -55,6 +56,11 @@ static class VersionRequirement
     /// <summary>
     /// Checks if the version satisfies the range. Returns false if the range is invalid.
     /// </summary>
+    /// <remarks>
+    /// Like npm, a prerelease version only satisfies a comparator set if one of its
+    /// comparators has a prerelease version with the same major.minor.patch, so that
+    /// a stable requirement like ^4.1.0 doesn't accept 4.2.0-beta.1.
+    /// </remarks>
     internal static bool TryIsSatisfiedBy(string range, string version, out bool isSatisfied)
     {
         isSatisfied = false;
@@ -63,6 +69,7 @@ static class VersionRequirement
             return false;
         }
 
+        var installed = SemVersion.TryParse(version, out var parsedVersion) ? parsedVersion : null;
         var anySetSatisfied = false;
         foreach (var comparatorSet in range.Split("||"))
         {
@@ -72,16 +79,24 @@ static class VersionRequirement
                 return false;
             }
 
-            var allSatisfied = true;
+            var allSatisfied = installed is not null;
+            var allowsPrerelease = false;
             foreach (var comparator in comparators)
             {
-                if (!TryIsComparatorSatisfiedBy(comparator, version, out var comparatorSatisfied))
+                if (!TryParseComparator(comparator, out var op, out var required))
                 {
                     return false;
                 }
-                allSatisfied &= comparatorSatisfied;
+
+                if (installed is null)
+                {
+                    continue;
+                }
+
+                allSatisfied &= IsComparatorSatisfiedBy(op, required, installed);
+                allowsPrerelease |= required.Prerelease.Length > 0 && required.HasSameCore(installed);
             }
-            anySetSatisfied |= allSatisfied;
+            anySetSatisfied |= allSatisfied && (installed!.Prerelease.Length == 0 || allowsPrerelease);
         }
 
         isSatisfied = anySetSatisfied;
@@ -119,18 +134,17 @@ static class VersionRequirement
         return comparators;
     }
 
-    private static bool TryIsComparatorSatisfiedBy(string comparator, string version, out bool isSatisfied)
+    private static bool TryParseComparator(string comparator, out string op, [NotNullWhen(true)] out SemVersion? required)
     {
-        isSatisfied = false;
-        var op = _operators.FirstOrDefault(o => comparator.StartsWith(o, StringComparison.Ordinal)) ?? "=";
+        op = _operators.FirstOrDefault(o => comparator.StartsWith(o, StringComparison.Ordinal)) ?? "=";
         var requiredVersion = comparator.StartsWith(op, StringComparison.Ordinal) ? comparator[op.Length..] : comparator;
-        if (!TryParseVersion(requiredVersion, out var required))
-        {
-            return false;
-        }
+        return SemVersion.TryParse(requiredVersion, out required);
+    }
 
-        var compare = ProxyUtils.CompareSemVer(version, requiredVersion);
-        isSatisfied = op switch
+    private static bool IsComparatorSatisfiedBy(string op, SemVersion required, SemVersion version)
+    {
+        var compare = version.CompareTo(required);
+        return op switch
         {
             ">=" => compare >= 0,
             "<=" => compare <= 0,
@@ -138,40 +152,142 @@ static class VersionRequirement
             "<" => compare < 0,
             "=" => compare == 0,
             // ^ and ~ allow updates that don't change the leftmost non-zero part,
-            // or the patch version only. Compare the upper bound without the
-            // prerelease tag so that, for example, 5.0.0-beta.1 doesn't satisfy ^4.1.0.
-            "^" => compare >= 0 && IsBelow(version, GetCaretUpperBound(required)),
-            "~" => compare >= 0 && IsBelow(version, new Version(required.Major, required.Minor + 1, 0)),
+            // or the patch version only. Like npm, the upper bound excludes its
+            // prereleases, so for example 5.0.0-beta.1 doesn't satisfy ^4.1.0.
+            "^" => compare >= 0 && version.CompareCoreTo(GetCaretUpperBound(required)) < 0,
+            "~" => compare >= 0 && version.CompareCoreTo(new(required.Major, required.Minor + 1, 0)) < 0,
             _ => false
         };
-        return true;
     }
 
-    private static Version GetCaretUpperBound(Version required) =>
+    private static SemVersion GetCaretUpperBound(SemVersion required) =>
         required.Major > 0 ? new(required.Major + 1, 0, 0) :
         required.Minor > 0 ? new(0, required.Minor + 1, 0) :
-        new(0, 0, required.Build + 1);
+        new(0, 0, required.Patch + 1);
 
-    private static bool IsBelow(string version, Version upperBound) =>
-        TryParseVersion(ProxyUtils.NormalizeVersion(version), out var parsed) && parsed < upperBound;
-
-    private static bool TryParseVersion(string version, out Version parsed)
+    // A SemVer 2.0.0 version with an optional v prefix. Build metadata is ignored.
+    private sealed class SemVersion(long major, long minor, long patch, string[] prerelease)
     {
-        parsed = new();
-        var versionParts = version.TrimStart('v').Split('-', 2);
-        if (versionParts is [_, { Length: 0 }])
+        public long Major { get; } = major;
+        public long Minor { get; } = minor;
+        public long Patch { get; } = patch;
+        public string[] Prerelease { get; } = prerelease;
+
+        public SemVersion(long major, long minor, long patch) : this(major, minor, patch, []) { }
+
+        public static bool TryParse(string value, [NotNullWhen(true)] out SemVersion? version)
         {
-            return false;
+            version = null;
+            var text = value.Trim();
+            if (text.StartsWith('v', StringComparison.Ordinal))
+            {
+                text = text[1..];
+            }
+
+            var buildIndex = text.IndexOf('+', StringComparison.Ordinal);
+            if (buildIndex >= 0)
+            {
+                if (!AreValidIdentifiers(text[(buildIndex + 1)..].Split('.'), checkLeadingZeros: false))
+                {
+                    return false;
+                }
+                text = text[..buildIndex];
+            }
+
+            string[] prerelease = [];
+            var prereleaseIndex = text.IndexOf('-', StringComparison.Ordinal);
+            if (prereleaseIndex >= 0)
+            {
+                prerelease = text[(prereleaseIndex + 1)..].Split('.');
+                if (!AreValidIdentifiers(prerelease, checkLeadingZeros: true))
+                {
+                    return false;
+                }
+                text = text[..prereleaseIndex];
+            }
+
+            var numbers = text.Split('.');
+            if (numbers.Length != 3 || !numbers.All(IsNumericIdentifier))
+            {
+                return false;
+            }
+
+            var parsed = new long[3];
+            for (var i = 0; i < 3; i++)
+            {
+                if (!long.TryParse(numbers[i], NumberStyles.None, CultureInfo.InvariantCulture, out parsed[i]))
+                {
+                    return false;
+                }
+            }
+
+            version = new(parsed[0], parsed[1], parsed[2], prerelease);
+            return true;
         }
 
-        var numbers = versionParts[0].Split('.');
-        if (numbers.Length != 3 ||
-            !numbers.All(n => int.TryParse(n, NumberStyles.None, CultureInfo.InvariantCulture, out _)))
+        public bool HasSameCore(SemVersion other) => CompareCoreTo(other) == 0;
+
+        public int CompareCoreTo(SemVersion other)
         {
-            return false;
+            var result = Major.CompareTo(other.Major);
+            if (result == 0)
+            {
+                result = Minor.CompareTo(other.Minor);
+            }
+            if (result == 0)
+            {
+                result = Patch.CompareTo(other.Patch);
+            }
+            return result;
         }
 
-        parsed = Version.Parse(versionParts[0]);
-        return true;
+        public int CompareTo(SemVersion other)
+        {
+            var result = CompareCoreTo(other);
+            if (result != 0)
+            {
+                return result;
+            }
+
+            // a version without a prerelease has higher precedence
+            if (Prerelease.Length == 0 || other.Prerelease.Length == 0)
+            {
+                return other.Prerelease.Length.CompareTo(Prerelease.Length);
+            }
+
+            for (var i = 0; i < Math.Min(Prerelease.Length, other.Prerelease.Length); i++)
+            {
+                result = ComparePrereleaseIdentifiers(Prerelease[i], other.Prerelease[i]);
+                if (result != 0)
+                {
+                    return result;
+                }
+            }
+            return Prerelease.Length.CompareTo(other.Prerelease.Length);
+        }
+
+        // Numeric identifiers compare numerically and have lower precedence
+        // than alphanumeric identifiers, which compare in ASCII order.
+        private static int ComparePrereleaseIdentifiers(string a, string b)
+        {
+            var aIsNumeric = a.All(char.IsAsciiDigit);
+            var bIsNumeric = b.All(char.IsAsciiDigit);
+            return (aIsNumeric, bIsNumeric) switch
+            {
+                (true, true) => a.Length != b.Length ? a.Length.CompareTo(b.Length) : string.CompareOrdinal(a, b),
+                (true, false) => -1,
+                (false, true) => 1,
+                _ => string.CompareOrdinal(a, b)
+            };
+        }
+
+        private static bool AreValidIdentifiers(string[] identifiers, bool checkLeadingZeros) =>
+            identifiers.All(i =>
+                i.Length > 0 &&
+                i.All(c => char.IsAsciiLetterOrDigit(c) || c == '-') &&
+                (!checkLeadingZeros || !i.All(char.IsAsciiDigit) || IsNumericIdentifier(i)));
+
+        private static bool IsNumericIdentifier(string value) =>
+            value.Length > 0 && value.All(char.IsAsciiDigit) && (value.Length == 1 || value[0] != '0');
     }
 }

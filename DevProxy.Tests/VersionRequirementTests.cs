@@ -34,6 +34,20 @@ public class VersionRequirementTests
     [InlineData("~4.1.0", "4.2.0", false)]
     [InlineData("4.0.0 || 4.1.0", "4.1.0", true)]
     [InlineData("4.0.0 || ^5.0.0", "4.1.0", false)]
+    [InlineData("^4.1.0", "4.2.0-beta.1", false)]
+    [InlineData(">=4.1.0 <5.0.0", "4.2.0-beta.1", false)]
+    [InlineData(">=4.1.0", "4.1.0-beta.1", false)]
+    [InlineData("^4.1.0-beta.1", "4.1.0-beta.2", true)]
+    [InlineData("^4.1.0-beta.1", "4.1.1", true)]
+    [InlineData("^4.1.0-beta.1", "4.1.1-beta.1", false)]
+    [InlineData(">=4.1.0-beta.1", "4.1.0-beta.2", true)]
+    [InlineData(">=4.1.0-beta.2", "4.1.0-beta.10", true)]
+    [InlineData(">=4.1.0-beta.2", "4.1.0-beta.1", false)]
+    [InlineData(">=4.1.0-alpha", "4.1.0-alpha.1", true)]
+    [InlineData(">=4.1.0-1", "4.1.0-alpha", true)]
+    [InlineData("4.1.0-beta-1", "4.1.0-beta-2", false)]
+    [InlineData("4.1.0", "4.1.0+build.5", true)]
+    [InlineData("4.1.0", "not-a-version", false)]
     public void ChecksIfVersionSatisfiesRange(string range, string version, bool expected)
     {
         Assert.True(VersionRequirement.TryIsSatisfiedBy(range, version, out var isSatisfied));
@@ -50,6 +64,11 @@ public class VersionRequirementTests
     [InlineData(">= >=4.1.0")]
     [InlineData("4.1.0 ||")]
     [InlineData("4.x")]
+    [InlineData(">=4.1.0-!")]
+    [InlineData(">=4.1.0-beta..1")]
+    [InlineData("4.1.0-beta.01")]
+    [InlineData("04.1.0")]
+    [InlineData("4.1.0+")]
     public void RejectsInvalidRange(string range)
     {
         Assert.False(VersionRequirement.TryIsSatisfiedBy(range, "4.1.0", out _));
