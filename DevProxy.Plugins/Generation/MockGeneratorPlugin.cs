@@ -46,7 +46,7 @@ public sealed class MockGeneratorPlugin(
     internal const string ConfigFileName = "devproxyrc.json";
     private const string Redacted = "REDACTED";
 
-    private const string SchemaBaseUrl = "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.1.0/";
+    private const string SchemaBaseUrl = "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/";
 
     // headers that differ between otherwise identical responses
     private static readonly HashSet<string> s_perResponseHeaders = new(StringComparer.OrdinalIgnoreCase)
