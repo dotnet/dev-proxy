@@ -1000,8 +1000,10 @@ internal static partial class OpenApiRequestReflector
 
             if (i < segments.Length - 1)
             {
-                // values in write-only objects aren't returned
-                if (propertySchemas.Any(s => s.WriteOnly) || parent[segments[i]] is not JsonObject child)
+                // values in write-only objects, including write-only
+                // alternatives that the object selects, aren't returned
+                if (parent[segments[i]] is not JsonObject child ||
+                    IsProhibited(child, propertySchemas, false, context))
                 {
                     return false;
                 }

@@ -1398,6 +1398,38 @@ public sealed class OpenApiMockResponsePluginTests
     }
 
     [Fact]
+    public async Task MappingUnderObjectSelectingWriteOnlyAlternative_IsNotReflected()
+    {
+        var results = await SendAsync("""
+            /users:
+              get:
+                parameters:
+                  - { name: name, in: query, schema: { type: string } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            details:
+                              oneOf:
+                                - type: object
+                                  writeOnly: true
+                                  required: [name]
+                                  properties: { name: { type: string } }
+                                - type: object
+                                  required: [id]
+                                  properties: { id: { type: integer } }
+                        example: { details: { name: Tom } }
+            """, null, "\"reflectRequestMappings\": { \"name\": \"/details/name\" }", new DisabledLanguageModelClient(),
+            (HttpMethod.Get, "/users?name=Rex", null));
+
+        Assert.Equal("Tom", JsonNode.Parse(results[0].Body)?["details"]?["name"]?.GetValue<string>());
+    }
+
+    [Fact]
     public async Task ParameterOverwritingBodyValue_IsNotRestoredByBodyRestrictions()
     {
         var results = await SendAsync("""
