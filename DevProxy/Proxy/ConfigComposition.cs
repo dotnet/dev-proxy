@@ -60,6 +60,12 @@ static class ConfigComposition
             return [];
         }
 
+        // Config providers represent empty arrays with an empty value
+        if (section.Value is { Length: 0 })
+        {
+            return [];
+        }
+
         if (section.Value is not null)
         {
             throw new InvalidOperationException($"The '{IncludeKey}' property in '{rootConfigFile}' must be an array of config file paths.");
@@ -135,7 +141,7 @@ static class ConfigComposition
     {
         conflicts = [];
         var merged = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
-        var settingSources = new Dictionary<string, (string Source, Dictionary<string, string> Values)>(StringComparer.OrdinalIgnoreCase);
+        var settingSources = new Dictionary<string, (string Source, Dictionary<string, string?> Values)>(StringComparer.OrdinalIgnoreCase);
         // Exists() is false for settings that the root config clears, for
         // example with 'null', so check which settings the root declares
         var rootSettings = rootConfiguration.AsEnumerable()
@@ -158,7 +164,7 @@ static class ConfigComposition
                 // example 'settings:latency'. They belong to the included file.
                 var values = GetLeafValues(setting, include.FilePath)
                     .Where(kvp => !pluginSections.Any(section => IsInSection(kvp.Key, section)))
-                    .ToDictionary(StringComparer.OrdinalIgnoreCase);
+                    .ToDictionary(kvp => kvp.Key, kvp => kvp.Value, StringComparer.OrdinalIgnoreCase);
                 if (values.Count == 0)
                 {
                     continue;
@@ -216,9 +222,9 @@ static class ConfigComposition
             .Select(s => s!)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-    private static Dictionary<string, string> GetLeafValues(IConfigurationSection setting, string configFile)
+    private static Dictionary<string, string?> GetLeafValues(IConfigurationSection setting, string configFile)
     {
-        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var values = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         if (setting.Value is not null)
         {
             values[setting.Path] = _pathSettings.Contains(setting.Key)
@@ -227,26 +233,37 @@ static class ConfigComposition
             return values;
         }
 
-        foreach (var (key, value) in setting.AsEnumerable())
-        {
-            if (value is not null)
-            {
-                values[key] = value;
-            }
-        }
+        AddLeafValues(setting, values);
         return values;
+    }
+
+    // Keeps leaves without a value, like empty arrays, so that they're
+    // compared with the values of other included config files
+    private static void AddLeafValues(IConfigurationSection section, Dictionary<string, string?> values)
+    {
+        var children = section.GetChildren().ToList();
+        if (children.Count == 0)
+        {
+            values[section.Path] = section.Value;
+            return;
+        }
+
+        foreach (var child in children)
+        {
+            AddLeafValues(child, values);
+        }
     }
 
     private static bool IsInSection(string key, string section) =>
         key.Equals(section, StringComparison.OrdinalIgnoreCase) ||
         key.StartsWith(section + ConfigurationPath.KeyDelimiter, StringComparison.OrdinalIgnoreCase);
 
-    private static bool AreEqual(Dictionary<string, string> first, Dictionary<string, string> second) =>
+    private static bool AreEqual(Dictionary<string, string?> first, Dictionary<string, string?> second) =>
         first.Count == second.Count &&
         first.All(kvp => second.TryGetValue(kvp.Key, out var value) && AreEqual(kvp.Value, value));
 
     // JSON and YAML config files represent booleans with different casing
-    private static bool AreEqual(string first, string second) =>
+    private static bool AreEqual(string? first, string? second) =>
         string.Equals(first, second, StringComparison.Ordinal) ||
         (bool.TryParse(first, out var firstBool) && bool.TryParse(second, out var secondBool) && firstBool == secondBool);
 }

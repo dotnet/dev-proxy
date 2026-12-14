@@ -220,6 +220,42 @@ public sealed class ConfigCompositionTests : IDisposable
     }
 
     [Fact]
+    public void FailsWhenIncludedConfigsSetAnEmptyAndANonEmptyValue()
+    {
+        _ = WriteFile("a/devproxyrc.json", """{ "plugins": [], "watchPids": [] }""");
+        _ = WriteFile("b/devproxyrc.yaml", "plugins: []\nwatchPids:\n  - 1234\n");
+        var rootConfigFile = WriteFile("devproxyrc.json", """{ "include": ["a/devproxyrc.json", "b/devproxyrc.yaml"] }""");
+
+        var ex = Assert.Throws<InvalidOperationException>(() => BuildConfiguration(rootConfigFile));
+
+        Assert.Contains("watchPids", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TreatsEmptyJsonAndYamlArraysAsEqual()
+    {
+        _ = WriteFile("a/devproxyrc.json", """{ "plugins": [], "watchPids": [] }""");
+        _ = WriteFile("b/devproxyrc.yaml", "plugins: []\nwatchPids: []\n");
+        var rootConfigFile = WriteFile("devproxyrc.json", """{ "include": ["a/devproxyrc.json", "b/devproxyrc.yaml"] }""");
+
+        var configuration = BuildConfiguration(rootConfigFile);
+
+        Assert.Null(configuration["watchPids:0"]);
+    }
+
+    [Theory]
+    [InlineData("devproxyrc.json", """{ "include": [] }""")]
+    [InlineData("devproxyrc.yaml", "include: []\n")]
+    public void AcceptsEmptyIncludeList(string rootFileName, string rootConfig)
+    {
+        var rootConfigFile = WriteFile(rootFileName, rootConfig);
+
+        var configuration = BuildConfiguration(rootConfigFile);
+
+        Assert.Empty(ConfigComposition.GetIncludePaths(configuration, rootConfigFile));
+    }
+
+    [Fact]
     public void FailsWhenIncludedConfigsConflict()
     {
         var first = WriteFile("a/devproxyrc.json", """{ "plugins": [], "logLevel": "debug" }""");
