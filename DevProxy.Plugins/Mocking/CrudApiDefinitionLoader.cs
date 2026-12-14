@@ -25,7 +25,9 @@ internal sealed class CrudApiDefinitionLoader(
     {
         try
         {
-            var apiDefinitionConfig = JsonSerializer.Deserialize<CrudApiConfiguration>(fileContents, ProxyUtils.JsonSerializerOptions);
+            using var reader = new StreamReader(fileContents);
+            var apiDefinition = reader.ReadToEnd();
+            var apiDefinitionConfig = JsonSerializer.Deserialize<CrudApiConfiguration>(apiDefinition, ProxyUtils.JsonSerializerOptions);
             // Removing null entries from roles/scopes that contain only nulls would
             // leave them empty, which disables the permission check. Reject such
             // files instead of silently allowing any token.
@@ -44,6 +46,8 @@ internal sealed class CrudApiDefinitionLoader(
             _configuration.Auth = apiDefinitionConfig?.Auth ?? CrudApiAuthType.None;
             _configuration.EntraAuthConfig = apiDefinitionConfig?.EntraAuthConfig;
             _configuration.ApiKeyAuthConfig = apiDefinitionConfig?.ApiKeyAuthConfig;
+            _configuration.Resource = JsonSerializer.Deserialize<CrudApiResourceOptions>(apiDefinition, ProxyUtils.JsonSerializerOptions) ?? new();
+            ValidateResourceRules();
 
             var configResponses = apiDefinitionConfig?.Actions;
             if (configResponses is not null)
@@ -75,6 +79,51 @@ internal sealed class CrudApiDefinitionLoader(
         catch (Exception ex)
         {
             Logger.LogError(ex, "An error has occurred while reading {ApiFile}", _configuration.ApiFile);
+        }
+    }
+
+    private void ValidateResourceRules()
+    {
+        var resource = _configuration.Resource;
+        if (resource.Generated is not null)
+        {
+            foreach (var (property, token) in resource.Generated.Where(g => !CrudApiResourceRules.IsGeneratorToken(g.Value)))
+            {
+                Logger.LogWarning(
+                    "Ignoring generated property {Property} in {ApiFile}: unknown value {Token}. Use {Sequence}, {Uuid} or {Now}",
+                    property, _configuration.ApiFile, token,
+                    CrudApiResourceRules.SequenceToken, CrudApiResourceRules.UuidToken, CrudApiResourceRules.NowToken);
+            }
+            resource.Generated = resource.Generated
+                .Where(g => CrudApiResourceRules.IsGeneratorToken(g.Value))
+                .ToDictionary();
+        }
+
+        if (resource.ValidationErrorStatus is < 400 or > 599)
+        {
+            Logger.LogWarning(
+                "validationErrorStatus {Status} in {ApiFile} isn't an error status code. Using 422 instead",
+                resource.ValidationErrorStatus, _configuration.ApiFile);
+            resource.ValidationErrorStatus = 422;
+        }
+
+        if (resource.Pagination is { } pagination)
+        {
+            if (pagination.PageSize < 1)
+            {
+                Logger.LogWarning(
+                    "pagination.pageSize {PageSize} in {ApiFile} must be greater than 0. Using 30 instead",
+                    pagination.PageSize, _configuration.ApiFile);
+                pagination.PageSize = 30;
+            }
+            if (string.IsNullOrEmpty(pagination.PageParam))
+            {
+                pagination.PageParam = "page";
+            }
+            if (string.IsNullOrEmpty(pagination.PerPageParam))
+            {
+                pagination.PerPageParam = "per_page";
+            }
         }
     }
 

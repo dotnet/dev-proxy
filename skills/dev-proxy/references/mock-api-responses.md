@@ -214,7 +214,7 @@ Creates a fully functional CRUD API backed by an in-memory JSON data store. Supp
 | `getAll` | GET | Return all items |
 | `getOne` | GET | Return single item (fails if query matches multiple) |
 | `getMany` | GET | Return multiple items |
-| `create` | POST | Add item (no shape validation) |
+| `create` | POST | Add item (validated only when `required` is set) |
 | `merge` | PATCH | Merge with existing item |
 | `update` | PUT | Replace existing item |
 | `delete` | DELETE | Remove item |
@@ -225,6 +225,49 @@ Creates a fully functional CRUD API backed by an in-memory JSON data store. Supp
 - JSONPath uses Newtonsoft implementation — **single quotes only** in expressions.
 - The data file must be a JSON array (can be empty: `[]`).
 - Data persists in memory during the Dev Proxy session.
+
+### Resource Rules
+
+Optional properties at the root of the API definition file make the API behave like a real REST API. Without them, the plugin behaves as before.
+
+```json
+{
+  "baseUrl": "https://api.github.com/repos",
+  "dataFile": "issues-data.json",
+  "generated": { "id": "@sequence", "number": "@sequence", "node_id": "@uuid", "created_at": "@now", "updated_at": "@now" },
+  "defaults": { "state": "open", "closed_at": null },
+  "required": ["title"],
+  "validationErrorStatus": 422,
+  "updateRules": [
+    { "set": { "updated_at": "@now" } },
+    { "when": { "state": "closed" }, "set": { "closed_at": "@now" } }
+  ],
+  "updateResponse": "resource",
+  "errors": {
+    "404": { "message": "Not Found" },
+    "422": { "message": "Validation Failed", "errors": [{ "field": "{field}", "code": "missing_field" }] }
+  },
+  "locationHeader": true,
+  "pagination": { "style": "link", "pageSize": 30, "pageParam": "page", "perPageParam": "per_page" },
+  "actions": [
+    { "action": "getMany", "url": "/{owner}/{repo}/issues", "query": "$[?(@.state == 'open')]" },
+    { "action": "getOne", "url": "/{owner}/{repo}/issues/{number}", "query": "$[?(@.number == {number})]" },
+    { "action": "create", "url": "/{owner}/{repo}/issues" },
+    { "action": "merge", "url": "/{owner}/{repo}/issues/{number}", "query": "$[?(@.number == {number})]" }
+  ]
+}
+```
+
+| Property | Description |
+|----------|-------------|
+| `generated` | Server-owned values set on create: `@sequence` (highest existing number + 1), `@uuid`, `@now` (UTC ISO 8601). They override values sent by the client and are kept on `merge` and `update` |
+| `defaults` | Values applied on create and `update` when the property is missing |
+| `required` | Properties that `create` and `update` request bodies must contain (non-null). Missing properties return `validationErrorStatus` (default `422`) and the item isn't stored |
+| `updateRules` | Values set on `merge` and `update`. A rule without `when` always applies; a rule with `when` applies only when the item starts matching it. Values can use `@now`, `@uuid` and `@sequence` |
+| `updateResponse` | `noContent` (default, `204`) or `resource` (`200` with the updated item) |
+| `errors` | Response bodies for `401`, `404` and `validationErrorStatus`, keyed by status code. String values can use `{message}` (the default error message); validation errors also `{field}` (first missing property) and `{fields}` (all, comma-separated) |
+| `locationHeader` | Adds a `Location` header with the URL of the first `getOne` action to `create` responses |
+| `pagination` | Pages `getAll` and `getMany` responses using the `page` and `per_page` query parameters and returns an RFC 8288 `Link` header with `first`, `prev`, `next` and `last` relations. Only the `link` style is supported |
 
 ### Auth for CRUD APIs
 
