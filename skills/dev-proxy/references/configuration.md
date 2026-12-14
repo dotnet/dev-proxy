@@ -198,6 +198,8 @@ Dev Proxy also can't check an early retry when your app cancels it while sending
 
 The same applies to an early retry whose request body takes more than 5 minutes after the `Retry-After` period ends to upload. By the time plugins check the request, `RetryAfterPlugin` no longer tracks that period, so the verdict can report a pass ([#2253](https://github.com/dotnet/dev-proxy/issues/2253)).
 
+Dev Proxy starts tracking a `Retry-After` period only after it has written the whole throttled response. If your app reads `Retry-After` from the headers of a large injected `429` response, stops the download and retries right away, Dev Proxy counts the retry as another fault, not a violation, so the verdict can report a pass.
+
 `devproxy config validate` and startup warn about plugin orders that keep plugins from checking or reporting: `RetryAfterPlugin` that isn't the first enabled plugin, or a reporter before a plugin that produces a report.
 
 ## API Authentication and Binding
