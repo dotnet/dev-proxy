@@ -343,10 +343,11 @@ public sealed class MockGeneratorPlugin(
             try
             {
                 var original = response.BodyString;
-                var body = Configuration.IncludeSensitiveInformation ? original : RedactJson(original);
-                var parsed = JsonSerializer.Deserialize<JsonElement>(body, ProxyUtils.JsonSerializerOptions);
                 var encoding = GetEncoding(response.ContentType);
-                if (parsed.ValueKind is JsonValueKind.Object or JsonValueKind.Array && encoding.CodePage == Encoding.UTF8.CodePage)
+                var isUtf8 = encoding.CodePage == Encoding.UTF8.CodePage;
+                var body = Configuration.IncludeSensitiveInformation ? original : RedactJson(original, escapeNonAscii: !isUtf8);
+                var parsed = JsonSerializer.Deserialize<JsonElement>(body, ProxyUtils.JsonSerializerOptions);
+                if (parsed.ValueKind is JsonValueKind.Object or JsonValueKind.Array && isUtf8)
                 {
                     return (parsed, null);
                 }
@@ -388,7 +389,8 @@ public sealed class MockGeneratorPlugin(
     private static bool IsJson(string? contentType) =>
         contentType?.Split(';', 2)[0].Contains("json", StringComparison.OrdinalIgnoreCase) == true;
 
-    private string RedactJson(string json)
+    // escapeNonAscii keeps characters that the target charset can't represent as \u escapes
+    private string RedactJson(string json, bool escapeNonAscii)
     {
         var token = ParseJson(json);
         var values = SelectSensitiveTokens(token)
@@ -428,8 +430,11 @@ public sealed class MockGeneratorPlugin(
             }
         }
 
-        return root?.ToJsonString(s_redactedJsonOptions) ?? "null";
+        return root?.ToJsonString(escapeNonAscii ? s_asciiJsonOptions : s_redactedJsonOptions) ?? "null";
     }
+
+    // the default encoder escapes every non-ASCII character
+    private static readonly JsonSerializerOptions s_asciiJsonOptions = new();
 
     private static readonly JsonSerializerOptions s_redactedJsonOptions = new()
     {

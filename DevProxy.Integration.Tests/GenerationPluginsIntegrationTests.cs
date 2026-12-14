@@ -735,7 +735,7 @@ public sealed class GenerationPluginsIntegrationTests
         var (dir, folder) = await GenerateMocksAsync(plugin, [
             TestExchange
                 .Request("GET", "https://api.contoso.com/latin1")
-                .WithResponse(HttpStatusCode.OK, [("Content-Type", "application/json; charset=iso-8859-1")], latin1.GetBytes("""{ "name": "Zoë", "access_token": "canary" }"""))
+                .WithResponse(HttpStatusCode.OK, [("Content-Type", "application/json; charset=iso-8859-1")], latin1.GetBytes("""{ "name": "Zoë", "city": "\u6771\u4eac", "access_token": "canary" }"""))
                 .AsRequestLog(MessageType.InterceptedResponse)]);
         try
         {
@@ -744,6 +744,7 @@ public sealed class GenerationPluginsIntegrationTests
             Assert.StartsWith("@", file, StringComparison.Ordinal);
             var json = JsonElement.Parse(latin1.GetString(await File.ReadAllBytesAsync(Path.Combine(folder.FullName, file[1..]))));
             Assert.Equal("Zoë", json.GetProperty("name").GetString());
+            Assert.Equal("東京", json.GetProperty("city").GetString());
             Assert.Equal("REDACTED", json.GetProperty("access_token").GetString());
         }
         finally
