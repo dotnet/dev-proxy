@@ -294,10 +294,11 @@ internal sealed class Http1ConnectionReader(Stream stream)
 
         // Bounded so ReadLineAsync checks MaxChunkLineBytes at the same granularity
         // as before; bulk chunk data bypasses this path.
-        var hadPending = PendingLength > 0;
         var read = await stream.ReadAsync(_buffer.AsMemory(_end, ReadChunkBytes), ct).ConfigureAwait(false);
-        if (!hadPending && read > 0)
+        if (read > 0)
         {
+            // Framing stops at the first read that completes it, so bytes
+            // left over after a body always come from the latest read
             _pendingReceivedAt = DateTime.Now;
         }
         _end += read;

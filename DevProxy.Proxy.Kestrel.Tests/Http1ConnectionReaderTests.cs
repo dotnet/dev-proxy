@@ -28,6 +28,26 @@ public class Http1ConnectionReaderTests
     }
 
     [Fact]
+    public async Task HeadReceivedAt_PipelinedAfterSplitChunkedTerminator_IsWhenItsBytesWereRead()
+    {
+        var pipe = new System.IO.Pipelines.Pipe();
+        var reader = new Http1ConnectionReader(pipe.Reader.AsStream());
+        await pipe.Writer.WriteAsync(Encoding.ASCII.GetBytes(
+            "POST /posts HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r"));
+        _ = await reader.ReadHeadAsync(CancellationToken.None);
+        var body = reader.ReadChunkedBodyAsync(CancellationToken.None);
+        await Task.Delay(200);
+        var sentAt = DateTime.Now;
+        await pipe.Writer.WriteAsync(Encoding.ASCII.GetBytes("\nGET /posts HTTP/1.1\r\nHost: x\r\n\r\n"));
+        _ = await body;
+
+        var head = await reader.ReadHeadAsync(CancellationToken.None);
+
+        Assert.Equal("GET", head!.Method);
+        Assert.True(reader.HeadReceivedAt >= sentAt, $"HeadReceivedAt {reader.HeadReceivedAt:o} is before the request was sent at {sentAt:o}");
+    }
+
+    [Fact]
     public async Task ReadHeadAsync_ReturnsNull_OnCleanEof()
     {
         var reader = ReaderOver("");
