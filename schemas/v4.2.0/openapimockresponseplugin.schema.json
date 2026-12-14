@@ -23,7 +23,7 @@
     },
     "reflectRequestMappings": {
       "type": "object",
-      "description": "Maps path and query parameter names to the JSON pointers of the response properties to set to their values, eg. { \"owner\": \"/owner/login\" }. Mapped parameters set only the mapped property.",
+      "description": "Maps path and query parameter names to the JSON pointers of the response properties to set to their values, eg. { \"owner\": \"/owner/login\" }. Mapped parameters set only the mapped property. Mappings apply to every operation in the spec, so when a parameter name means different things in different operations, its mapping can be skipped or set the wrong property. To map such parameters differently, use a separate plugin instance with its own spec and mappings.",
       "additionalProperties": {
         "type": "string",
         "pattern": "^/",
