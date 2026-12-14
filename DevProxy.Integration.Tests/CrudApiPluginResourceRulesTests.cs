@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -194,6 +195,27 @@ public sealed class CrudApiPluginResourceRulesTests
 
         using var read = await api.Client.GetAsync(created.Headers.Location);
         Assert.Equal("second", (string?)(await ReadObjectAsync(read))["title"]);
+    }
+
+    [Fact]
+    public async Task ConcurrentUpdates_OfSameItem_AllSucceed()
+    {
+        await using var api = await CrudApi.StartAsync("""
+            "actions": [
+              { "action": "getOne", "url": "/items/{id}", "query": "$.[?(@.id == {id})]" },
+              { "action": "update", "url": "/items/{id}", "query": "$.[?(@.id == {id})]" }
+            ]
+            """, """[ { "id": 1, "value": 0 } ]""");
+        var itemUrl = new Uri(api.Url("/repos/items/1"));
+
+        var statuses = new ConcurrentBag<HttpStatusCode>();
+        await Parallel.ForEachAsync(Enumerable.Range(1, 200), new ParallelOptions { MaxDegreeOfParallelism = 16 }, async (i, ct) =>
+        {
+            using var response = await api.Client.PutAsync(itemUrl, Json($$"""{ "id": 1, "value": {{i}} }"""), ct);
+            statuses.Add(response.StatusCode);
+        });
+
+        Assert.All(statuses, status => Assert.Equal(HttpStatusCode.NoContent, status));
     }
 
     [Fact]

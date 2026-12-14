@@ -794,29 +794,33 @@ public sealed class CrudApiPlugin(
     {
         try
         {
-            if (!TryResolveQuery(action.Query, parameters, out var query) ||
-                SelectTokenSafe(query) is not JToken item)
+            JToken? response = null;
+            lock (_dataLock)
+            {
+                if (TryResolveQuery(action.Query, parameters, out var query) &&
+                    SelectTokenSafe(query) is JToken item)
+                {
+                    var update = JObject.Parse(e.ProxySession.Request.BodyString);
+                    if (item is JObject existing)
+                    {
+                        var before = (JObject)existing.DeepClone();
+                        CrudApiResourceRules.PreserveGenerated(update, existing, Configuration.Resource.Generated);
+                        existing.Merge(update);
+                        CrudApiResourceRules.ApplyUpdateRules(existing, before, Configuration.Resource.UpdateRules, _data);
+                    }
+                    else
+                    {
+                        ((JContainer)item).Merge(update);
+                    }
+                    response = item.DeepClone();
+                }
+            }
+
+            if (response is null)
             {
                 SendNotFoundResponse(e.ProxySession);
                 Logger.LogRequest($"404 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
                 return;
-            }
-            var update = JObject.Parse(e.ProxySession.Request.BodyString);
-            JToken response;
-            lock (_dataLock)
-            {
-                if (item is JObject existing)
-                {
-                    var before = (JObject)existing.DeepClone();
-                    CrudApiResourceRules.PreserveGenerated(update, existing, Configuration.Resource.Generated);
-                    existing.Merge(update);
-                    CrudApiResourceRules.ApplyUpdateRules(existing, before, Configuration.Resource.UpdateRules, _data);
-                }
-                else
-                {
-                    ((JContainer)item).Merge(update);
-                }
-                response = item.DeepClone();
             }
             SendUpdateResponse(e, action, response);
         }
@@ -831,29 +835,33 @@ public sealed class CrudApiPlugin(
     {
         try
         {
-            if (!TryResolveQuery(action.Query, parameters, out var query) ||
-                SelectTokenSafe(query) is not JToken item)
+            JToken? response = null;
+            lock (_dataLock)
+            {
+                if (TryResolveQuery(action.Query, parameters, out var query) &&
+                    SelectTokenSafe(query) is JToken item)
+                {
+                    var update = JObject.Parse(e.ProxySession.Request.BodyString);
+                    if (!ValidateRequired(e, action, update))
+                    {
+                        return;
+                    }
+                    if (item is JObject existing)
+                    {
+                        CrudApiResourceRules.PreserveGenerated(update, existing, Configuration.Resource.Generated);
+                        CrudApiResourceRules.ApplyDefaults(update, Configuration.Resource.Defaults, _data);
+                        CrudApiResourceRules.ApplyUpdateRules(update, existing, Configuration.Resource.UpdateRules, _data);
+                    }
+                    item.Replace(update);
+                    response = update.DeepClone();
+                }
+            }
+
+            if (response is null)
             {
                 SendNotFoundResponse(e.ProxySession);
                 Logger.LogRequest($"404 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
                 return;
-            }
-            var update = JObject.Parse(e.ProxySession.Request.BodyString);
-            JToken response;
-            if (!ValidateRequired(e, action, update))
-            {
-                return;
-            }
-            lock (_dataLock)
-            {
-                if (item is JObject existing)
-                {
-                    CrudApiResourceRules.PreserveGenerated(update, existing, Configuration.Resource.Generated);
-                    CrudApiResourceRules.ApplyDefaults(update, Configuration.Resource.Defaults, _data);
-                    CrudApiResourceRules.ApplyUpdateRules(update, existing, Configuration.Resource.UpdateRules, _data);
-                }
-                item.Replace(update);
-                response = update.DeepClone();
             }
             SendUpdateResponse(e, action, response);
         }
