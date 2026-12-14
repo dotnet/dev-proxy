@@ -346,6 +346,28 @@ public sealed class GenerationPluginsIntegrationTests
     }
 
     [Fact]
+    public async Task MockGenerator_WritesEachRecordingToANewFolder()
+    {
+        var plugin = CreateMockGenerator();
+        var dir = await InTempCwdAsync(async () =>
+        {
+            await plugin.AfterRecordingStopAsync(Recording([SampleExchange()]), CancellationToken.None);
+            await plugin.AfterRecordingStopAsync(Recording([JsonExchange("GET", "https://api.contoso.com/other", "{}")]), CancellationToken.None);
+        });
+        try
+        {
+            // exports in the same second get separate folders
+            var folders = dir.GetDirectories("mocks-*");
+            Assert.Equal(2, folders.Length);
+            Assert.All(folders, f => Assert.Single(ReadMocks(f)));
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task MockGenerator_NumbersConcurrentRequestsInArrivalOrder()
     {
         var plugin = CreateMockGenerator();

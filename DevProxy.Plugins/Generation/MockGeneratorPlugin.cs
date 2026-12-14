@@ -133,9 +133,8 @@ public sealed class MockGeneratorPlugin(
         // stable so that repeated requests to the same URL keep their recorded order.
         mocks = [.. mocks.OrderByDescending(m => m.Mock.Request!.Url, StringComparer.Ordinal)];
 
-        var folderName = $"mocks-{DateTime.Now:yyyyMMddHHmmss}";
+        var folderName = CreateOutputFolder($"mocks-{DateTime.Now:yyyyMMddHHmmss}");
         Logger.LogDebug("Writing mocks to {FolderName}...", folderName);
-        _ = Directory.CreateDirectory(folderName);
 
         var binaryBodyCount = 0;
         foreach (var mock in mocks.Where(m => m.BinaryBody is not null))
@@ -166,6 +165,21 @@ public sealed class MockGeneratorPlugin(
         StoreReport(mocksFilePath, e);
 
         Logger.LogTrace("Left {Name}", nameof(AfterRecordingStopAsync));
+    }
+
+    /// <summary>
+    /// Creates a new folder, so that a recording exported in the same second as
+    /// another one doesn't overwrite or mix with its files.
+    /// </summary>
+    private static string CreateOutputFolder(string baseName)
+    {
+        var folderName = baseName;
+        for (var i = 2; Directory.Exists(folderName) || File.Exists(folderName); i++)
+        {
+            folderName = $"{baseName}-{i}";
+        }
+        _ = Directory.CreateDirectory(folderName);
+        return folderName;
     }
 
     /// <summary>
