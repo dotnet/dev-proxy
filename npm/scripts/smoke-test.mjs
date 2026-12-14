@@ -37,9 +37,12 @@ const projectDir = path.join(workDir, 'project');
 fs.mkdirSync(tarballsDir);
 fs.mkdirSync(projectDir);
 
+// .cmd files can only be started through a shell on Windows, which doesn't
+// quote arguments, so quote them for paths that contain spaces.
+const quote = (arg) => (isWindows ? `"${arg}"` : arg);
+
 function npmExec(args, cwd) {
-  // npm.cmd can only be started through a shell on Windows.
-  return execFileSync(npm, args, { cwd, encoding: 'utf8', shell: isWindows, stdio: ['ignore', 'pipe', 'inherit'] });
+  return execFileSync(quote(npm), args.map(quote), { cwd, encoding: 'utf8', shell: isWindows, stdio: ['ignore', 'pipe', 'inherit'] });
 }
 
 function pack(dir) {
@@ -76,7 +79,7 @@ let failed = false;
 
 function devproxy(args, { expectExitCode = 0 } = {}) {
   console.log(`> devproxy ${args.join(' ')}`);
-  const result = spawnSync(shim, args, { cwd: projectDir, encoding: 'utf8', shell: isWindows, timeout: 120_000 });
+  const result = spawnSync(quote(shim), args.map(quote), { cwd: projectDir, encoding: 'utf8', shell: isWindows, timeout: 120_000 });
   // Return stdout alone: stderr can carry unrelated text, such as the
   // announcement, that would break parsing JSON output.
   const output = result.stdout ?? '';
