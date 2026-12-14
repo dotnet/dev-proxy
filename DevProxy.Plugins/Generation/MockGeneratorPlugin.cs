@@ -17,6 +17,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Web;
 
@@ -124,6 +125,12 @@ public sealed class MockGeneratorPlugin(
         if (Configuration.MatchRequestBody)
         {
             SetBodyFragments(recordedMocks);
+        }
+
+        if (recordedMocks.Count == 0)
+        {
+            Logger.LogWarning("No completed requests to create mocks from");
+            return;
         }
 
         var mocks = ReplayInRecordedOrder(recordedMocks);
@@ -382,25 +389,57 @@ public sealed class MockGeneratorPlugin(
     private string RedactJson(string json)
     {
         var token = ParseJson(json);
-        var redacted = false;
-        foreach (var match in SelectSensitiveTokens(token))
+        var values = SelectSensitiveTokens(token)
+            .SelectMany(match => match is JContainer container ? container.DescendantsAndSelf().OfType<JValue>() : [.. new[] { match }.OfType<JValue>()])
+            .Distinct()
+            .ToList();
+        if (values.Count == 0)
         {
-            foreach (var value in match is JContainer container ? container.DescendantsAndSelf().OfType<JValue>() : [.. new[] { match }.OfType<JValue>()])
-            {
-                value.Value = value.Type switch
-                {
-                    JTokenType.Null => null,
-                    JTokenType.Boolean => false,
-                    JTokenType.Integer => 0L,
-                    JTokenType.Float => 0m,
-                    _ => Redacted
-                };
-            }
-            redacted = true;
+            return json;
         }
 
-        return redacted ? token.ToString(Newtonsoft.Json.Formatting.None) : json;
+        // redact a System.Text.Json copy, which keeps every other number as
+        // recorded, instead of serializing the Newtonsoft values
+        var root = JsonNode.Parse(json);
+        foreach (var value in values)
+        {
+            JsonNode? replacement = value.Type switch
+            {
+                JTokenType.Null => null,
+                JTokenType.Boolean => JsonValue.Create(false),
+                JTokenType.Integer or JTokenType.Float => JsonValue.Create(0),
+                _ => JsonValue.Create(Redacted)
+            };
+            switch (value.Parent)
+            {
+                case JProperty property:
+                    GetNode(root, property.Parent!)!.AsObject()[property.Name] = replacement;
+                    break;
+                case JArray array:
+                    GetNode(root, array)!.AsArray()[array.IndexOf(value)] = replacement;
+                    break;
+                default:
+                    root = replacement;
+                    break;
+            }
+        }
+
+        return root?.ToJsonString(s_redactedJsonOptions) ?? "null";
     }
+
+    private static readonly JsonSerializerOptions s_redactedJsonOptions = new()
+    {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    // finds the System.Text.Json node at the same position as a Newtonsoft container
+    private static JsonNode? GetNode(JsonNode? root, JToken container) => container.Parent switch
+    {
+        null => root,
+        JProperty property => GetNode(root, property.Parent!)![property.Name],
+        JArray array => GetNode(root, array)![array.IndexOf(container)],
+        _ => throw new InvalidOperationException($"Unexpected JSON token {container.Parent.Type}")
+    };
 
     private List<JToken> SelectSensitiveTokens(JToken token)
     {

@@ -455,7 +455,7 @@ public sealed class GenerationPluginsIntegrationTests
         var (dir, folder) = await GenerateMocksAsync(plugin, [
             TestExchange
                 .Request("GET", "https://api.contoso.com/session")
-                .WithResponse(HttpStatusCode.OK, headers: [("Content-Type", "application/vnd.api+json; charset=utf-8")], body: """{ "access_token": "canary-token", "value": 1e100 }""")
+                .WithResponse(HttpStatusCode.OK, headers: [("Content-Type", "application/vnd.api+json; charset=utf-8")], body: """{ "access_token": "canary-token", "value": 1e100, "price": 0.1234567890123456789012345678, "items": [{ "secret": "canary-item", "id": 12345678901234567890123 }] }""")
                 .AsRequestLog(MessageType.InterceptedResponse),
             JsonExchange("GET", "https://api.contoso.com/duplicate", """{ "access_token": "canary-duplicate", "access_token": "x" }""")]);
         try
@@ -464,7 +464,27 @@ public sealed class GenerationPluginsIntegrationTests
             Assert.DoesNotContain("canary", await ReadFolderAsync(folder), StringComparison.Ordinal);
             var body = Assert.Single(ReadMocks(folder), m => m.GetProperty("request").GetProperty("url").GetString()!.EndsWith("/session", StringComparison.Ordinal)).GetProperty("response").GetProperty("body");
             Assert.Equal("REDACTED", body.GetProperty("access_token").GetString());
-            Assert.Equal(1e100, body.GetProperty("value").GetDouble());
+            Assert.Equal("1e100", body.GetProperty("value").GetRawText());
+            Assert.Equal("0.1234567890123456789012345678", body.GetProperty("price").GetRawText());
+            Assert.Equal("REDACTED", body.GetProperty("items")[0].GetProperty("secret").GetString());
+            Assert.Equal("12345678901234567890123", body.GetProperty("items")[0].GetProperty("id").GetRawText());
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task MockGenerator_SkipsRecordingWithoutCompletedRequests()
+    {
+        var plugin = CreateMockGenerator();
+        var dir = await InTempCwdAsync(() => plugin.AfterRecordingStopAsync(
+            Recording([TestExchange.Request("GET", "https://api.contoso.com/pending").AsRequestLog(MessageType.InterceptedRequest)]),
+            CancellationToken.None));
+        try
+        {
+            Assert.Empty(dir.GetFileSystemInfos());
         }
         finally
         {
