@@ -235,8 +235,5 @@
       "description": "Time in seconds after which Dev Proxy exits. Resets when Dev Proxy intercepts a request."
     }
   },
-  "required": [
-    "plugins"
-  ],
   "additionalProperties": true
 }
