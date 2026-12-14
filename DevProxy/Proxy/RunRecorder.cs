@@ -83,6 +83,8 @@ public sealed class RunRecorder : IRunRecorder
     // Expectations that were registered or violated
     private readonly ConditionalWeakTable<object, object> _seenExpectations = [];
     // Requests that plugins are still checking
+    // Expectations counted as passed, with the plugin that registered them
+    private readonly ConditionalWeakTable<object, string> _passedExpectations = [];
     private readonly HashSet<RequestChecks> _requestsInCheck = new(ReferenceEqualityComparer.Instance);
 
     public FailOn FailOn { get; set; }
@@ -137,7 +139,7 @@ public sealed class RunRecorder : IRunRecorder
         }
     }
 
-    public void ExpectCheck(string pluginName, object expectation, Func<DateTime> deadline)
+    public void ExpectCheck(string pluginName, object expectation, DateTime monitoredFrom, Func<DateTime> deadline)
     {
         ArgumentNullException.ThrowIfNull(expectation);
         ArgumentNullException.ThrowIfNull(deadline);
@@ -146,7 +148,7 @@ public sealed class RunRecorder : IRunRecorder
         {
             if (_seenExpectations.TryAdd(expectation, expectation))
             {
-                _pendingChecks[expectation] = new(pluginName, deadline);
+                _pendingChecks[expectation] = new(pluginName, monitoredFrom, deadline);
             }
             ResolvePendingChecks();
         }
@@ -178,6 +180,16 @@ public sealed class RunRecorder : IRunRecorder
             {
                 _ = _seenExpectations.TryAdd(expectation, expectation);
                 _ = _pendingChecks.Remove(expectation);
+                // A request that was buffered before plugins started checking
+                // it can violate an expectation already counted as passed
+                if (_passedExpectations.TryGetValue(expectation, out var passedPluginName))
+                {
+                    _ = _passedExpectations.Remove(expectation);
+                    lock (_countersLock)
+                    {
+                        GetCounters(passedPluginName).Checks--;
+                    }
+                }
             }
         }
 
@@ -262,21 +274,21 @@ public sealed class RunRecorder : IRunRecorder
     private void ResolvePendingChecks()
     {
         var now = DateTime.Now;
-        // A request that arrived before the deadline can still violate the
-        // expectation until plugins checked it
-        var oldestRequestInCheck = _requestsInCheck.Count == 0
-            ? DateTime.MaxValue
-            : _requestsInCheck.Min(r => r.RequestReceivedAt);
+        // A request that arrived during the monitored interval can still
+        // violate the expectation until plugins checked it
+        var requestsReceivedAt = _requestsInCheck.Select(r => r.RequestReceivedAt).ToArray();
         foreach (var (expectation, pending) in _pendingChecks
-            .Where(p => p.Value.Deadline() is var deadline && deadline <= now && deadline <= oldestRequestInCheck)
+            .Where(p => p.Value.Deadline() is var deadline && deadline <= now &&
+                !requestsReceivedAt.Any(receivedAt => receivedAt >= p.Value.MonitoredFrom && receivedAt < deadline))
             .ToArray())
         {
             _ = _pendingChecks.Remove(expectation);
+            _passedExpectations.AddOrUpdate(expectation, pending.PluginName);
             RecordCheck(pending.PluginName);
         }
     }
 
-    private sealed record PendingCheck(string PluginName, Func<DateTime> Deadline);
+    private sealed record PendingCheck(string PluginName, DateTime MonitoredFrom, Func<DateTime> Deadline);
 
     private sealed class RequestChecks(RunRecorder recorder, DateTime requestReceivedAt) : IDisposable
     {

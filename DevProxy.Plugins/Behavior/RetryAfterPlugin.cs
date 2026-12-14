@@ -141,7 +141,7 @@ public sealed class RetryAfterPlugin(
             }
 
             var period = AddRetryAfterPeriod(throttler, deliveredAt, deadline.Value);
-            runRecorder?.ExpectCheck(Name, period, () => period.Deadline);
+            runRecorder?.ExpectCheck(Name, period, period.DeliveredAt, () => period.Deadline);
         }
 
         return Task.CompletedTask;

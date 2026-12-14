@@ -72,8 +72,8 @@ public sealed class RunRecorderTests
         var recorder = new RunRecorder();
         recorder.RecordWatchedRequest();
         var expectation = new object();
-        recorder.ExpectCheck("RetryAfterPlugin", expectation, () => DateTime.Now.AddSeconds(-1));
-        recorder.ExpectCheck("RetryAfterPlugin", expectation, () => DateTime.Now.AddSeconds(-1));
+        recorder.ExpectCheck("RetryAfterPlugin", expectation, DateTime.MinValue, () => DateTime.Now.AddSeconds(-1));
+        recorder.ExpectCheck("RetryAfterPlugin", expectation, DateTime.MinValue, () => DateTime.Now.AddSeconds(-1));
 
         Assert.Equal("passed", recorder.GetSummary().Verdict);
         Assert.Equal(1, recorder.GetSummary().Checks);
@@ -84,7 +84,7 @@ public sealed class RunRecorderTests
     {
         var recorder = new RunRecorder();
         recorder.RecordWatchedRequest();
-        recorder.ExpectCheck("RetryAfterPlugin", new object(), () => DateTime.Now.AddMinutes(1));
+        recorder.ExpectCheck("RetryAfterPlugin", new object(), DateTime.MinValue, () => DateTime.Now.AddMinutes(1));
 
         Assert.Equal("not-verified", recorder.GetSummary().Verdict);
     }
@@ -96,10 +96,10 @@ public sealed class RunRecorderTests
         recorder.RecordWatchedRequest();
         var expectation = new object();
         var deadline = DateTime.Now.AddMinutes(1);
-        recorder.ExpectCheck("RetryAfterPlugin", expectation, () => deadline);
+        recorder.ExpectCheck("RetryAfterPlugin", expectation, DateTime.MinValue, () => deadline);
         recorder.RecordViolation("RetryAfterPlugin", expectation);
         deadline = DateTime.Now.AddSeconds(-1);
-        recorder.ExpectCheck("RetryAfterPlugin", expectation, () => deadline);
+        recorder.ExpectCheck("RetryAfterPlugin", expectation, DateTime.MinValue, () => deadline);
 
         var summary = recorder.GetSummary();
 
@@ -108,13 +108,42 @@ public sealed class RunRecorderTests
     }
 
     [Fact]
+    public void RecordViolation_ExpectationAlreadyCountedAsPassed_CountsOnlyTheViolation()
+    {
+        // A buffered pipelined request is checked after the deadline passed
+        var recorder = new RunRecorder();
+        recorder.RecordWatchedRequest();
+        var expectation = new object();
+        recorder.ExpectCheck("RetryAfterPlugin", expectation, DateTime.MinValue, () => DateTime.Now.AddSeconds(-1));
+        Assert.Equal(1, recorder.GetSummary().Checks);
+
+        recorder.RecordViolation("RetryAfterPlugin", expectation);
+        var summary = recorder.GetSummary();
+
+        Assert.Equal(1, summary.Checks);
+        Assert.Equal(1, summary.Violations);
+        Assert.Equal(1, summary.Plugins["RetryAfterPlugin"].Checks);
+    }
+
+    [Fact]
+    public void BeginRequestChecks_RequestReceivedBeforeMonitoredInterval_DoesNotKeepExpectationPending()
+    {
+        // A slow upload that started before the client was throttled
+        var recorder = new RunRecorder();
+        using var requestChecks = recorder.BeginRequestChecks(DateTime.Now.AddSeconds(-10));
+        recorder.ExpectCheck("RetryAfterPlugin", new object(), DateTime.Now.AddSeconds(-5), () => DateTime.Now.AddSeconds(-1));
+
+        Assert.Equal(1, recorder.GetSummary().Checks);
+    }
+
+    [Fact]
     public void DiscardPendingChecks_DropsUnresolvedExpectationsOnly()
     {
         var recorder = new RunRecorder();
         recorder.RecordWatchedRequest();
-        recorder.ExpectCheck("RetryAfterPlugin", new object(), () => DateTime.Now.AddSeconds(-1));
+        recorder.ExpectCheck("RetryAfterPlugin", new object(), DateTime.MinValue, () => DateTime.Now.AddSeconds(-1));
         var deadline = DateTime.Now.AddMinutes(1);
-        recorder.ExpectCheck("RetryAfterPlugin", new object(), () => deadline);
+        recorder.ExpectCheck("RetryAfterPlugin", new object(), DateTime.MinValue, () => deadline);
 
         recorder.DiscardPendingChecks();
         deadline = DateTime.Now.AddSeconds(-1);
@@ -494,7 +523,7 @@ public sealed class RunRecorderTests
         var recorder = new RunRecorder();
         var deadline = DateTime.Now.AddSeconds(-1);
         var requestChecks = recorder.BeginRequestChecks(deadline.AddSeconds(-1));
-        recorder.ExpectCheck("RetryAfterPlugin", new object(), () => deadline);
+        recorder.ExpectCheck("RetryAfterPlugin", new object(), DateTime.MinValue, () => deadline);
 
         Assert.Equal(0, recorder.GetSummary().Checks);
 
