@@ -393,42 +393,51 @@ public sealed class MockGeneratorPlugin(
     private string RedactJson(string json, bool escapeNonAscii)
     {
         var token = ParseJson(json);
-        var values = SelectSensitiveTokens(token)
+        // JValue equality compares values, so the same secret in two places would collapse
+        var targets = SelectSensitiveTokens(token)
             .SelectMany(match => match is JContainer container ? container.DescendantsAndSelf().OfType<JValue>() : [.. new[] { match }.OfType<JValue>()])
-            // JValue equality compares values, so the same secret in two places would collapse
-            .Distinct(ReferenceEqualityComparer.Instance)
-            .Cast<JValue>()
-            .ToList();
-        if (values.Count == 0)
+            .ToHashSet<JToken>(ReferenceEqualityComparer.Instance);
+        if (targets.Count == 0)
         {
             return json;
         }
 
         // redact a System.Text.Json copy, which keeps every other number as
-        // recorded, instead of serializing the Newtonsoft values
+        // recorded, instead of serializing the Newtonsoft values. Walking both
+        // trees together finds each value's position in one pass
         var root = JsonNode.Parse(json);
-        foreach (var value in values)
+        void Redact(JToken source, JsonNode? node, Action<JsonNode?> replace)
         {
-            JsonNode? replacement = value.Type switch
+            switch (source)
             {
-                JTokenType.Null => null,
-                JTokenType.Boolean => JsonValue.Create(false),
-                JTokenType.Integer or JTokenType.Float => JsonValue.Create(0),
-                _ => JsonValue.Create(Redacted)
-            };
-            switch (value.Parent)
-            {
-                case JProperty property:
-                    GetNode(root, property.Parent!)!.AsObject()[property.Name] = replacement;
+                case JValue value when targets.Contains(value):
+                    replace(value.Type switch
+                    {
+                        JTokenType.Null => null,
+                        JTokenType.Boolean => JsonValue.Create(false),
+                        JTokenType.Integer or JTokenType.Float => JsonValue.Create(0),
+                        _ => JsonValue.Create(Redacted)
+                    });
+                    break;
+                case JObject obj:
+                    var jsonObject = node!.AsObject();
+                    foreach (var property in obj.Properties())
+                    {
+                        var name = property.Name;
+                        Redact(property.Value, jsonObject[name], r => jsonObject[name] = r);
+                    }
                     break;
                 case JArray array:
-                    GetNode(root, array)!.AsArray()[array.IndexOf(value)] = replacement;
-                    break;
-                default:
-                    root = replacement;
+                    var jsonArray = node!.AsArray();
+                    for (var i = 0; i < array.Count; i++)
+                    {
+                        var index = i;
+                        Redact(array[i], jsonArray[i], r => jsonArray[index] = r);
+                    }
                     break;
             }
         }
+        Redact(token, root, r => root = r);
 
         return root?.ToJsonString(escapeNonAscii ? s_asciiJsonOptions : s_redactedJsonOptions) ?? "null";
     }
@@ -439,15 +448,6 @@ public sealed class MockGeneratorPlugin(
     private static readonly JsonSerializerOptions s_redactedJsonOptions = new()
     {
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-    };
-
-    // finds the System.Text.Json node at the same position as a Newtonsoft container
-    private static JsonNode? GetNode(JsonNode? root, JToken container) => container.Parent switch
-    {
-        null => root,
-        JProperty property => GetNode(root, property.Parent!)![property.Name],
-        JArray array => GetNode(root, array)![array.IndexOf(container)],
-        _ => throw new InvalidOperationException($"Unexpected JSON token {container.Parent.Type}")
     };
 
     private List<JToken> SelectSensitiveTokens(JToken token)
