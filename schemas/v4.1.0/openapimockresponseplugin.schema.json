@@ -10,25 +10,6 @@
     "specFile": {
       "type": "string",
       "description": "Path (relative to the config file) or URL of the OpenAPI spec (JSON or YAML) to mock responses from."
-    },
-    "useLanguageModel": {
-      "type": "boolean",
-      "default": true,
-      "description": "Whether to use the configured language model to generate JSON response bodies when the OpenAPI spec doesn't define an example. When false, bodies are generated from spec examples and schemas only, so responses are deterministic."
-    },
-    "reflectRequest": {
-      "type": "boolean",
-      "default": true,
-      "description": "Whether to reflect request values in JSON object responses. Path and query parameters set response properties with the same name, and for POST, PUT and PATCH requests, JSON request body fields set response properties with the same name. Values are only set when they're valid for the response property's schema."
-    },
-    "reflectRequestMappings": {
-      "type": "object",
-      "description": "Maps path and query parameter names to the JSON pointers of the response properties to set to their values, eg. { \"owner\": \"/owner/login\" }. Mapped parameters set only the mapped property.",
-      "additionalProperties": {
-        "type": "string",
-        "pattern": "^/",
-        "description": "JSON pointer of the response property, eg. /owner/login."
-      }
     }
   },
   "required": [
