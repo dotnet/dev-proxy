@@ -196,6 +196,10 @@ internal sealed class StopCommand : Command
                     return 1;
                 }
 
+                // Prefer the summary the instance stored after it finished in-flight
+                // requests, which can still record violations after the stop request
+                summary = await ReadFinalRunSummaryAsync(state.Pid, cancellationToken) ?? summary;
+
                 // The instance deletes its own state once it has removed the system proxy.
                 // A system-proxy record it kept marks a registration it couldn't remove,
                 // so leave it for orphan recovery.
@@ -226,6 +230,23 @@ internal sealed class StopCommand : Command
         {
             reporter.Report(state.Pid, "failed", $"Timeout waiting for Dev Proxy (PID: {state.Pid}) to respond.", forceHint);
             return 1;
+        }
+    }
+
+    private static async Task<RunSummary?> ReadFinalRunSummaryAsync(int pid, CancellationToken cancellationToken)
+    {
+        var json = await StateManager.TakeRunSummaryAsync(pid, cancellationToken);
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+        try
+        {
+            return JsonSerializer.Deserialize<RunSummary>(json, ProxyUtils.JsonSerializerOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 

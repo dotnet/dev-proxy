@@ -59,6 +59,47 @@ public sealed class RunRecorderTests
         Assert.Equal(1, summary.Plugins["RateLimitingPlugin"].Faults);
     }
 
+    [Fact]
+    public void ExpectCheck_DeadlinePassedWithoutFurtherRequests_CountsOnePassedCheck()
+    {
+        var recorder = new RunRecorder();
+        recorder.RecordWatchedRequest();
+        var expectation = new object();
+        recorder.ExpectCheck("RetryAfterPlugin", expectation, () => DateTime.Now.AddSeconds(-1));
+        recorder.ExpectCheck("RetryAfterPlugin", expectation, () => DateTime.Now.AddSeconds(-1));
+
+        Assert.Equal("passed", recorder.GetSummary().Verdict);
+        Assert.Equal(1, recorder.GetSummary().Checks);
+    }
+
+    [Fact]
+    public void ExpectCheck_DeadlineNotPassed_IsNotCountedYet()
+    {
+        var recorder = new RunRecorder();
+        recorder.RecordWatchedRequest();
+        recorder.ExpectCheck("RetryAfterPlugin", new object(), () => DateTime.Now.AddMinutes(1));
+
+        Assert.Equal("not-verified", recorder.GetSummary().Verdict);
+    }
+
+    [Fact]
+    public void ExpectCheck_Violated_DoesNotCountAsPassedCheck()
+    {
+        var recorder = new RunRecorder();
+        recorder.RecordWatchedRequest();
+        var expectation = new object();
+        var deadline = DateTime.Now.AddMinutes(1);
+        recorder.ExpectCheck("RetryAfterPlugin", expectation, () => deadline);
+        recorder.RecordViolation("RetryAfterPlugin", expectation);
+        deadline = DateTime.Now.AddSeconds(-1);
+        recorder.ExpectCheck("RetryAfterPlugin", expectation, () => deadline);
+
+        var summary = recorder.GetSummary();
+
+        Assert.Equal(1, summary.Checks);
+        Assert.Equal(1, summary.Violations);
+    }
+
     [Theory]
     [InlineData("violations", FailOn.None, 0)]
     [InlineData("violations", FailOn.Violations, 3)]

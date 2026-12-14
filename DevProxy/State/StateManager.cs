@@ -67,6 +67,43 @@ internal static class StateManager
     }
 
     /// <summary>
+    /// Gets the path of the file where a detached instance stores its final
+    /// run summary when it exits, so that <c>devproxy stop</c> can report it.
+    /// </summary>
+    public static string GetRunSummaryFilePath(int pid)
+    {
+        return Path.Combine(GetConfigFolder(), $"run-summary-{pid}{StateFileExtension}");
+    }
+
+    /// <summary>
+    /// Reads and deletes the final run summary that the instance with the
+    /// given PID stored when it exited. Returns <c>null</c> when there's none.
+    /// </summary>
+    public static async Task<string?> TakeRunSummaryAsync(int pid, CancellationToken cancellationToken = default)
+    {
+        var path = GetRunSummaryFilePath(pid);
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return null;
+            }
+            var json = await File.ReadAllTextAsync(path, cancellationToken);
+            DeleteFile(path);
+            return json;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Deletes the final run summary stored for the given PID, if any.
+    /// </summary>
+    public static void DeleteRunSummary(int pid) => DeleteFile(GetRunSummaryFilePath(pid));
+
+    /// <summary>
     /// Gets the path to the legacy single state file (for backward compatibility).
     /// </summary>
     public static string GetStateFilePath()

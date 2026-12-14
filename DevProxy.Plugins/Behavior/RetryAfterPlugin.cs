@@ -25,10 +25,6 @@ public sealed class RetryAfterPlugin(
 {
     public static readonly string ThrottledRequestsKey = "ThrottledRequests";
 
-    // Throttlers the client called before the Retry-After period ended, so that
-    // their expiry doesn't also count as the client honoring Retry-After
-    private readonly ConcurrentDictionary<ThrottlerInfo, byte> _violatedThrottlers = new();
-
     public override string Name => nameof(RetryAfterPlugin);
 
     public override Task BeforeRequestAsync(ProxyRequestArgs e, CancellationToken cancellationToken)
@@ -59,6 +55,34 @@ public sealed class RetryAfterPlugin(
         return Task.CompletedTask;
     }
 
+    public override Task BeforeResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(e);
+
+        if (runRecorder is null ||
+            !e.HasRequestUrlMatch(UrlsToWatch) ||
+            string.Equals(e.ProxySession.Request.Method, "OPTIONS", StringComparison.OrdinalIgnoreCase) ||
+            !e.GlobalData.TryGetValue(ThrottledRequestsKey, out var value) ||
+            value is not List<ThrottlerInfo> throttledRequests)
+        {
+            return Task.CompletedTask;
+        }
+
+        // Expect the client to honor Retry-After only for throttling that
+        // applies to requests this plugin watches. Otherwise, the client's
+        // retries bypass this plugin and it can't verify them.
+        foreach (var throttler in throttledRequests.ToArray())
+        {
+            if (throttler.ResetTime > DateTime.Now &&
+                throttler.ShouldThrottle(e.ProxySession.Request, throttler.ThrottlingKey).ThrottleForSeconds > 0)
+            {
+                runRecorder.ExpectCheck(Name, throttler, () => throttler.ResetTime);
+            }
+        }
+
+        return Task.CompletedTask;
+    }
+
     private void ThrottleIfNecessary(ProxyRequestArgs e)
     {
         var request = e.ProxySession.Request;
@@ -78,12 +102,6 @@ public sealed class RetryAfterPlugin(
         foreach (var throttler in expiredThrottlers)
         {
             _ = throttledRequests.Remove(throttler);
-            // The Retry-After period passed without the client calling the
-            // throttled resource, so the client honored it
-            if (!_violatedThrottlers.TryRemove(throttler, out _))
-            {
-                runRecorder?.RecordCheck(Name);
-            }
         }
 
         if (throttledRequests.Count == 0)
@@ -99,8 +117,7 @@ public sealed class RetryAfterPlugin(
             {
                 var message = $"Calling {request.Url} before waiting for the Retry-After period. Request will be throttled. Throttling on {throttler.ThrottlingKey}.";
                 Logger.LogRequest(message, MessageType.Violation, new LoggingContext(e.ProxySession));
-                runRecorder?.RecordViolation(Name);
-                _ = _violatedThrottlers.TryAdd(throttler, 0);
+                runRecorder?.RecordViolation(Name, throttler);
 
                 throttler.ResetTime = DateTime.Now.AddSeconds(throttleInfo.ThrottleForSeconds);
                 UpdateProxyResponse(e, throttleInfo, string.Join(' ', message));

@@ -361,6 +361,21 @@ static bool IsJsonObject(string line)
     }
 }
 
+static async Task StoreRunSummaryAsync(RunSummary summary)
+{
+    try
+    {
+        PrivateFiles.EnsureDirectory(StateManager.GetConfigFolder());
+        await PrivateFiles.WriteAllTextAsync(
+            StateManager.GetRunSummaryFilePath(Environment.ProcessId),
+            JsonSerializer.Serialize(summary, ProxyUtils.JsonSerializerOptions));
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        await Console.Error.WriteLineAsync($"Failed to store the run summary: {ex.Message}");
+    }
+}
+
 static async Task<string?> ReadDaemonLogAsync(int pid)
 {
     try
@@ -434,6 +449,10 @@ var proxyEnvironment = new HttpProxyEnvironment();
 var systemProxySession = new SystemProxySession();
 // Created once so that the run summary covers hot reloads
 var runRecorder = new RunRecorder();
+if (DevProxyCommand.IsInternalDaemon)
+{
+    StateManager.DeleteRunSummary(Environment.ProcessId);
+}
 do
 {
     try
@@ -460,6 +479,12 @@ do
 if (DevProxyCommand.IsRootCommand && runRecorder.Started)
 {
     var summary = runRecorder.GetSummary();
+    if (DevProxyCommand.IsInternalDaemon)
+    {
+        // Lets devproxy stop report the summary that includes requests that
+        // were still in flight when it asked the instance to stop
+        await StoreRunSummaryAsync(summary);
+    }
     await Console.Out.WriteLineAsync(runRecorder.Output == OutputFormat.Json
         ? FormatJsonEntry("summary", summary)
         : RunSummaryFormatter.FormatText(summary));

@@ -29,8 +29,22 @@ public interface IRunRecorder
     void RecordCheck(string pluginName);
 
     /// <summary>
-    /// Records that a plugin evaluated an applicable expectation and the
-    /// client didn't meet it.
+    /// Registers an expectation that the client meets by not doing something
+    /// until a deadline, such as waiting for the Retry-After period. Once the
+    /// deadline passes, the expectation counts as a passed check, also when
+    /// the client sends no further requests. Registering the same expectation
+    /// again has no effect.
     /// </summary>
-    void RecordViolation(string pluginName);
+    /// <param name="pluginName">Name of the plugin that evaluates the expectation.</param>
+    /// <param name="expectation">Object that identifies the expectation.</param>
+    /// <param name="deadline">Returns when the expectation is met. Evaluated each time Dev Proxy computes the verdict.</param>
+    void ExpectCheck(string pluginName, object expectation, Func<DateTime> deadline);
+
+    /// <summary>
+    /// Records that a plugin evaluated an applicable expectation and the
+    /// client didn't meet it. When <paramref name="expectation"/> was
+    /// registered with <see cref="ExpectCheck"/>, it no longer counts as a
+    /// passed check.
+    /// </summary>
+    void RecordViolation(string pluginName, object? expectation = null);
 }

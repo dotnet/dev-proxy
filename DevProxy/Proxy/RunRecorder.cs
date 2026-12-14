@@ -4,6 +4,7 @@
 
 using DevProxy.Abstractions.Proxy;
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 
 namespace DevProxy.Proxy;
 
@@ -72,6 +73,9 @@ public sealed class RunRecorder : IRunRecorder
 {
     private long _watchedRequests;
     private readonly ConcurrentDictionary<string, PluginCounters> _plugins = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<object, PendingCheck> _pendingChecks = new(ReferenceEqualityComparer.Instance);
+    // Expectations that were registered or violated, so that each counts once
+    private readonly ConditionalWeakTable<object, object> _seenExpectations = [];
 
     public FailOn FailOn { get; set; }
 
@@ -99,8 +103,26 @@ public sealed class RunRecorder : IRunRecorder
 
     public void RecordCheck(string pluginName) => _ = Interlocked.Increment(ref GetCounters(pluginName).Checks);
 
-    public void RecordViolation(string pluginName)
+    public void ExpectCheck(string pluginName, object expectation, Func<DateTime> deadline)
     {
+        ArgumentNullException.ThrowIfNull(expectation);
+        ArgumentNullException.ThrowIfNull(deadline);
+
+        if (_seenExpectations.TryAdd(expectation, expectation))
+        {
+            _pendingChecks[expectation] = new(pluginName, deadline);
+        }
+        ResolvePendingChecks();
+    }
+
+    public void RecordViolation(string pluginName, object? expectation = null)
+    {
+        if (expectation is not null)
+        {
+            _ = _seenExpectations.TryAdd(expectation, expectation);
+            _ = _pendingChecks.TryRemove(expectation, out _);
+        }
+
         var counters = GetCounters(pluginName);
         // A violation is a check the client failed
         _ = Interlocked.Increment(ref counters.Checks);
@@ -109,6 +131,8 @@ public sealed class RunRecorder : IRunRecorder
 
     public RunSummary GetSummary()
     {
+        ResolvePendingChecks();
+
         var plugins = _plugins
             .OrderBy(p => p.Key, StringComparer.Ordinal)
             .ToDictionary(
@@ -150,6 +174,20 @@ public sealed class RunRecorder : IRunRecorder
         RunVerdict.NotVerified when failOn.HasFlag(FailOn.NotVerified) => RunExitCodes.NotVerified,
         _ => 0
     };
+
+    private void ResolvePendingChecks()
+    {
+        var now = DateTime.Now;
+        foreach (var (expectation, pending) in _pendingChecks)
+        {
+            if (pending.Deadline() <= now && _pendingChecks.TryRemove(expectation, out _))
+            {
+                RecordCheck(pending.PluginName);
+            }
+        }
+    }
+
+    private sealed record PendingCheck(string PluginName, Func<DateTime> Deadline);
 
     private PluginCounters GetCounters(string pluginName) =>
         _plugins.GetOrAdd(pluginName, static _ => new());
