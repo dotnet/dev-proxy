@@ -346,6 +346,38 @@ public sealed class GenerationPluginsIntegrationTests
     }
 
     [Fact]
+    public async Task MockGenerator_NumbersConcurrentRequestsInArrivalOrder()
+    {
+        var plugin = CreateMockGenerator();
+        static TestExchange Exchange(string body) => TestExchange
+            .Request("GET", "https://api.contoso.com/status")
+            .WithResponse(HttpStatusCode.OK, headers: [("Content-Type", "application/json")], body: body);
+        var beforeRecording = Exchange("""{ "call": 0 }""");
+        var first = Exchange("""{ "call": 1 }""");
+        var second = Exchange("""{ "call": 2 }""");
+
+        // the response to the second request completes before the first one
+        var (dir, folder) = await GenerateMocksAsync(plugin, [
+            first.AsRequestLog(MessageType.InterceptedRequest),
+            second.AsRequestLog(MessageType.InterceptedRequest),
+            second.AsRequestLog(MessageType.InterceptedResponse),
+            first.AsRequestLog(MessageType.InterceptedResponse),
+            beforeRecording.AsRequestLog(MessageType.InterceptedResponse)]);
+        try
+        {
+            Assert.Equal(
+                [(0, 1), (1, 2), (2, 3)],
+                ReadMocks(folder).Select(m => (
+                    m.GetProperty("response").GetProperty("body").GetProperty("call").GetInt32(),
+                    m.GetProperty("request").GetProperty("nth").GetInt32())));
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task MockGenerator_CollapsesRepeatedRequestsWithTheSameResponse()
     {
         var plugin = CreateMockGenerator();

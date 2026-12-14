@@ -98,7 +98,7 @@ public sealed class MockGeneratorPlugin(
 
         var recordedMocks = new List<RecordedMock>();
 
-        foreach (var request in e.RequestLogs)
+        foreach (var request in InRequestOrder(e.RequestLogs))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -166,6 +166,29 @@ public sealed class MockGeneratorPlugin(
         StoreReport(mocksFilePath, e);
 
         Logger.LogTrace("Left {Name}", nameof(AfterRecordingStopAsync));
+    }
+
+    /// <summary>
+    /// Returns the completed exchanges in the order in which their requests arrived,
+    /// because that's the order in which MockResponsePlugin counts them for
+    /// <c>nth</c>. Responses to concurrent requests can complete in a different
+    /// order. Requests that started before the recording, and so have no
+    /// intercepted request log, come first, in the order of their responses.
+    /// </summary>
+    private static IEnumerable<RequestLog> InRequestOrder(IEnumerable<RequestLog> requestLogs)
+    {
+        var logs = requestLogs.ToList();
+        var requestPositions = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var i = 0; i < logs.Count; i++)
+        {
+            if (logs[i].MessageType == MessageType.InterceptedRequest && logs[i].Context?.Session is { } session)
+            {
+                _ = requestPositions.TryAdd(session.SessionId, i);
+            }
+        }
+
+        return logs.OrderBy(log =>
+            log.Context?.Session is { } session && requestPositions.TryGetValue(session.SessionId, out var position) ? position : -1);
     }
 
     private RecordedMock? CreateMock(IProxySession session)
