@@ -117,7 +117,7 @@ public sealed class MockingAndSmugglingIntegrationTests
         await stream.FlushAsync();
         // The client is still uploading the body
         await Task.Delay(TimeSpan.FromMilliseconds(500));
-        var bodySentAt = DateTime.Now;
+        var bodySentAt = DateTime.UtcNow;
         await stream.WriteAsync(Encoding.ASCII.GetBytes("hello"));
         await stream.FlushAsync();
 

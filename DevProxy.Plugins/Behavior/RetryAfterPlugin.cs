@@ -108,7 +108,7 @@ public sealed class RetryAfterPlugin(
         // applied to this request. The Retry-After period starts now, when
         // the client received it, not when the plugin throttled the request,
         // and lasts as long as the response says.
-        var deliveredAt = DateTime.Now;
+        var deliveredAt = DateTime.UtcNow;
         var responseHeaders = e.ProxySession.Response?.Headers;
         if (responseHeaders is null)
         {
@@ -171,7 +171,7 @@ public sealed class RetryAfterPlugin(
             return deliveredAt.AddSeconds(seconds);
         }
         return DateTimeOffset.TryParseExact(retryAfter, "r", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date)
-            ? date.LocalDateTime
+            ? date.UtcDateTime
             : null;
     }
 
@@ -201,7 +201,7 @@ public sealed class RetryAfterPlugin(
 
     private void PruneExpiredPeriods()
     {
-        var retainAfter = DateTime.Now - _expiredRetryAfterRetention;
+        var retainAfter = DateTime.UtcNow - _expiredRetryAfterRetention;
         lock (_retryAfterPeriodsLock)
         {
             _ = _retryAfterPeriods.RemoveAll(p => p.Deadline < retainAfter);
@@ -274,7 +274,7 @@ public sealed class RetryAfterPlugin(
         {
             lock (_retryAfterPeriodsLock)
             {
-                _removedThrottlers.AddRange(expiredThrottlers.Select(t => (t, now)));
+                _removedThrottlers.AddRange(expiredThrottlers.Select(t => (t, DateTime.UtcNow)));
             }
         }
 
@@ -369,7 +369,7 @@ public sealed class RetryAfterPlugin(
 
         public ThrottlerInfo Throttler { get; } = throttler;
         public DateTime DeliveredAt { get; } = deliveredAt;
-        public DateTime Deadline => new(Interlocked.Read(ref _deadlineTicks), DateTimeKind.Local);
+        public DateTime Deadline => new(Interlocked.Read(ref _deadlineTicks), DateTimeKind.Utc);
         public volatile bool Violated;
 
         public void ExtendDeadline(DateTime deadline)

@@ -47,7 +47,7 @@ internal sealed class MockShortCircuitPlugin(ISet<UrlToWatch> urlsToWatch)
         }
         lock (Requests)
         {
-            Requests.Add((e.RequestReceivedAt, DateTime.Now));
+            Requests.Add((e.RequestReceivedAt, DateTime.UtcNow));
         }
         e.ProxySession.Respond(
             MockBody,

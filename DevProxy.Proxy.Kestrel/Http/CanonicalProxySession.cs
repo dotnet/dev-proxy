@@ -44,10 +44,10 @@ public sealed class CanonicalProxySession : IProxySession
     public string SessionId { get; }
 
     /// <summary>
-    /// Local time when Dev Proxy received the request head, before it buffered
+    /// UTC time when Dev Proxy received the request head, before it buffered
     /// the request body.
     /// </summary>
-    public DateTime RequestReceivedAt { get; init; } = DateTime.Now;
+    public DateTime RequestReceivedAt { get; init; } = DateTime.UtcNow;
 
     /// <summary>
     /// A stable per-exchange integer used to group request- and response-phase log

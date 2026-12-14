@@ -37,7 +37,7 @@ public class Http1ConnectionReaderTests
         _ = await reader.ReadHeadAsync(CancellationToken.None);
         var body = reader.ReadChunkedBodyAsync(CancellationToken.None);
         await Task.Delay(200);
-        var sentAt = DateTime.Now;
+        var sentAt = DateTime.UtcNow;
         await pipe.Writer.WriteAsync(Encoding.ASCII.GetBytes("\nGET /posts HTTP/1.1\r\nHost: x\r\n\r\n"));
         _ = await body;
 

@@ -273,7 +273,7 @@ public sealed class RunRecorder : IRunRecorder
     // Call while holding _expectationsLock
     private void ResolvePendingChecks()
     {
-        var now = DateTime.Now;
+        var now = DateTime.UtcNow;
         // A request that arrived during the monitored interval can still
         // violate the expectation until plugins checked it
         var requestsReceivedAt = _requestsInCheck.Select(r => r.RequestReceivedAt).ToArray();

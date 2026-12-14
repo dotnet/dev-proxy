@@ -100,7 +100,7 @@ internal sealed class Http1ConnectionReader(Stream stream)
                 // EOF: a clean close between requests, or a truncated header block.
                 return null;
             }
-            lastReadAt = DateTime.Now;
+            lastReadAt = DateTime.UtcNow;
             receivedAt ??= lastReadAt;
             accumulator.AddRange(buffer.AsSpan(0, read));
         }
@@ -299,7 +299,7 @@ internal sealed class Http1ConnectionReader(Stream stream)
         {
             // Framing stops at the first read that completes it, so bytes
             // left over after a body always come from the latest read
-            _pendingReceivedAt = DateTime.Now;
+            _pendingReceivedAt = DateTime.UtcNow;
         }
         _end += read;
         return read;
