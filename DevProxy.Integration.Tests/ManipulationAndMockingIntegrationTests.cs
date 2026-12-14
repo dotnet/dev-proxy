@@ -121,6 +121,83 @@ public sealed class ManipulationAndMockingIntegrationTests
         Assert.Equal("probe=rewritten", body);
     }
 
+    private const string EmulatedHost = "api.example.test";
+
+    private static (RateLimitingPlugin RateLimiting, RewritePlugin Rewrite) CreateEmulatorRoutingPlugins(
+        string originHost, bool? matchOriginalUrl = null)
+    {
+        var urls = KestrelProxyHarness.BuildUrlsToWatch(EmulatedHost);
+        // rateLimit:4 / costPerRequest:2 / warningThresholdPercent:50 ⇒ the first
+        // request drains to 2, which reaches the threshold and adds rate-limit headers.
+        var rateLimiting = new RateLimitingPlugin(
+            SharedHttpClient,
+            NullLogger<RateLimitingPlugin>.Instance,
+            urls,
+            ProxyConfig,
+            PluginConfig.FromJson("""
+                { "rateLimit": 4, "costPerRequest": 2, "warningThresholdPercent": 50, "resetTimeWindowSeconds": 300 }
+                """));
+        var matchOriginalUrlJson = matchOriginalUrl is null
+            ? string.Empty
+            : $"\"matchOriginalUrl\": {(matchOriginalUrl.Value ? "true" : "false")},";
+        // two chained rules: the second one matches the URL produced by the first
+        var rewrite = new RewritePlugin(
+            SharedHttpClient,
+            NullLogger<RewritePlugin>.Instance,
+            urls,
+            ProxyConfig,
+            PluginConfig.FromJson($$"""
+                {
+                  {{matchOriginalUrlJson}}
+                  "rewrites": [
+                    { "in": { "url": "^http://api\\.example\\.test/(.*)$" }, "out": { "url": "http://{{originHost}}/$1" } },
+                    { "in": { "url": "^http://{{originHost.Replace(".", "\\\\.", StringComparison.Ordinal)}}/limits$" }, "out": { "url": "http://{{originHost}}/ratelimited" } }
+                  ]
+                }
+                """));
+        return (rateLimiting, rewrite);
+    }
+
+    [Fact]
+    public async Task Rewrite_ToAnotherHost_ResponsePluginsStillMatchOriginalUrl()
+    {
+        await using var origin = await FakeOrigin.StartAsync();
+        var (rateLimiting, rewrite) = CreateEmulatorRoutingPlugins(origin.Host);
+
+        await using var proxy = await KestrelProxyHarness.StartAsync(EmulatedHost, [rateLimiting, rewrite]);
+        using var client = proxy.CreateHttpClient();
+
+        using var response = await client.GetAsync(new Uri($"http://{EmulatedHost}/limits"));
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("emulator", body);
+        Assert.Contains(origin.ReceivedRequests, r => r.PathAndQuery == "/ratelimited");
+        // the simulated value replaces the emulator's differently cased header
+        var remaining = Assert.Single(response.Headers.GetValues("RateLimit-Remaining"));
+        Assert.Equal("2", remaining);
+        Assert.Equal("4", Assert.Single(response.Headers.GetValues("RateLimit-Limit")));
+        Assert.Equal("keep", Assert.Single(response.Headers.GetValues("X-Unrelated")));
+    }
+
+    [Fact]
+    public async Task Rewrite_ToAnotherHost_MatchOriginalUrlFalse_ResponsePluginsMatchRewrittenUrl()
+    {
+        await using var origin = await FakeOrigin.StartAsync();
+        var (rateLimiting, rewrite) = CreateEmulatorRoutingPlugins(origin.Host, matchOriginalUrl: false);
+
+        await using var proxy = await KestrelProxyHarness.StartAsync(EmulatedHost, [rateLimiting, rewrite]);
+        using var client = proxy.CreateHttpClient();
+
+        using var response = await client.GetAsync(new Uri($"http://{EmulatedHost}/limits"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains(origin.ReceivedRequests, r => r.PathAndQuery == "/ratelimited");
+        // the rewritten URL isn't watched, so RateLimitingPlugin leaves the response alone
+        Assert.Equal("999", Assert.Single(response.Headers.GetValues("RateLimit-Remaining")));
+        Assert.False(response.Headers.Contains("RateLimit-Limit"));
+    }
+
     [Fact]
     public async Task Rewrite_LeavesRequestHeader_WhenUrlDoesNotMatch()
     {

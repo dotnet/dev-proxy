@@ -57,7 +57,7 @@ public sealed class MinimalPermissionsGuidancePlugin(
                 l.MessageType == MessageType.InterceptedRequest &&
                 !l.Message.StartsWith("OPTIONS", StringComparison.OrdinalIgnoreCase) &&
                 l.Context?.Session is not null &&
-                ProxyUtils.MatchesUrlToWatch(UrlsToWatch, l.Context.Session.Request.RequestUri.AbsoluteUri) &&
+                ProxyUtils.MatchesUrlToWatch(UrlsToWatch, l.Context.Session.Request.OriginalUrl) &&
                 l.Context.Session.Request.Headers.Any(h => h.Name.Equals("authorization", StringComparison.OrdinalIgnoreCase))
             );
         if (!interceptedRequests.Any())
