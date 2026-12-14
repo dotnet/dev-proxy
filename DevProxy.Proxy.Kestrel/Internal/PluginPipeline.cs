@@ -146,19 +146,18 @@ internal sealed class PluginPipeline
         => RunResponseCoreAsync(session, betweenPhases: null, ct);
 
     /// <summary>
-    /// Runs the response lifecycle for a streamed (chunked) response. Identical to
-    /// <see cref="RunResponseAsync"/> except <paramref name="betweenPhases"/> — which
-    /// writes the response head and pumps the body to the client — runs AFTER
-    /// <c>BeforeResponse</c> (so plugins can mutate status/headers before they go on the
-    /// wire) and BEFORE <c>AfterResponse</c> (so read-only inspectors see the accumulated
+    /// Runs the response lifecycle for a response that Dev Proxy writes to the client.
+    /// <paramref name="writeResponse"/> — which writes the response to the client — runs
+    /// AFTER <c>BeforeResponse</c> (so plugins can mutate status/headers before they go on
+    /// the wire) and BEFORE <c>AfterResponse</c> (so read-only inspectors see a streamed
     /// body, and observe the response only after it has been delivered — matching the
     /// Titanium engine's "after the response is sent" semantics).
     /// </summary>
-    public Task RunStreamingResponseAsync(
-        CanonicalProxySession session, Func<CancellationToken, Task> betweenPhases, CancellationToken ct)
+    public Task RunResponseAsync(
+        CanonicalProxySession session, Func<CancellationToken, Task> writeResponse, CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(betweenPhases);
-        return RunResponseCoreAsync(session, betweenPhases, ct);
+        ArgumentNullException.ThrowIfNull(writeResponse);
+        return RunResponseCoreAsync(session, writeResponse, ct);
     }
 
     private async Task RunResponseCoreAsync(
@@ -204,7 +203,7 @@ internal sealed class PluginPipeline
 
                     if (betweenPhases is not null)
                     {
-                        // Streamed response: write the head + pump the body to the client now.
+                        // Write the response to the client now.
                         await betweenPhases(ct).ConfigureAwait(false);
                     }
 

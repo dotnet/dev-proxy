@@ -12,6 +12,7 @@ using DevProxy.Plugins.Reporters;
 using DevProxy.Plugins.Reporting;
 using DevProxy.Proxy;
 using Microsoft.Extensions.Logging.Abstractions;
+using System.Globalization;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using Xunit;
@@ -134,7 +135,7 @@ public sealed class RunRecorderTests
         {
             [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
         };
-        var session = CreateSession("https://api.contoso.com/items");
+        var session = CreateSession("https://api.contoso.com/items", retryAfter: "60");
         var sessionData = new Dictionary<string, object>();
 
         await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
@@ -144,7 +145,6 @@ public sealed class RunRecorderTests
         await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         // A rate limiter earlier in the pipeline answers the early retry
         await plugin.BeforeRequestAsync(new(session, new ResponseState { HasBeenSet = true }) { GlobalData = globalData }, CancellationToken.None);
-        throttler.ResetTime = DateTime.Now.AddSeconds(-1);
 
         var summary = recorder.GetSummary();
 
@@ -174,8 +174,8 @@ public sealed class RunRecorderTests
 
         await plugin.BeforeRequestAsync(new(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         throttledRequests.Add(throttler);
-        await plugin.AfterResponseAsync(new(CreateSession("https://api.fabrikam.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
-        throttler.ResetTime = DateTime.Now.AddSeconds(-1);
+        await plugin.AfterResponseAsync(new(CreateSession("https://api.fabrikam.com/items", retryAfter: "1"), new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await Task.Delay(_retryAfterOneSecondElapsed);
 
         // Retries to the original URL don't match the throttler, so the
         // plugin can't verify that the client honored Retry-After
@@ -200,14 +200,14 @@ public sealed class RunRecorderTests
             [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
         };
         var throttledSessionData = new Dictionary<string, object>();
-        var throttledSession = CreateSession("https://api.contoso.com/items");
+        var throttledSession = CreateSession("https://api.contoso.com/items", retryAfter: "1");
 
         await plugin.BeforeRequestAsync(new(throttledSession, new ResponseState()) { GlobalData = globalData, SessionData = throttledSessionData }, CancellationToken.None);
         throttledRequests.Add(throttler);
         var inFlightRequest = new ProxyRequestArgs(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] };
         await plugin.AfterResponseAsync(new(throttledSession, new ResponseState()) { GlobalData = globalData, SessionData = throttledSessionData }, CancellationToken.None);
         await plugin.BeforeRequestAsync(inFlightRequest, CancellationToken.None);
-        throttler.ResetTime = DateTime.Now.AddSeconds(-1);
+        await Task.Delay(_retryAfterOneSecondElapsed);
 
         var summary = recorder.GetSummary();
 
@@ -242,7 +242,7 @@ public sealed class RunRecorderTests
         {
             [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
         };
-        var session = CreateSession("https://api.contoso.com/items");
+        var session = CreateSession("https://api.contoso.com/items", retryAfter: "1");
         var sessionData = new Dictionary<string, object>();
 
         await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
@@ -252,8 +252,8 @@ public sealed class RunRecorderTests
         using (recorder.BeginRequestChecks(earlyRetry.RequestReceivedAt))
         {
             // The Retry-After period ends while the retry is delayed
-            throttler.ResetTime = earlyRetry.RequestReceivedAt.AddMilliseconds(1);
-            await Task.Delay(20);
+            throttler.ResetTime = DateTime.Now;
+            await Task.Delay(_retryAfterOneSecondElapsed);
             Assert.Equal(0, recorder.GetSummary().Checks);
 
             await plugin.BeforeRequestAsync(earlyRetry, CancellationToken.None);
@@ -263,6 +263,80 @@ public sealed class RunRecorderTests
 
         Assert.Equal(1, summary.Checks);
         Assert.Equal(1, summary.Violations);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetryAfterPlugin_RetryWithinAdvertisedDelayAfterThrottlerReset_RecordsViolation(bool asHttpDate)
+    {
+        // The response advertises a longer wait than the throttler's window,
+        // for example because latency delayed the response
+        var recorder = new RunRecorder();
+        var plugin = new RetryAfterPlugin(
+            NullLogger<RetryAfterPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            recorder);
+        var throttler = new ThrottlerInfo("key", (_, _) => new(60, "Retry-After"), DateTime.Now.AddMinutes(1))
+        {
+            MatchesRequest = (_, _) => true
+        };
+        var throttledRequests = new List<ThrottlerInfo>();
+        var globalData = new Dictionary<string, object>
+        {
+            [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
+        };
+        var retryAfter = asHttpDate
+            ? DateTimeOffset.UtcNow.AddSeconds(60).ToString("r", CultureInfo.InvariantCulture)
+            : "60";
+        var session = CreateSession("https://api.contoso.com/items", retryAfter);
+        var sessionData = new Dictionary<string, object>();
+
+        await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        throttledRequests.Add(throttler);
+        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        throttler.ResetTime = DateTime.Now.AddSeconds(-1);
+        var retry = new ProxyRequestArgs(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] };
+        await plugin.BeforeRequestAsync(retry, CancellationToken.None);
+
+        var summary = recorder.GetSummary();
+
+        Assert.False(retry.ResponseState.HasBeenSet);
+        Assert.Equal(1, summary.Checks);
+        Assert.Equal(1, summary.Violations);
+    }
+
+    [Fact]
+    public async Task RetryAfterPlugin_ResponseWithoutRetryAfter_DoesNotRegisterConcurrentThrottling()
+    {
+        // Another request was throttled while this one was in flight, but
+        // this response doesn't tell the client to wait
+        var recorder = new RunRecorder();
+        var plugin = new RetryAfterPlugin(
+            NullLogger<RetryAfterPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            recorder);
+        var throttler = new ThrottlerInfo("key", (_, _) => new(0, "Retry-After"), DateTime.Now.AddMinutes(1))
+        {
+            MatchesRequest = (_, _) => true
+        };
+        var throttledRequests = new List<ThrottlerInfo>();
+        var globalData = new Dictionary<string, object>
+        {
+            [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
+        };
+        var session = CreateSession("https://api.contoso.com/items");
+        var sessionData = new Dictionary<string, object>();
+
+        await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        throttledRequests.Add(throttler);
+        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await plugin.BeforeRequestAsync(new(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] }, CancellationToken.None);
+
+        var summary = recorder.GetSummary();
+
+        Assert.Equal(0, summary.Checks);
+        Assert.Equal(0, summary.Violations);
     }
 
     [Fact]
@@ -280,8 +354,20 @@ public sealed class RunRecorderTests
         Assert.Equal(1, recorder.GetSummary().Checks);
     }
 
-    private static IProxySession CreateSession(string url)
+    // Long enough for a Retry-After period of 1 second to end
+    private static readonly TimeSpan _retryAfterOneSecondElapsed = TimeSpan.FromMilliseconds(1100);
+
+    private static IProxySession CreateSession(string url, string? retryAfter = null)
     {
+        var responseHeaders = new HeaderCollection();
+        if (retryAfter is not null)
+        {
+            responseHeaders.Add("Retry-After", retryAfter);
+        }
+        var response = FakeInterface<IHttpResponse>.Create(new()
+        {
+            [nameof(IHttpResponse.Headers)] = responseHeaders,
+        });
         var request = FakeInterface<IHttpRequest>.Create(new()
         {
             [nameof(IHttpRequest.RequestUri)] = new Uri(url),
@@ -292,6 +378,7 @@ public sealed class RunRecorderTests
         return FakeInterface<IProxySession>.Create(new()
         {
             [nameof(IProxySession.Request)] = request,
+            [nameof(IProxySession.Response)] = response,
             [nameof(IProxySession.SessionId)] = "1",
         });
     }
