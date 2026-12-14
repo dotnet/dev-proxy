@@ -17,7 +17,8 @@ namespace DevProxy.Proxy;
 /// Supports a subset of npm's semver range syntax with full major.minor.patch versions:
 /// an exact version (4.1.0, =4.1.0), comparators (&gt;=4.1.0, &gt;4.1.0, &lt;=4.1.0, &lt;5.0.0),
 /// caret (^4.1.0) and tilde (~4.1.0) ranges. Separate comparators with spaces to require
-/// all of them and use || to allow alternatives.
+/// all of them and use || to allow alternatives. Versions, including prereleases,
+/// are matched by SemVer 2.0.0 precedence, so 4.2.0-beta.1 satisfies ^4.1.0.
 /// </remarks>
 static class VersionRequirement
 {
@@ -56,11 +57,6 @@ static class VersionRequirement
     /// <summary>
     /// Checks if the version satisfies the range. Returns false if the range is invalid.
     /// </summary>
-    /// <remarks>
-    /// Like npm, a prerelease version only satisfies a comparator set if one of its
-    /// comparators has a prerelease version with the same major.minor.patch, so that
-    /// a stable requirement like ^4.1.0 doesn't accept 4.2.0-beta.1.
-    /// </remarks>
     internal static bool TryIsSatisfiedBy(string range, string version, out bool isSatisfied)
     {
         isSatisfied = false;
@@ -80,7 +76,6 @@ static class VersionRequirement
             }
 
             var allSatisfied = installed is not null;
-            var allowsPrerelease = false;
             foreach (var comparator in comparators)
             {
                 if (!TryParseComparator(comparator, out var op, out var required))
@@ -94,9 +89,8 @@ static class VersionRequirement
                 }
 
                 allSatisfied &= IsComparatorSatisfiedBy(op, required, installed);
-                allowsPrerelease |= required.Prerelease.Length > 0 && required.HasSameCore(installed);
             }
-            anySetSatisfied |= allSatisfied && (installed!.Prerelease.Length == 0 || allowsPrerelease);
+            anySetSatisfied |= allSatisfied;
         }
 
         isSatisfied = anySetSatisfied;
@@ -152,10 +146,9 @@ static class VersionRequirement
             "<" => compare < 0,
             "=" => compare == 0,
             // ^ and ~ allow updates that don't change the leftmost non-zero part,
-            // or the patch version only. Like npm, the upper bound excludes its
-            // prereleases, so for example 5.0.0-beta.1 doesn't satisfy ^4.1.0.
-            "^" => compare >= 0 && version.CompareCoreTo(GetCaretUpperBound(required)) < 0,
-            "~" => compare >= 0 && version.CompareCoreTo(new(required.Major, required.Minor + 1, 0)) < 0,
+            // or the patch version only
+            "^" => compare >= 0 && version.CompareTo(GetCaretUpperBound(required)) < 0,
+            "~" => compare >= 0 && version.CompareTo(new(required.Major, required.Minor + 1, 0)) < 0,
             _ => false
         };
     }
@@ -225,9 +218,7 @@ static class VersionRequirement
             return true;
         }
 
-        public bool HasSameCore(SemVersion other) => CompareCoreTo(other) == 0;
-
-        public int CompareCoreTo(SemVersion other)
+        private int CompareCoreTo(SemVersion other)
         {
             var result = Major.CompareTo(other.Major);
             if (result == 0)
