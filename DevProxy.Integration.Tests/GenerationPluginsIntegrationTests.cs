@@ -402,11 +402,13 @@ public sealed class GenerationPluginsIntegrationTests
             TestExchange
                 .Request("GET", "https://api.contoso.com/session")
                 .WithResponse(HttpStatusCode.OK, headers: [("Content-Type", "application/vnd.api+json; charset=utf-8")], body: """{ "access_token": "canary-token", "value": 1e100 }""")
-                .AsRequestLog(MessageType.InterceptedResponse)]);
+                .AsRequestLog(MessageType.InterceptedResponse),
+            JsonExchange("GET", "https://api.contoso.com/duplicate", """{ "access_token": "canary-duplicate", "access_token": "x" }""")]);
         try
         {
             Assert.Empty(folder.GetFiles("*.bin"));
-            var body = Assert.Single(ReadMocks(folder)).GetProperty("response").GetProperty("body");
+            Assert.DoesNotContain("canary", await ReadFolderAsync(folder), StringComparison.Ordinal);
+            var body = Assert.Single(ReadMocks(folder), m => m.GetProperty("request").GetProperty("url").GetString()!.EndsWith("/session", StringComparison.Ordinal)).GetProperty("response").GetProperty("body");
             Assert.Equal("REDACTED", body.GetProperty("access_token").GetString());
             Assert.Equal(1e100, body.GetProperty("value").GetDouble());
         }
@@ -505,7 +507,9 @@ public sealed class GenerationPluginsIntegrationTests
             JsonExchange("POST", "https://api.contoso.com/search", """{ "hits": 1 }""", "q=a", "application/x-www-form-urlencoded"),
             JsonExchange("POST", "https://api.contoso.com/search", """{ "hits": 2 }""", "q=ab", "application/x-www-form-urlencoded"),
             JsonExchange("POST", "https://api.contoso.com/events", """{ "ok": 1 }""", "{\"a\":1}\n{\"password\":\"p1\"}", "application/x-ndjson"),
-            JsonExchange("POST", "https://api.contoso.com/events", """{ "ok": 2 }""", "{\"a\":2}\n{\"b\":2}", "application/x-ndjson")]);
+            JsonExchange("POST", "https://api.contoso.com/events", """{ "ok": 2 }""", "{\"a\":2}\n{\"b\":2}", "application/x-ndjson"),
+            JsonExchange("POST", "https://api.contoso.com/orders", """{ "id": 1 }""", """{"payload":{"password":"p1"},"payload":{}}"""),
+            JsonExchange("POST", "https://api.contoso.com/orders", """{ "id": 2 }""", """{"payload":{"name":"b"}}""")]);
         try
         {
             var requests = ReadMocks(folder).Select(m => m.GetProperty("request")).ToArray();
@@ -513,10 +517,10 @@ public sealed class GenerationPluginsIntegrationTests
             Assert.Equal(["""{"name":"alpha"}""", """{"name":"beta"}"""], items.Select(r => r.GetProperty("bodyFragment").GetString()));
             Assert.All(items, r => Assert.False(r.TryGetProperty("nth", out _)));
 
-            // bodies with sensitive values (also after the first NDJSON value),
-            // and bodies that overlap, aren't told apart by fragment and replay
-            // in order instead
-            foreach (var path in new[] { "/login", "/search", "/events" })
+            // bodies with sensitive values (also after the first NDJSON value or
+            // in a duplicate property), and bodies that overlap, aren't told
+            // apart by fragment and replay in order instead
+            foreach (var path in new[] { "/login", "/search", "/events", "/orders" })
             {
                 var replayedInOrder = requests.Where(r => r.GetProperty("url").GetString()!.EndsWith(path, StringComparison.Ordinal)).ToArray();
                 Assert.All(replayedInOrder, r => Assert.False(r.TryGetProperty("bodyFragment", out _)));

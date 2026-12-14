@@ -351,6 +351,11 @@ public sealed class MockGeneratorPlugin(
         }
     }
 
+    private static readonly JsonLoadSettings s_jsonLoadSettings = new()
+    {
+        DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error
+    };
+
     private static JToken ParseJson(string json, Newtonsoft.Json.FloatParseHandling floatParseHandling)
     {
         using var reader = new Newtonsoft.Json.JsonTextReader(new StringReader(json))
@@ -358,7 +363,8 @@ public sealed class MockGeneratorPlugin(
             DateParseHandling = Newtonsoft.Json.DateParseHandling.None,
             FloatParseHandling = floatParseHandling
         };
-        var token = JToken.ReadFrom(reader);
+        // a duplicate property would hide the earlier value from redaction
+        var token = JToken.ReadFrom(reader, s_jsonLoadSettings);
         // NDJSON and other content after the first value isn't a single JSON document
         if (reader.Read())
         {
