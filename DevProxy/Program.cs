@@ -446,7 +446,7 @@ var proxyEnvironment = new HttpProxyEnvironment();
 var systemProxySession = new SystemProxySession();
 // Created once so that the run summary covers hot reloads
 var runRecorder = new RunRecorder();
-if (DevProxyCommand.IsInternalDaemon)
+if (DevProxyCommand.IsRootCommand)
 {
     StateManager.DeleteRunSummary(Environment.ProcessId);
 }
@@ -479,7 +479,7 @@ do
 if (DevProxyCommand.IsRootCommand && runRecorder.Started)
 {
     var summary = runRecorder.GetSummary();
-    if (DevProxyCommand.IsInternalDaemon)
+    if (runRecorder.StopRequested)
     {
         // Lets devproxy stop report the summary that includes requests that
         // were still in flight when it asked the instance to stop

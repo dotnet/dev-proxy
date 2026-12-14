@@ -190,7 +190,7 @@ With `--output json`, the summary is a JSONL record:
 {"type":"summary","data":{"verdict":"violations","watchedRequests":4,"faults":1,"checks":2,"violations":2,"plugins":{"RateLimitingPlugin":{"faults":1,"checks":0,"violations":0},"RetryAfterPlugin":{"faults":0,"checks":2,"violations":2}},"exitCode":3},"timestamp":"2026-03-05T14:22:42.0000000Z"}
 ```
 
-For detached instances, `devproxy stop` includes the summary in its output and exits with the summary's exit code. `GET /proxy/summary` returns the summary while Dev Proxy runs.
+`devproxy stop` includes the summary of each instance it stops in its output and exits with the summary's exit code. `GET /proxy/summary` returns the summary while Dev Proxy runs.
 
 `devproxy config validate` and startup warn about plugin orders that keep plugins from checking or reporting, such as `RetryAfterPlugin` after a plugin that responds to requests, or a reporter before a plugin that produces a report.
 

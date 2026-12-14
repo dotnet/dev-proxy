@@ -84,6 +84,7 @@ public sealed class ProxyController(IProxyStateController proxyStateController, 
         // Take the summary before stopping so that the caller gets the verdict
         // even though the API shuts down with the proxy
         var summary = _runRecorder.GetSummary();
+        _runRecorder.MarkStopRequested();
         _proxyStateController.StopProxy();
         return Accepted(summary);
     }

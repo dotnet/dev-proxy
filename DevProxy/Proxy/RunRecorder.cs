@@ -3,7 +3,6 @@
 // See the LICENSE file in the project root for more information.
 
 using DevProxy.Abstractions.Proxy;
-using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 
 namespace DevProxy.Proxy;
@@ -71,8 +70,12 @@ public sealed class RunSummary
 public sealed class RunRecorder : IRunRecorder
 #pragma warning restore CA1515
 {
+    // Counters are updated and read together, so that a summary never
+    // shows a violation's check without the violation
+    private readonly Lock _countersLock = new();
     private long _watchedRequests;
-    private readonly ConcurrentDictionary<string, PluginCounters> _plugins = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, PluginCounters> _plugins = new(StringComparer.Ordinal);
+    private volatile bool _stopRequested;
     // Registering, violating and resolving an expectation are synchronized,
     // so that each expectation counts once, as either passed or failed
     private readonly Lock _expectationsLock = new();
@@ -89,6 +92,14 @@ public sealed class RunRecorder : IRunRecorder
     public bool Started { get; private set; }
 
     /// <summary>
+    /// True once a client asked Dev Proxy to stop through the API, so that
+    /// Dev Proxy stores its final summary for that client to read.
+    /// </summary>
+    public bool StopRequested => _stopRequested;
+
+    public void MarkStopRequested() => _stopRequested = true;
+
+    /// <summary>
     /// Output format of the run, so that the summary printed when Dev Proxy
     /// exits matches the rest of the output.
     /// </summary>
@@ -100,11 +111,29 @@ public sealed class RunRecorder : IRunRecorder
         Started = true;
     }
 
-    public void RecordWatchedRequest() => _ = Interlocked.Increment(ref _watchedRequests);
+    public void RecordWatchedRequest()
+    {
+        lock (_countersLock)
+        {
+            _watchedRequests++;
+        }
+    }
 
-    public void RecordFault(string pluginName) => _ = Interlocked.Increment(ref GetCounters(pluginName).Faults);
+    public void RecordFault(string pluginName)
+    {
+        lock (_countersLock)
+        {
+            GetCounters(pluginName).Faults++;
+        }
+    }
 
-    public void RecordCheck(string pluginName) => _ = Interlocked.Increment(ref GetCounters(pluginName).Checks);
+    public void RecordCheck(string pluginName)
+    {
+        lock (_countersLock)
+        {
+            GetCounters(pluginName).Checks++;
+        }
+    }
 
     public void ExpectCheck(string pluginName, object expectation, Func<DateTime> deadline)
     {
@@ -132,10 +161,13 @@ public sealed class RunRecorder : IRunRecorder
             }
         }
 
-        var counters = GetCounters(pluginName);
-        // A violation is a check the client failed
-        _ = Interlocked.Increment(ref counters.Checks);
-        _ = Interlocked.Increment(ref counters.Violations);
+        lock (_countersLock)
+        {
+            var counters = GetCounters(pluginName);
+            // A violation is a check the client failed
+            counters.Checks++;
+            counters.Violations++;
+        }
     }
 
     public RunSummary GetSummary()
@@ -145,18 +177,23 @@ public sealed class RunRecorder : IRunRecorder
             ResolvePendingChecks();
         }
 
-        var plugins = _plugins
-            .OrderBy(p => p.Key, StringComparer.Ordinal)
-            .ToDictionary(
-                p => p.Key,
-                p => new PluginRunSummary
-                {
-                    Faults = Interlocked.Read(ref p.Value.Faults),
-                    Checks = Interlocked.Read(ref p.Value.Checks),
-                    Violations = Interlocked.Read(ref p.Value.Violations)
-                },
-                StringComparer.Ordinal);
-        var watchedRequests = Interlocked.Read(ref _watchedRequests);
+        Dictionary<string, PluginRunSummary> plugins;
+        long watchedRequests;
+        lock (_countersLock)
+        {
+            plugins = _plugins
+                .OrderBy(p => p.Key, StringComparer.Ordinal)
+                .ToDictionary(
+                    p => p.Key,
+                    p => new PluginRunSummary
+                    {
+                        Faults = p.Value.Faults,
+                        Checks = p.Value.Checks,
+                        Violations = p.Value.Violations
+                    },
+                    StringComparer.Ordinal);
+            watchedRequests = _watchedRequests;
+        }
         var checks = plugins.Values.Sum(p => p.Checks);
         var violations = plugins.Values.Sum(p => p.Violations);
         var verdict = GetVerdict(watchedRequests, checks, violations);
@@ -214,8 +251,16 @@ public sealed class RunRecorder : IRunRecorder
 
     private sealed record PendingCheck(string PluginName, Func<DateTime> Deadline);
 
-    private PluginCounters GetCounters(string pluginName) =>
-        _plugins.GetOrAdd(pluginName, static _ => new());
+    // Call while holding _countersLock
+    private PluginCounters GetCounters(string pluginName)
+    {
+        if (!_plugins.TryGetValue(pluginName, out var counters))
+        {
+            counters = new();
+            _plugins[pluginName] = counters;
+        }
+        return counters;
+    }
 
     private sealed class PluginCounters
     {
