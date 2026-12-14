@@ -38,6 +38,14 @@ internal static partial class OpenApiRequestReflector
         public bool StrictNullableEnums { get; } = strictNullableEnums;
         public Uri? DocumentUri { get; } = documentUri;
         public Dictionary<(object? Value, IOpenApiSchema Schema), bool> ConstraintResults { get; } = new(ReferencePairComparer.Instance);
+        public Dictionary<(object? Value, IOpenApiSchema Schema), bool> StructureResults { get; } = new(ReferencePairComparer.Instance);
+
+        // cached results are stale after values change
+        public void ClearCaches()
+        {
+            ConstraintResults.Clear();
+            StructureResults.Clear();
+        }
 
         public void Charge(int work = 1)
         {
@@ -164,7 +172,7 @@ internal static partial class OpenApiRequestReflector
                 return false;
             }
             // cached results of the candidate's nodes are stale after the change
-            context.ConstraintResults.Clear();
+            context.ClearCaches();
             if (checkResponse && !IsValid(candidate, [schema], context))
             {
                 return false;
@@ -271,7 +279,7 @@ internal static partial class OpenApiRequestReflector
 
                 parent[propertyName] = match.Value;
                 // cached results of the candidate's ancestors are stale after the change
-                context.ConstraintResults.Clear();
+                context.ClearCaches();
                 // the value can select a different branch, eg. when it's a discriminator
                 if (!TryResolve(candidate, schema, pointer, context, out _, out _, out var appliedSchemas) ||
                     IsProhibited(match.Value, appliedSchemas, false, context) ||
@@ -310,7 +318,7 @@ internal static partial class OpenApiRequestReflector
             foreach (var entry in applied.ToList())
             {
                 // earlier iterations might have changed the response
-                context.ConstraintResults.Clear();
+                context.ClearCaches();
                 if (TryResolve(working, schema, entry.Pointer, context, out var parent, out var propertyName, out var declarations) &&
                     !IsProhibited(parent[propertyName], declarations, entry.FromBody, context) &&
                     declarations.Count == entry.Schemas.Count &&
@@ -344,7 +352,7 @@ internal static partial class OpenApiRequestReflector
             }
         }
 
-        context.ConstraintResults.Clear();
+        context.ClearCaches();
         return !checkResponse || IsValid(working, [schema], context) ? working : (JsonObject)body.DeepClone();
     }
 
@@ -394,6 +402,8 @@ internal static partial class OpenApiRequestReflector
                         {
                             _ = obj.Remove(name);
                         }
+                        // the change can select different branches for the remaining properties
+                        context.ClearCaches();
                         changed = true;
                         continue;
                     }
@@ -534,6 +544,8 @@ internal static partial class OpenApiRequestReflector
                 {
                     _ = result.Remove(name);
                 }
+                // the change can select different branches for the remaining properties
+                context.ClearCaches();
                 changed = true;
             }
         }
@@ -684,10 +696,20 @@ internal static partial class OpenApiRequestReflector
     private static bool MatchesStructure(JsonNode? value, IOpenApiSchema schema, Context context)
     {
         context.Charge();
+        var key = (value, ResolveTarget(schema));
+        if (context.StructureResults.TryGetValue(key, out var result))
+        {
+            return result;
+        }
+
+        // validation traverses the whole value
+        context.Charge(CountNodes(value));
         // overlapping oneOf branches might be told apart only by value constraints,
         // so SatisfiesConstraints checks that exactly one branch matches
-        return OpenApiSchemaValidator.Validate(value, schema, SchemaValidationDirection.Response,
+        result = OpenApiSchemaValidator.Validate(value, schema, SchemaValidationDirection.Response,
             strictNullableEnums: context.StrictNullableEnums, documentUri: context.DocumentUri, oneOfAsAnyOf: true).Count == 0;
+        context.StructureResults[key] = result;
+        return result;
     }
 
     // OpenApiSchemaValidator ignores value constraints, so check them separately

@@ -1432,6 +1432,44 @@ public sealed class OpenApiMockResponsePluginTests
     }
 
     [Fact]
+    public async Task ManyUndeclaredBodyFields_AreEvaluatedWithinBudget()
+    {
+        var body = new JsonObject { ["title"] = "Foo" };
+        for (var i = 0; i < 20_000; i++)
+        {
+            body[$"field{i}"] = i;
+        }
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+
+        var results = await SendAsync("""
+            /items:
+              post:
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { $ref: '#/components/schemas/Item' }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { $ref: '#/components/schemas/Item' }
+                        example: { title: Bar }
+            """, """
+            schemas:
+              Item:
+                anyOf:
+                  - { type: object, properties: { title: { type: string } } }
+            """, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/items", body.ToJsonString()));
+
+        // without caching and charging structural validation, this takes minutes
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(20), stopwatch.Elapsed.ToString());
+        Assert.Equal(HttpStatusCode.Created, results[0].Status);
+        Assert.False(results[0].OriginReceived);
+    }
+
+    [Fact]
     public async Task RepeatedSchemaReferences_AreEvaluatedOnce()
     {
         var components = new System.Text.StringBuilder("schemas:\n");
