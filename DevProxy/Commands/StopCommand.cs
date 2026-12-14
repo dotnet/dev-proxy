@@ -198,7 +198,7 @@ internal sealed class StopCommand : Command
 
                 // Prefer the summary the instance stored after it finished in-flight
                 // requests, which can still record violations after the stop request
-                summary = await StateManager.TakeRunSummaryAsync(state, cancellationToken) ?? summary;
+                summary = await StateManager.ReadRunSummaryAsync(state, cancellationToken) ?? summary;
 
                 // The instance deletes its own state once it has removed the system proxy.
                 // A system-proxy record it kept marks a registration it couldn't remove,

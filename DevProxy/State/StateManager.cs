@@ -28,6 +28,8 @@ internal static class StateManager
     // Some platforms (e.g. Linux) derive the process start time from the boot
     // time, which can yield slightly different values between reads.
     private static readonly TimeSpan _startTimeTolerance = TimeSpan.FromSeconds(1);
+    // How long a stopped instance's run summary stays readable for stop callers
+    internal static readonly TimeSpan RunSummaryRetention = TimeSpan.FromMinutes(1);
 
     private static readonly JsonSerializerOptions _jsonOptions = new()
     {
@@ -91,11 +93,13 @@ internal static class StateManager
     }
 
     /// <summary>
-    /// Reads and deletes the final run summary that the instance described by
+    /// Reads the final run summary that the instance described by
     /// <paramref name="state"/> stored when it exited. Returns <c>null</c> when
     /// there's none or when it belongs to another process that had the same PID.
+    /// The file is kept so that concurrent stop callers report the same result;
+    /// <see cref="LoadAllStatesAsync"/> sweeps it once it's stale.
     /// </summary>
-    public static async Task<RunSummary?> TakeRunSummaryAsync(ProxyInstanceState state, CancellationToken cancellationToken = default)
+    public static async Task<RunSummary?> ReadRunSummaryAsync(ProxyInstanceState state, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(state);
 
@@ -107,13 +111,26 @@ internal static class StateManager
                 return null;
             }
             var json = await File.ReadAllTextAsync(path, cancellationToken);
-            DeleteFile(path);
             var stored = JsonSerializer.Deserialize<StoredRunSummary>(json, ProxyUtils.JsonSerializerOptions);
             return stored is not null && IsSameStartTime(stored.ProcessStartTime, state.ProcessStartTime) ? stored.Summary : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
             return null;
+        }
+    }
+
+    // Run summaries of instances that exited more than RunSummaryRetention ago
+    internal static void DeleteStaleRunSummaries(string configFolder)
+    {
+        foreach (var summaryFile in Directory.GetFiles(configFolder, $"run-summary-*{StateFileExtension}"))
+        {
+            if (int.TryParse(Path.GetFileNameWithoutExtension(summaryFile).AsSpan("run-summary-".Length), out var pid) &&
+                !IsProcessRunning(pid) &&
+                DateTime.UtcNow - File.GetLastWriteTimeUtc(summaryFile) > RunSummaryRetention)
+            {
+                DeleteFile(summaryFile);
+            }
         }
     }
 
@@ -228,6 +245,8 @@ internal static class StateManager
                 }
             }
         }
+
+        DeleteStaleRunSummaries(configFolder);
 
         // Check per-instance state files
         var stateFiles = Directory.GetFiles(configFolder, $"{StateFilePrefix}*{StateFileExtension}");
