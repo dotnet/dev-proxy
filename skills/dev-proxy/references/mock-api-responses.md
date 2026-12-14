@@ -527,7 +527,7 @@ Because `OAuthProviderMockPlugin` answers provider requests first, AuthPlugin do
 - **Expired tokens:** `"issueExpiredTokens": true`
 - **Refresh failures:** `"rejectRefreshTokens": true` returns `invalid_grant`
 - **Slow token endpoint:** add `LatencyPlugin` before `OAuthProviderMockPlugin`, with plugin-level `urlsToWatch` limited to the token endpoint
-- **Provider outage:** add `GenericRandomErrorPlugin` scoped to the provider's endpoints
+- **Provider outage:** add `GenericRandomErrorPlugin` before `OAuthProviderMockPlugin`, with plugin-level `urlsToWatch` limited to the provider's endpoints
 
 ## GraphMockResponsePlugin
 
