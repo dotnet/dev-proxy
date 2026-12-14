@@ -253,8 +253,10 @@ public sealed class OAuthProviderMockPluginTests
             ValidateTokenAsync(tokens.RootElement.GetProperty("access_token").GetString()!, configuration, "app"));
     }
 
-    [Fact]
-    public async Task AuthPlugin_AcceptsTokensIssuedBySimulatedProvider()
+    [Theory]
+    [InlineData(".well-known/openid-configuration")]
+    [InlineData(".well-known/oauth-authorization-server")]
+    public async Task AuthPlugin_AcceptsTokensIssuedBySimulatedProvider(string metadataPath)
     {
         await using var origin = await FakeOrigin.StartAsync();
         using var mockPlugin = await CreatePluginAsync(origin.Host, "{}");
@@ -263,7 +265,7 @@ public sealed class OAuthProviderMockPluginTests
             {
               "type": "oauth2",
               "oauth2": {
-                "metadataUrl": "http://{{origin.Host}}/.well-known/openid-configuration",
+                "metadataUrl": "http://{{origin.Host}}/{{metadataPath}}",
                 "issuer": "http://{{origin.Host}}",
                 "allowedAudiences": [ "app" ],
                 "validateLifetime": true
@@ -345,6 +347,8 @@ public sealed class OAuthProviderMockPluginTests
               "issuer": "http://{{origin.Host}}",
               "authorizationEndpoint": "login/oauth/authorize",
               "tokenEndpoint": "login/oauth/access_token",
+              "userinfoEndpoint": "user",
+              "users": [ { "sub": "octocat", "name": "Octo Cat" } ],
               "clients": [ { "clientId": "app", "clientSecret": "secret", "redirectUris": [ "{{RedirectUri}}" ] } ]
             }
             """);
@@ -369,7 +373,82 @@ public sealed class OAuthProviderMockPluginTests
         using var tokenResponse = await client.SendAsync(tokenRequest);
         Assert.Equal(HttpStatusCode.OK, tokenResponse.StatusCode);
         using var tokens = JsonDocument.Parse(await tokenResponse.Content.ReadAsStringAsync());
-        Assert.False(string.IsNullOrEmpty(tokens.RootElement.GetProperty("access_token").GetString()));
+        var accessToken = tokens.RootElement.GetProperty("access_token").GetString();
+        Assert.False(string.IsNullOrEmpty(accessToken));
+
+        using var userRequest = new HttpRequestMessage(HttpMethod.Get, $"http://{origin.Host}/user");
+        userRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        using var userResponse = await client.SendAsync(userRequest);
+        using var user = JsonDocument.Parse(await userResponse.Content.ReadAsStringAsync());
+        Assert.Equal("octocat", user.RootElement.GetProperty("login").GetString());
+        Assert.Equal(JsonValueKind.Number, user.RootElement.GetProperty("id").ValueKind);
+
+        // Errors follow the same format negotiation as successful token responses
+        using var reusedCode = await PostFormAsync(client, $"http://{origin.Host}/login/oauth/access_token", new()
+        {
+            ["client_id"] = "app",
+            ["client_secret"] = "secret",
+            ["code"] = code,
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, reusedCode.StatusCode);
+        Assert.Equal("application/x-www-form-urlencoded", reusedCode.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("invalid_grant", HttpUtility.ParseQueryString(await reusedCode.Content.ReadAsStringAsync())["error"]);
+    }
+
+    [Fact]
+    public async Task Auth0Preset_AcceptsJsonBodiesForTokenAndRevocation()
+    {
+        await using var origin = await FakeOrigin.StartAsync();
+        using var plugin = await CreatePluginAsync(origin.Host, $$"""{ "preset": "auth0", "issuer": "http://{{origin.Host}}" }""");
+        await using var proxy = await KestrelProxyHarness.StartAsync(origin.Host, [plugin]);
+        using var client = proxy.CreateHttpClient();
+        var configuration = await GetConfigurationAsync(client, origin.Host);
+
+        var (verifier, challenge) = CreatePkce();
+        var code = await AuthorizeAsync(client, configuration, challenge);
+        using var tokenResponse = await PostJsonAsync(client, configuration.TokenEndpoint, new()
+        {
+            ["grant_type"] = "authorization_code",
+            ["client_id"] = "spa",
+            ["code"] = code,
+            ["redirect_uri"] = RedirectUri,
+            ["code_verifier"] = verifier,
+        });
+        Assert.Equal(HttpStatusCode.OK, tokenResponse.StatusCode);
+        using var tokens = JsonDocument.Parse(await tokenResponse.Content.ReadAsStringAsync());
+        var refreshToken = tokens.RootElement.GetProperty("refresh_token").GetString()!;
+
+        using var revoke = await PostJsonAsync(client, $"http://{origin.Host}/oauth/revoke", new()
+        {
+            ["client_id"] = "spa",
+            ["token"] = refreshToken,
+        });
+        Assert.Equal(HttpStatusCode.OK, revoke.StatusCode);
+
+        using var refreshed = await PostJsonAsync(client, configuration.TokenEndpoint, new()
+        {
+            ["grant_type"] = "refresh_token",
+            ["client_id"] = "spa",
+            ["refresh_token"] = refreshToken,
+        });
+        await AssertOAuthErrorAsync(refreshed, HttpStatusCode.BadRequest, "invalid_grant");
+
+        using var malformed = await client.PostAsync(new Uri(configuration.TokenEndpoint), new StringContent("{", Encoding.UTF8, "application/json"));
+        await AssertOAuthErrorAsync(malformed, HttpStatusCode.BadRequest, "invalid_request");
+    }
+
+    [Fact]
+    public async Task IssuerWithPath_ServesRfc8414MetadataWithWellKnownBeforePath()
+    {
+        await using var origin = await FakeOrigin.StartAsync();
+        using var plugin = await CreatePluginAsync(origin.Host, $$"""{ "issuer": "http://{{origin.Host}}/oauth2/default" }""");
+        await using var proxy = await KestrelProxyHarness.StartAsync(origin.Host, [plugin]);
+        using var client = proxy.CreateHttpClient();
+
+        using var response = await client.GetAsync(new Uri($"http://{origin.Host}/.well-known/oauth-authorization-server/oauth2/default"));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var metadata = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal($"http://{origin.Host}/oauth2/default", metadata.RootElement.GetProperty("issuer").GetString());
     }
 
     [Fact]
@@ -496,6 +575,9 @@ public sealed class OAuthProviderMockPluginTests
 
     private static Task<HttpResponseMessage> PostFormAsync(HttpClient client, string url, Dictionary<string, string> form) =>
         client.PostAsync(new Uri(url), new FormUrlEncodedContent(form));
+
+    private static Task<HttpResponseMessage> PostJsonAsync(HttpClient client, string url, Dictionary<string, string> body) =>
+        client.PostAsync(new Uri(url), new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"));
 
     private static async Task AssertOAuthErrorAsync(HttpResponseMessage response, HttpStatusCode statusCode, string error)
     {

@@ -459,7 +459,7 @@ Point your app's authority / issuer at `https://login.contoso.com`. Endpoints: `
 | `auth0` | required, e.g. `https://contoso.auth0.com` | `/authorize`, `/oauth/token`, `/userinfo`, `/.well-known/jwks.json`, `/oauth/revoke` |
 | `okta` | required, e.g. `https://contoso.okta.com/oauth2/default` | `/v1/authorize`, `/v1/token`, `/v1/userinfo`, `/v1/keys`, `/v1/revoke` |
 | `google` | `https://accounts.google.com` | Google's real endpoint URLs on `accounts.google.com`, `oauth2.googleapis.com`, `openidconnect.googleapis.com` and `www.googleapis.com` |
-| `github` | `https://github.com` | `https://github.com/login/oauth/authorize`, `https://github.com/login/oauth/access_token`, `https://api.github.com/user`. Token responses are form-encoded unless the request has `Accept: application/json` |
+| `github` | `https://github.com` | `https://github.com/login/oauth/authorize`, `https://github.com/login/oauth/access_token`, `https://api.github.com/user`. Token responses are form-encoded unless the request has `Accept: application/json`; `/user` includes GitHub's numeric `id` and `login` |
 
 Example with the Auth0 preset:
 

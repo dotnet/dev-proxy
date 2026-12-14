@@ -17,6 +17,7 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Web;
@@ -175,7 +176,7 @@ public sealed class OAuthProviderMockPlugin(
     private SigningCredentials? _signingCredentials;
     private RsaSecurityKey? _validationKey;
     private string _issuer = string.Empty;
-    private string? _metadataUrl;
+    private readonly List<string> _metadataUrls = [];
     private string _discoveryDocument = string.Empty;
     private string _jwksDocument = string.Empty;
     private bool _formEncodedTokenResponse;
@@ -269,7 +270,11 @@ public sealed class OAuthProviderMockPlugin(
                 _endpoints[NormalizeUrl(url)] = endpoint;
             }
         }
-        _endpoints[NormalizeUrl($"{_issuer.TrimEnd('/')}/.well-known/oauth-authorization-server")] = Endpoint.Discovery;
+        var discoveryUrls = GetDiscoveryUrls(endpoints[Endpoint.Discovery]!);
+        foreach (var url in discoveryUrls)
+        {
+            _endpoints[NormalizeUrl(url)] = Endpoint.Discovery;
+        }
 
         _discoveryDocument = BuildDiscoveryDocument(endpoints);
         _jwksDocument = BuildJwksDocument(keyId);
@@ -279,16 +284,20 @@ public sealed class OAuthProviderMockPlugin(
             Logger.LogWarning("{Url} isn't in urlsToWatch so Dev Proxy won't intercept it. Add it to urlsToWatch to simulate this endpoint", url);
         }
 
-        _metadataUrl = endpoints[Endpoint.Discovery]!;
         _registeredConfiguration = OpenIdConnectConfiguration.Create(_discoveryDocument);
         _registeredConfiguration.JsonWebKeySet = new JsonWebKeySet(_jwksDocument);
         foreach (var key in _registeredConfiguration.JsonWebKeySet.GetSigningKeys())
         {
             _registeredConfiguration.SigningKeys.Add(key);
         }
-        SimulatedIdentityProviders.Register(_metadataUrl, _registeredConfiguration);
+        _metadataUrls.Clear();
+        _metadataUrls.AddRange(discoveryUrls);
+        foreach (var url in _metadataUrls)
+        {
+            SimulatedIdentityProviders.Register(url, _registeredConfiguration);
+        }
 
-        Logger.LogInformation("Simulating OAuth 2.0 / OpenID Connect provider {Issuer}. Metadata: {MetadataUrl}", _issuer, _metadataUrl);
+        Logger.LogInformation("Simulating OAuth 2.0 / OpenID Connect provider {Issuer}. Metadata: {MetadataUrl}", _issuer, endpoints[Endpoint.Discovery]);
 
         Enabled = true;
     }
@@ -329,7 +338,7 @@ public sealed class OAuthProviderMockPlugin(
             }
             catch (OAuthException ex)
             {
-                SendError(e, ex);
+                SendError(e, ex, endpoint == Endpoint.Token);
             }
         }
 
@@ -343,9 +352,12 @@ public sealed class OAuthProviderMockPlugin(
     {
         if (disposing)
         {
-            if (_metadataUrl is not null && _registeredConfiguration is not null)
+            if (_registeredConfiguration is not null)
             {
-                SimulatedIdentityProviders.Unregister(_metadataUrl, _registeredConfiguration);
+                foreach (var url in _metadataUrls)
+                {
+                    SimulatedIdentityProviders.Unregister(url, _registeredConfiguration);
+                }
             }
             _rsa?.Dispose();
         }
@@ -396,7 +408,7 @@ public sealed class OAuthProviderMockPlugin(
     {
         var request = e.ProxySession.Request;
         var parameters = request.Method == "POST"
-            ? HttpUtility.ParseQueryString(request.BodyString)
+            ? ParseBody(request)
             : HttpUtility.ParseQueryString(request.RequestUri.Query);
 
         var clientId = parameters["client_id"];
@@ -466,7 +478,7 @@ public sealed class OAuthProviderMockPlugin(
     private void HandleToken(ProxyRequestArgs e)
     {
         var request = e.ProxySession.Request;
-        var form = HttpUtility.ParseQueryString(request.BodyString);
+        var form = ParseBody(request);
         var (clientId, clientSecret) = GetClientCredentials(request, form);
 
         var grantType = form["grant_type"];
@@ -565,7 +577,7 @@ public sealed class OAuthProviderMockPlugin(
         var authorization = request.Headers.GetFirst("Authorization")?.Value;
         var token = authorization is not null && authorization.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
             ? authorization["Bearer ".Length..].Trim()
-            : request.Method == "POST" ? HttpUtility.ParseQueryString(request.BodyString)["access_token"] : null;
+            : request.Method == "POST" ? ParseBody(request)["access_token"] : null;
 
         string? subject = null;
         if (!string.IsNullOrEmpty(token))
@@ -602,12 +614,16 @@ public sealed class OAuthProviderMockPlugin(
         {
             body[name] = value;
         }
+        if (Configuration.Preset == OAuthProviderMockPreset.GitHub)
+        {
+            AddGitHubProfileFields(body, subject);
+        }
         SendJson(e, body.ToJsonString(), HttpStatusCode.OK, $"Served userinfo for {subject}");
     }
 
     private void HandleRevocation(ProxyRequestArgs e)
     {
-        var form = HttpUtility.ParseQueryString(e.ProxySession.Request.BodyString);
+        var form = ParseBody(e.ProxySession.Request);
         var token = form["token"];
         // Per RFC 7009, unknown tokens aren't an error
         if (token is not null)
@@ -780,6 +796,16 @@ public sealed class OAuthProviderMockPlugin(
         return CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(expected), Encoding.ASCII.GetBytes(codeChallenge));
     }
 
+    // GitHub clients build the signed-in identity from the numeric id and login of GET /user
+    private static void AddGitHubProfileFields(JsonObject body, string subject)
+    {
+        var login = body["login"]?.ToString() ?? body["preferred_username"]?.ToString()?.Split('@')[0] ?? subject;
+        body["login"] = login;
+        body["id"] = long.TryParse(body["id"]?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id)
+            ? id
+            : BitConverter.ToUInt32(SHA256.HashData(Encoding.UTF8.GetBytes(subject))) & int.MaxValue;
+    }
+
     private static HashSet<string> SplitScope(string scope) =>
         new(scope.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), StringComparer.Ordinal);
 
@@ -932,12 +958,10 @@ public sealed class OAuthProviderMockPlugin(
         var headers = new List<IHttpHeader> { new HttpHeader("cache-control", "no-store"), new HttpHeader("pragma", "no-cache") };
         AddCorsHeaders(request, headers);
 
-        var acceptsJson = request.Headers.GetFirst("Accept")?.Value.Contains("application/json", StringComparison.OrdinalIgnoreCase) == true;
-        if (_formEncodedTokenResponse && !acceptsJson)
+        if (UseFormEncodedTokenResponse(request))
         {
-            var body = string.Join('&', response.Select(p => $"{Uri.EscapeDataString(p.Key)}={Uri.EscapeDataString(p.Value?.ToString() ?? string.Empty)}"));
             headers.Add(new HttpHeader("content-type", "application/x-www-form-urlencoded; charset=utf-8"));
-            e.ProxySession.Respond(body, HttpStatusCode.OK, headers);
+            e.ProxySession.Respond(ToFormEncoded(response), HttpStatusCode.OK, headers);
         }
         else
         {
@@ -956,11 +980,12 @@ public sealed class OAuthProviderMockPlugin(
         Logger.LogRequest($"{(int)statusCode} {message}", MessageType.Mocked, new LoggingContext(e.ProxySession));
     }
 
-    private void SendError(ProxyRequestArgs e, OAuthException ex)
+    private void SendError(ProxyRequestArgs e, OAuthException ex, bool isTokenEndpoint)
     {
+        var formEncoded = isTokenEndpoint && UseFormEncodedTokenResponse(e.ProxySession.Request);
         var headers = new List<IHttpHeader>
         {
-            new HttpHeader("content-type", "application/json; charset=utf-8"),
+            new HttpHeader("content-type", formEncoded ? "application/x-www-form-urlencoded; charset=utf-8" : "application/json; charset=utf-8"),
             new HttpHeader("cache-control", "no-store"),
         };
         if (ex.StatusCode == HttpStatusCode.Unauthorized)
@@ -970,7 +995,7 @@ public sealed class OAuthProviderMockPlugin(
         AddCorsHeaders(e.ProxySession.Request, headers);
 
         var body = new JsonObject { ["error"] = ex.Error, ["error_description"] = ex.Message };
-        e.ProxySession.Respond(body.ToJsonString(), ex.StatusCode, headers);
+        e.ProxySession.Respond(formEncoded ? ToFormEncoded(body) : body.ToJsonString(), ex.StatusCode, headers);
         Logger.LogRequest($"{(int)ex.StatusCode} {ex.Error}: {ex.Message}", MessageType.Failed, new LoggingContext(e.ProxySession));
     }
 
@@ -985,6 +1010,66 @@ public sealed class OAuthProviderMockPlugin(
             new HttpHeader("access-control-max-age", "3600"),
         ]);
         Logger.LogRequest("204 CORS preflight", MessageType.Mocked, new LoggingContext(session));
+    }
+
+    private bool UseFormEncodedTokenResponse(IHttpRequest request) =>
+        _formEncodedTokenResponse &&
+        request.Headers.GetFirst("Accept")?.Value.Contains("application/json", StringComparison.OrdinalIgnoreCase) != true;
+
+    private static string ToFormEncoded(JsonObject values) =>
+        string.Join('&', values.Select(p => $"{Uri.EscapeDataString(p.Key)}={Uri.EscapeDataString(p.Value?.ToString() ?? string.Empty)}"));
+
+    // Some providers' SDKs (like Auth0's) send JSON bodies instead of form-encoded ones
+    private static NameValueCollection ParseBody(IHttpRequest request)
+    {
+        var contentType = request.Headers.GetFirst("Content-Type")?.Value;
+        if (contentType?.Contains("json", StringComparison.OrdinalIgnoreCase) != true)
+        {
+            return HttpUtility.ParseQueryString(request.BodyString);
+        }
+
+        var values = new NameValueCollection();
+        if (string.IsNullOrWhiteSpace(request.BodyString))
+        {
+            return values;
+        }
+        try
+        {
+            if (JsonNode.Parse(request.BodyString) is not JsonObject body)
+            {
+                throw new OAuthException(HttpStatusCode.BadRequest, "invalid_request", "The request body must be a JSON object.");
+            }
+            foreach (var (name, value) in body)
+            {
+                if (value is JsonValue)
+                {
+                    values[name] = value.GetValueKind() == JsonValueKind.String ? value.GetValue<string>() : value.ToJsonString();
+                }
+            }
+        }
+        catch (JsonException ex)
+        {
+            throw new OAuthException(HttpStatusCode.BadRequest, "invalid_request", $"The request body isn't valid JSON: {ex.Message}");
+        }
+        return values;
+    }
+
+    // Serves both OIDC discovery and RFC 8414 metadata. For issuers with a path, RFC 8414
+    // inserts the well-known suffix before the path; the appended form is kept for clients that use it.
+    private List<string> GetDiscoveryUrls(string openIdConfigurationUrl)
+    {
+        var issuer = new Uri(_issuer);
+        var issuerPath = issuer.AbsolutePath.TrimEnd('/');
+        var urls = new List<string>
+        {
+            openIdConfigurationUrl,
+            $"{issuer.GetLeftPart(UriPartial.Authority)}/.well-known/oauth-authorization-server{issuerPath}",
+        };
+        if (issuerPath.Length > 0)
+        {
+            urls.Add($"{_issuer.TrimEnd('/')}/.well-known/oauth-authorization-server");
+        }
+        return urls;
     }
 
     private static void AddCorsHeaders(IHttpRequest request, List<IHttpHeader> headers)
