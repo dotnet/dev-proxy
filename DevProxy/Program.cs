@@ -173,9 +173,6 @@ static async Task<int> StartDetachedProcessAsync(string[] args)
             if (state is { Port: > 0 } && !string.IsNullOrEmpty(state.ApiUrl) && !state.ApiUrl.EndsWith(":0", StringComparison.Ordinal))
             {
                 var proxyUrl = state.ProxyUrl;
-                var token = ApiSecurity.ShouldDisplayTokenFor(state) ?
-                    (await File.ReadAllTextAsync(ApiSecurity.GetTokenFilePath(state.Pid))).Trim() : null;
-
                 await DevProxy.Logging.SystemProxyRecoveryEcho.WriteAsync(await ReadDaemonLogAsync(process.Id), isJsonOutput, Console.Out, Console.Error);
 
                 if (isJsonOutput)
@@ -185,28 +182,19 @@ static async Task<int> StartDetachedProcessAsync(string[] args)
                         state.Pid,
                         ProxyUrl = proxyUrl,
                         state.ApiUrl,
-                        Token = token,
                         state.LogFile
                     }));
                 }
                 else
                 {
-                    var showToken = token is not null;
                     await Console.Out.WriteLineAsync("Dev Proxy started in background.");
                     await Console.Out.WriteLineAsync();
                     await Console.Out.WriteLineAsync($"  PID:       {state.Pid}");
                     await Console.Out.WriteLineAsync($"  Proxy URL: {proxyUrl}");
                     await Console.Out.WriteLineAsync($"  API URL:   {state.ApiUrl}");
-                    if (showToken)
-                    {
-                        await Console.Out.WriteLineAsync($"  API token: {token}");
-                    }
                     await Console.Out.WriteLineAsync($"  Log file:  {state.LogFile}");
                     await Console.Out.WriteLineAsync();
-                    if (!showToken)
-                    {
-                        await Console.Out.WriteLineAsync($"Use 'devproxy api token --pid {state.Pid}' to get the API token.");
-                    }
+                    await Console.Out.WriteLineAsync($"Use 'devproxy api token --pid {state.Pid}' to get the API token.");
                     await Console.Out.WriteLineAsync("Use 'devproxy status' to check status.");
                     await Console.Out.WriteLineAsync("Use 'devproxy logs' to view logs.");
                     await Console.Out.WriteLineAsync("Use 'devproxy stop' to stop.");
