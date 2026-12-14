@@ -5,6 +5,7 @@
 using DevProxy.Plugins.Utils;
 using Microsoft.OpenApi;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -26,8 +27,44 @@ internal sealed record ReflectedParameter(string Name, IReadOnlyList<string> Val
 internal static class OpenApiRequestReflector
 {
     private const int MaxDepth = 32;
+    // bounds total work, e.g. for schemas that reference the same subschema
+    // repeatedly or large request arrays. Reflection is skipped when exceeded
+    private const int MaxEvaluations = 100_000;
 
-    private sealed record Context(bool StrictNullableEnums, Uri? DocumentUri);
+    private sealed class Context(bool strictNullableEnums, Uri? documentUri)
+    {
+        private int _evaluations;
+
+        public bool StrictNullableEnums { get; } = strictNullableEnums;
+        public Uri? DocumentUri { get; } = documentUri;
+        public Dictionary<(object? Value, IOpenApiSchema Schema), bool> ConstraintResults { get; } = new(ReferencePairComparer.Instance);
+
+        public void Charge(int work = 1)
+        {
+            _evaluations += work;
+            if (_evaluations > MaxEvaluations)
+            {
+                throw new BudgetExceededException();
+            }
+        }
+    }
+
+    private sealed class ReferencePairComparer : IEqualityComparer<(object? Value, IOpenApiSchema Schema)>
+    {
+        public static ReferencePairComparer Instance { get; } = new();
+
+        public bool Equals((object? Value, IOpenApiSchema Schema) x, (object? Value, IOpenApiSchema Schema) y) =>
+            ReferenceEquals(x.Value, y.Value) && ReferenceEquals(x.Schema, y.Schema);
+
+        public int GetHashCode((object? Value, IOpenApiSchema Schema) obj) =>
+            HashCode.Combine(RuntimeHelpers.GetHashCode(obj.Value), RuntimeHelpers.GetHashCode(obj.Schema));
+    }
+
+#pragma warning disable CA1032, CA1064 // only thrown and caught inside this class
+    private sealed class BudgetExceededException : Exception
+    {
+    }
+#pragma warning restore CA1032, CA1064
 
     /// <summary>
     /// Sets properties of the response body to matching request values. First
@@ -55,24 +92,74 @@ internal static class OpenApiRequestReflector
         ArgumentNullException.ThrowIfNull(parameters);
 
         var context = new Context(strictNullableEnums, documentUri);
-        var changed = false;
+        JsonObject result;
+        try
+        {
+            result = Reflect(body, schema, parameters, requestBody, mappings, context);
+        }
+        catch (BudgetExceededException)
+        {
+            return false;
+        }
+
+        if (JsonNode.DeepEquals(body, result))
+        {
+            return false;
+        }
+
+        body.Clear();
+        foreach (var (name, value) in result.ToList())
+        {
+            _ = result.Remove(name);
+            body[name] = value;
+        }
+        return true;
+    }
+
+    private static JsonObject Reflect(
+        JsonObject body,
+        IOpenApiSchema schema,
+        IEnumerable<ReflectedParameter> parameters,
+        JsonObject? requestBody,
+        IReadOnlyDictionary<string, string>? mappings,
+        Context context)
+    {
+        var working = (JsonObject)body.DeepClone();
+        // a change must keep the response valid, including constraints of
+        // enclosing objects. When the generated response already isn't valid,
+        // eg. an inaccurate example, only the changed value is checked
+        var checkResponse = IsValid(working, [schema], context);
+
+        bool TryApply(Func<JsonObject, bool> apply)
+        {
+            var candidate = (JsonObject)working.DeepClone();
+            if (!apply(candidate) || (checkResponse && !IsValid(candidate, [schema], context)))
+            {
+                return false;
+            }
+            working = candidate;
+            return true;
+        }
 
         foreach (var (name, value) in requestBody ?? Enumerable.Empty<KeyValuePair<string, JsonNode?>>())
         {
-            var propertySchemas = GetPropertySchemas([schema], body, name, context);
-            if (propertySchemas.Count == 0 || propertySchemas.Any(s => s.ReadOnly || s.WriteOnly))
+            _ = TryApply(candidate =>
             {
-                continue;
-            }
+                var propertySchemas = GetPropertySchemas([schema], candidate, name, context);
+                if (propertySchemas.Count == 0 || propertySchemas.Any(s => s.ReadOnly || s.WriteOnly))
+                {
+                    return false;
+                }
 
-            var merged = Merge(value, body[name], propertySchemas, context, 0);
-            if (!IsValid(merged, propertySchemas, context))
-            {
-                continue;
-            }
+                var merged = Merge(value, candidate[name], propertySchemas, context, 0);
+                if (!IsValid(merged, propertySchemas, context))
+                {
+                    return false;
+                }
 
-            body[name] = merged;
-            changed = true;
+                candidate[name] = merged;
+                return true;
+            });
         }
 
         foreach (var parameter in parameters)
@@ -84,27 +171,31 @@ internal static class OpenApiRequestReflector
 
             var pointer = mappings is not null && mappings.TryGetValue(parameter.Name, out var mapped) ?
                 mapped : "/" + EscapePointerSegment(parameter.Name);
-            if (!TryResolve(body, schema, pointer, context, out var parent, out var propertyName, out var propertySchemas) ||
-                propertySchemas.Any(s => s.WriteOnly))
+            _ = TryApply(candidate =>
             {
-                continue;
-            }
+                if (!TryResolve(candidate, schema, pointer, context, out var parent, out var propertyName, out var propertySchemas) ||
+                    propertySchemas.Any(s => s.WriteOnly))
+                {
+                    return false;
+                }
 
-            // a value must be valid for all declarations, so converting it using any of them is enough
-            var candidates = OpenApiSchemaValidator.GetParameterValueCandidates(
-                parameter.Values, propertySchemas[0], parameter.Name, parameter.Style, parameter.Explode,
-                parameter.Decode, SchemaValidationDirection.Response, strictNullableEnums);
-            var value = candidates.FirstOrDefault(c => IsValid(c, propertySchemas, context));
-            if (value is null)
-            {
-                continue;
-            }
+                // convert using all declarations, because eg. only one of them might declare the type
+                var conversionSchema = propertySchemas.Count == 1 ? propertySchemas[0] : new OpenApiSchema { AllOf = propertySchemas };
+                var values = OpenApiSchemaValidator.GetParameterValueCandidates(
+                    parameter.Values, conversionSchema, parameter.Name, parameter.Style, parameter.Explode,
+                    parameter.Decode, SchemaValidationDirection.Response, context.StrictNullableEnums);
+                var value = values.FirstOrDefault(c => IsValid(c, propertySchemas, context));
+                if (value is null)
+                {
+                    return false;
+                }
 
-            parent[propertyName] = value;
-            changed = true;
+                parent[propertyName] = value;
+                return true;
+            });
         }
 
-        return changed;
+        return working;
     }
 
     // merges a request value into the existing response value, leaving out
@@ -133,7 +224,7 @@ internal static class OpenApiRequestReflector
                 return result;
             case JsonArray array:
                 var itemSchemas = schemas
-                    .SelectMany(s => GetApplicableSchemas(s, existing, context, 0))
+                    .SelectMany(s => GetApplicableSchemas(s, existing, context, 0, new HashSet<IOpenApiSchema>(ReferenceEqualityComparer.Instance)))
                     .Select(s => s.Items)
                     .OfType<IOpenApiSchema>()
                     .ToList();
@@ -147,7 +238,9 @@ internal static class OpenApiRequestReflector
     // value must satisfy together. Dynamic properties are declared by additionalProperties
     private static List<IOpenApiSchema> GetPropertySchemas(IEnumerable<IOpenApiSchema> schemas, JsonNode? instance, string name, Context context)
     {
-        var applicable = schemas.SelectMany(s => GetApplicableSchemas(s, instance, context, 0)).ToList();
+        var applicable = schemas
+            .SelectMany(s => GetApplicableSchemas(s, instance, context, 0, new HashSet<IOpenApiSchema>(ReferenceEqualityComparer.Instance)))
+            .ToList();
         var declared = applicable
             .Select(s => s.Properties is not null && s.Properties.TryGetValue(name, out var p) ? p : null)
             .OfType<IOpenApiSchema>()
@@ -162,8 +255,15 @@ internal static class OpenApiRequestReflector
     // the schema and its allOf subschemas, and of oneOf/anyOf alternatives, the
     // one that the instance matches, so that properties are looked up in the
     // alternative that the response body was generated from
-    private static IEnumerable<IOpenApiSchema> GetApplicableSchemas(IOpenApiSchema schema, JsonNode? instance, Context context, int depth)
+    private static IEnumerable<IOpenApiSchema> GetApplicableSchemas(IOpenApiSchema schema, JsonNode? instance, Context context, int depth, HashSet<IOpenApiSchema> visited)
     {
+        context.Charge();
+        // schemas referenced repeatedly apply only once
+        if (!visited.Add(ResolveTarget(schema)))
+        {
+            yield break;
+        }
+
         yield return schema;
         if (depth > MaxDepth)
         {
@@ -176,7 +276,7 @@ internal static class OpenApiRequestReflector
             {
                 continue;
             }
-            foreach (var nested in GetApplicableSchemas(subSchema, instance, context, depth + 1))
+            foreach (var nested in GetApplicableSchemas(subSchema, instance, context, depth + 1, visited))
             {
                 yield return nested;
             }
@@ -185,7 +285,7 @@ internal static class OpenApiRequestReflector
         var alternative = SelectAlternative(schema.OneOf is { Count: > 0 } ? schema.OneOf : schema.AnyOf, instance, context);
         if (alternative is not null)
         {
-            foreach (var nested in GetApplicableSchemas(alternative, instance, context, depth + 1))
+            foreach (var nested in GetApplicableSchemas(alternative, instance, context, depth + 1, visited))
             {
                 yield return nested;
             }
@@ -223,20 +323,38 @@ internal static class OpenApiRequestReflector
     }
 
     private static bool IsValid(JsonNode? value, List<IOpenApiSchema> schemas, Context context) =>
-        schemas.All(schema =>
-            OpenApiSchemaValidator.Validate(value, schema, SchemaValidationDirection.Response,
-                strictNullableEnums: context.StrictNullableEnums, documentUri: context.DocumentUri).Count == 0 &&
-            SatisfiesConstraints(value, schema, context, 0));
+        schemas.All(schema => MatchesStructure(value, schema, context) && SatisfiesConstraints(value, schema, context, 0));
+
+    private static bool MatchesStructure(JsonNode? value, IOpenApiSchema schema, Context context)
+    {
+        context.Charge();
+        return OpenApiSchemaValidator.Validate(value, schema, SchemaValidationDirection.Response,
+            strictNullableEnums: context.StrictNullableEnums, documentUri: context.DocumentUri).Count == 0;
+    }
 
     // OpenApiSchemaValidator ignores value constraints, so check them separately
     // to avoid replacing valid generated values with invalid ones
     private static bool SatisfiesConstraints(JsonNode? value, IOpenApiSchema schema, Context context, int depth)
     {
+        context.Charge();
         if (depth > MaxDepth)
         {
             return true;
         }
 
+        // schemas referenced repeatedly are checked once per value
+        var key = (value, ResolveTarget(schema));
+        if (context.ConstraintResults.TryGetValue(key, out var result))
+        {
+            return result;
+        }
+        result = SatisfiesConstraintsCore(value, schema, context, depth);
+        context.ConstraintResults[key] = result;
+        return result;
+    }
+
+    private static bool SatisfiesConstraintsCore(JsonNode? value, IOpenApiSchema schema, Context context, int depth)
+    {
         if (!SatisfiesOwnConstraints(value, schema, context, depth))
         {
             return false;
@@ -250,9 +368,7 @@ internal static class OpenApiRequestReflector
         foreach (var alternatives in new[] { schema.OneOf, schema.AnyOf })
         {
             if (alternatives is { Count: > 0 } && !alternatives.Any(a => a is not null &&
-                OpenApiSchemaValidator.Validate(value, a, SchemaValidationDirection.Response,
-                    strictNullableEnums: context.StrictNullableEnums, documentUri: context.DocumentUri).Count == 0 &&
-                SatisfiesConstraints(value, a, context, depth + 1)))
+                MatchesStructure(value, a, context) && SatisfiesConstraints(value, a, context, depth + 1)))
             {
                 return false;
             }
@@ -287,8 +403,7 @@ internal static class OpenApiRequestReflector
                 {
                     return false;
                 }
-                if (schema.UniqueItems == true &&
-                    array.Select((item, i) => array.Skip(i + 1).Any(other => JsonNode.DeepEquals(item, other))).Any(duplicate => duplicate))
+                if (schema.UniqueItems == true && HasDuplicates(array, context))
                 {
                     return false;
                 }
@@ -301,6 +416,42 @@ internal static class OpenApiRequestReflector
                 return true;
         }
     }
+
+    // compares only items with the same shape, so that distinct scalars don't
+    // need pairwise comparisons
+    private static bool HasDuplicates(JsonArray array, Context context)
+    {
+        var buckets = new Dictionary<string, List<JsonNode?>>(StringComparer.Ordinal);
+        foreach (var item in array)
+        {
+            var key = item switch
+            {
+                JsonObject obj => "o:" + string.Join(',', obj.Select(p => p.Key).Order(StringComparer.Ordinal)),
+                JsonArray items => "a:" + items.Count.ToString(CultureInfo.InvariantCulture),
+                // numbers are compared by value, eg. 1 equals 1.0
+                JsonValue value when value.GetValueKind() == JsonValueKind.Number &&
+                    decimal.TryParse(value.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var number) =>
+                    "n:" + (number / 1.0000000000000000000000000000m).ToString(CultureInfo.InvariantCulture),
+                null => "null",
+                _ => "v:" + item.ToJsonString()
+            };
+            if (!buckets.TryGetValue(key, out var bucket))
+            {
+                buckets[key] = [item];
+                continue;
+            }
+            context.Charge(bucket.Count);
+            if (bucket.Any(other => JsonNode.DeepEquals(item, other)))
+            {
+                return true;
+            }
+            bucket.Add(item);
+        }
+        return false;
+    }
+
+    private static IOpenApiSchema ResolveTarget(IOpenApiSchema schema) =>
+        schema is OpenApiSchemaReference reference ? (IOpenApiSchema?)reference.Target ?? schema : schema;
 
     private static bool SatisfiesNumberConstraints(string text, IOpenApiSchema schema)
     {

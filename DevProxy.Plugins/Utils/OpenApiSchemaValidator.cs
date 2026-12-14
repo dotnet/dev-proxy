@@ -83,8 +83,9 @@ internal static partial class OpenApiSchemaValidator
     /// branches), items are coerced using each of them. Other interpretations keep
     /// values as strings, treat values as scalars when the
     /// schema allows both arrays and scalars, and when <paramref name="decode"/> is set,
-    /// decode array items after splitting, so that encoded delimiters are kept in items, and
-    /// interpret each array item on its own as the first interpretation allowed by the items schema.
+    /// decode values before splitting arrays (array items are first decoded after splitting,
+    /// so that encoded delimiters are kept in items), and interpret each array item on its
+    /// own as the first interpretation allowed by the items schema.
     /// </summary>
     /// <param name="values">Raw values; when <paramref name="decode"/> is set, they're still encoded.</param>
     /// <param name="decode">Function to decode (e.g. URI-unescape) values, or null if they aren't encoded.</param>
@@ -106,11 +107,13 @@ internal static partial class OpenApiSchemaValidator
         {
             // e.g. anyOf: [{ type: array, items: { type: integer } }, { type: array, items: { type: boolean } }]
             var itemsSchemas = GetItemsSchemas(schema);
-            var splits = new List<Func<IEnumerable<string>>> { () => SplitArrayValues(decodedValues, name, style, explode) };
+            // splitting before decoding keeps encoded delimiters in items, so it's the most likely interpretation
+            var splits = new List<Func<IEnumerable<string>>>();
             if (decode is not null)
             {
                 splits.Add(() => SplitArrayValues(values, name, style, explode).Select(decode));
             }
+            splits.Add(() => SplitArrayValues(decodedValues, name, style, explode));
 
             foreach (var split in splits)
             {

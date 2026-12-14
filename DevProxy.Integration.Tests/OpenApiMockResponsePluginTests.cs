@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
+using System.Globalization;
 using System.Net;
 using System.Text.Json.Nodes;
 using DevProxy.Abstractions.LanguageModel;
@@ -692,11 +693,86 @@ public sealed class OpenApiMockResponsePluginTests
                         schema:
                           type: object
                           properties:
-                            tags: { type: array, items: { type: string, enum: ['a,b', c] } }
+                            tags: { type: array, items: { type: string } }
                         example: { tags: [c] }
             """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/filter?tags=a%2Cb,c", null));
 
         Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "tags": ["a,b", "c"] }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
+    public async Task PathParameter_IsConvertedUsingAllAllOfDeclarations()
+    {
+        var results = await SendAsync("""
+            /items/{id}:
+              get:
+                parameters:
+                  - { name: id, in: path, required: true, schema: { type: string } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          allOf:
+                            - { properties: { id: { minimum: 1 } } }
+                            - { type: object, properties: { id: { type: integer } } }
+                        example: { id: 5 }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items/42", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "id": 42 }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
+    public async Task ValueInvalidatingEnclosingObject_IsNotReflected()
+    {
+        var results = await SendAsync("""
+            /items/{id}:
+              get:
+                parameters:
+                  - { name: id, in: path, required: true, schema: { type: integer } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          maxProperties: 1
+                          properties:
+                            id: { type: integer }
+                            title: { type: string }
+                        example: { title: sample }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items/42", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "title": "sample" }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
+    public async Task RepeatedSchemaReferences_AreEvaluatedOnce()
+    {
+        var components = new System.Text.StringBuilder("schemas:\n");
+        for (var i = 0; i < 30; i++)
+        {
+            _ = components.Append(CultureInfo.InvariantCulture, $"  S{i}: {{ allOf: [{{ $ref: '#/components/schemas/S{i + 1}' }}, {{ $ref: '#/components/schemas/S{i + 1}' }}] }}\n");
+        }
+        _ = components.Append("  S30: { type: object, properties: { id: { type: integer, minimum: 0 } } }\n");
+
+        var results = await SendAsync("""
+            /items/{id}:
+              get:
+                parameters:
+                  - { name: id, in: path, required: true, schema: { type: integer } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema: { $ref: '#/components/schemas/S0' }
+                        example: { id: 5 }
+            """, components.ToString(), "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items/42", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "id": 42 }"""), JsonNode.Parse(results[0].Body)));
     }
 
     [Theory]
