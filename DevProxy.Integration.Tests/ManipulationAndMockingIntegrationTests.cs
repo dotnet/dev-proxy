@@ -10,6 +10,7 @@ using DevProxy.Abstractions.Proxy;
 using DevProxy.Plugins.Behavior;
 using DevProxy.Plugins.Manipulation;
 using DevProxy.Plugins.Mocking;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -178,6 +179,36 @@ public sealed class ManipulationAndMockingIntegrationTests
         Assert.Equal("2", remaining);
         Assert.Equal("4", Assert.Single(response.Headers.GetValues("RateLimit-Limit")));
         Assert.Equal("keep", Assert.Single(response.Headers.GetValues("X-Unrelated")));
+    }
+
+    [Fact]
+    public async Task Rewrite_ToAnotherHost_RetryAfterDetectsThrottlingRegisteredAfterRewrite()
+    {
+        await using var origin = await FakeOrigin.StartAsync();
+        var (rateLimiting, rewrite) = CreateEmulatorRoutingPlugins(origin.Host);
+        using var loggerFactory = new CapturingLoggerFactory();
+        var retryAfter = new RetryAfterPlugin(
+            new Logger<RetryAfterPlugin>(loggerFactory),
+            KestrelProxyHarness.BuildUrlsToWatch(EmulatedHost));
+
+        await using var proxy = await KestrelProxyHarness.StartAsync(EmulatedHost, [retryAfter, rewrite, rateLimiting]);
+        using var client = proxy.CreateHttpClient();
+        var url = new Uri($"http://{EmulatedHost}/get");
+
+        // rateLimit:4 / costPerRequest:2 ⇒ #1 and #2 pass, #3 is throttled by
+        // RateLimitingPlugin, and the immediate retry #4 must be caught by RetryAfterPlugin
+        using var first = await client.GetAsync(url);
+        using var second = await client.GetAsync(url);
+        using var throttled = await client.GetAsync(url);
+        using var retry = await client.GetAsync(url);
+
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+        Assert.Equal(HttpStatusCode.TooManyRequests, throttled.StatusCode);
+        Assert.Equal(HttpStatusCode.TooManyRequests, retry.StatusCode);
+        Assert.Contains(
+            loggerFactory.LogsOfType(MessageType.Failed),
+            l => l.Message.Contains("before waiting for the Retry-After period", StringComparison.Ordinal));
     }
 
     [Fact]
