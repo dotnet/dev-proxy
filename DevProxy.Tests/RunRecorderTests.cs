@@ -620,6 +620,27 @@ public sealed class RunRecorderTests
             FailOn.Violations | FailOn.NoTraffic | FailOn.NotVerified,
             DevProxyCommand.ParseFailOn(["violations,No-Traffic", "not-verified"]));
 
+    [Theory]
+    [InlineData(",", false)]
+    [InlineData(" ", false)]
+    [InlineData(" , ", false)]
+    [InlineData("bogus", false)]
+    [InlineData("violations,", true)]
+    public void ValidateFailOn_RejectsValuesWithoutVerdicts(string value, bool valid)
+    {
+        var option = new System.CommandLine.Option<string[]>(DevProxyCommand.FailOnOptionName)
+        {
+            AllowMultipleArgumentsPerToken = true,
+            Arity = System.CommandLine.ArgumentArity.OneOrMore
+        };
+        option.Validators.Add(DevProxyCommand.ValidateFailOn);
+        var command = new System.CommandLine.RootCommand { option };
+
+        var result = command.Parse([DevProxyCommand.FailOnOptionName, value]);
+
+        Assert.Equal(valid, result.Errors.Count == 0);
+    }
+
     [Fact]
     public void ParseFailOn_NoValues_ReturnsNone() =>
         Assert.Equal(FailOn.None, DevProxyCommand.ParseFailOn(null));

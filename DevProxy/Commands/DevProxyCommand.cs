@@ -1048,17 +1048,7 @@ sealed class DevProxyCommand : RootCommand
             Description = $"Exit with a non-zero exit code when the run ends with one of these verdicts. Allowed values: {string.Join(", ", _failOnValues.Keys)}. Separate multiple values with a space or comma",
             HelpName = "verdict"
         };
-        failOnOption.Validators.Add(input =>
-        {
-            foreach (var value in SplitFailOnValues(input.Tokens.Select(t => t.Value)))
-            {
-                if (!_failOnValues.ContainsKey(value))
-                {
-                    input.AddError($"'{value}' is not a valid --fail-on value. Allowed values: {string.Join(", ", _failOnValues.Keys)}");
-                    return;
-                }
-            }
-        });
+        failOnOption.Validators.Add(ValidateFailOn);
 
         var outputOption = new Option<OutputFormat?>(OutputOptionName)
         {
@@ -1208,6 +1198,24 @@ sealed class DevProxyCommand : RootCommand
         if (isDiscover == true)
         {
             proxyConfiguration.Record = true;
+        }
+    }
+
+    internal static void ValidateFailOn(OptionResult input)
+    {
+        var values = SplitFailOnValues(input.Tokens.Select(t => t.Value)).ToArray();
+        if (values.Length == 0)
+        {
+            input.AddError($"--fail-on requires at least one value. Allowed values: {string.Join(", ", _failOnValues.Keys)}");
+            return;
+        }
+        foreach (var value in values)
+        {
+            if (!_failOnValues.ContainsKey(value))
+            {
+                input.AddError($"'{value}' is not a valid --fail-on value. Allowed values: {string.Join(", ", _failOnValues.Keys)}");
+                return;
+            }
         }
     }
 
