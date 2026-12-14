@@ -140,7 +140,10 @@ public sealed class RateLimitingPlugin(
                     BuildThrottleKey(request),
                     ShouldThrottle,
                     _resetTime
-                ));
+                )
+                {
+                    MatchesRequest = MatchesThrottleKey
+                });
                 ThrottleResponse(e);
                 state.HasBeenSet = true;
             }
@@ -183,7 +186,10 @@ public sealed class RateLimitingPlugin(
                             BuildThrottleKey(request),
                             ShouldThrottle,
                             _resetTime
-                        ));
+                        )
+                        {
+                            MatchesRequest = MatchesThrottleKey
+                        });
                     }
 
                     string body = ProxyUtils.SerializeBody(Configuration.CustomResponse.Body);
@@ -227,6 +233,9 @@ public sealed class RateLimitingPlugin(
         Logger.LogTrace("Left {Name}", nameof(BeforeResponseAsync));
         return Task.CompletedTask;
     }
+
+    private static bool MatchesThrottleKey(IHttpRequest request, string throttlingKey) =>
+        BuildThrottleKey(request) == throttlingKey;
 
     private ThrottlingInfo ShouldThrottle(IHttpRequest request, string throttlingKey)
     {

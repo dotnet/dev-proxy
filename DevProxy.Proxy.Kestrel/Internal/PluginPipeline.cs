@@ -100,6 +100,8 @@ internal sealed class PluginPipeline
         }
 
         _runRecorder?.RecordWatchedRequest();
+        // Keeps expectations pending until plugins checked this request
+        using var requestChecks = _runRecorder?.BeginRequestChecks(args.RequestReceivedAt);
         var loggingContext = new LoggingContext(session);
 
         // Open the requestId scope for the whole request phase so that plugin logs

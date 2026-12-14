@@ -128,7 +128,10 @@ public sealed class LanguageModelRateLimitingPlugin(
                     BuildThrottleKey(request),
                     ShouldThrottle,
                     window.ResetTime
-                ));
+                )
+                {
+                    MatchesRequest = MatchesThrottleKey
+                });
                 ThrottleResponse(e, openAiRequest?.Model, window);
                 state.HasBeenSet = true;
             }
@@ -164,7 +167,10 @@ public sealed class LanguageModelRateLimitingPlugin(
                             BuildThrottleKey(request),
                             ShouldThrottle,
                             window.ResetTime
-                        ));
+                        )
+                        {
+                            MatchesRequest = MatchesThrottleKey
+                        });
                     }
 
                     string body = Configuration.CustomResponse.Body is not null ?
@@ -298,6 +304,9 @@ public sealed class LanguageModelRateLimitingPlugin(
                 _completionTokensUsed);
         }
     }
+
+    private static bool MatchesThrottleKey(IHttpRequest request, string throttlingKey) =>
+        BuildThrottleKey(request) == throttlingKey;
 
     private ThrottlingInfo ShouldThrottle(IHttpRequest request, string throttlingKey)
     {

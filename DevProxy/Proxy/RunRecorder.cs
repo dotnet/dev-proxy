@@ -82,6 +82,8 @@ public sealed class RunRecorder : IRunRecorder
     private readonly Dictionary<object, PendingCheck> _pendingChecks = new(ReferenceEqualityComparer.Instance);
     // Expectations that were registered or violated
     private readonly ConditionalWeakTable<object, object> _seenExpectations = [];
+    // Requests that plugins are still checking
+    private readonly HashSet<RequestChecks> _requestsInCheck = new(ReferenceEqualityComparer.Instance);
 
     public FailOn FailOn { get; set; }
 
@@ -147,6 +149,24 @@ public sealed class RunRecorder : IRunRecorder
                 _pendingChecks[expectation] = new(pluginName, deadline);
             }
             ResolvePendingChecks();
+        }
+    }
+
+    public IDisposable BeginRequestChecks(DateTime requestReceivedAt)
+    {
+        var requestChecks = new RequestChecks(this, requestReceivedAt);
+        lock (_expectationsLock)
+        {
+            _ = _requestsInCheck.Add(requestChecks);
+        }
+        return requestChecks;
+    }
+
+    private void EndRequestChecks(RequestChecks requestChecks)
+    {
+        lock (_expectationsLock)
+        {
+            _ = _requestsInCheck.Remove(requestChecks);
         }
     }
 
@@ -242,7 +262,14 @@ public sealed class RunRecorder : IRunRecorder
     private void ResolvePendingChecks()
     {
         var now = DateTime.Now;
-        foreach (var (expectation, pending) in _pendingChecks.Where(p => p.Value.Deadline() <= now).ToArray())
+        // A request that arrived before the deadline can still violate the
+        // expectation until plugins checked it
+        var oldestRequestInCheck = _requestsInCheck.Count == 0
+            ? DateTime.MaxValue
+            : _requestsInCheck.Min(r => r.RequestReceivedAt);
+        foreach (var (expectation, pending) in _pendingChecks
+            .Where(p => p.Value.Deadline() is var deadline && deadline <= now && deadline <= oldestRequestInCheck)
+            .ToArray())
         {
             _ = _pendingChecks.Remove(expectation);
             RecordCheck(pending.PluginName);
@@ -250,6 +277,13 @@ public sealed class RunRecorder : IRunRecorder
     }
 
     private sealed record PendingCheck(string PluginName, Func<DateTime> Deadline);
+
+    private sealed class RequestChecks(RunRecorder recorder, DateTime requestReceivedAt) : IDisposable
+    {
+        public DateTime RequestReceivedAt { get; } = requestReceivedAt;
+
+        public void Dispose() => recorder.EndRequestChecks(this);
+    }
 
     // Call while holding _countersLock
     private PluginCounters GetCounters(string pluginName)

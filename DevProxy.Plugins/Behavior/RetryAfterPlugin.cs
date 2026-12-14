@@ -26,9 +26,16 @@ public sealed class RetryAfterPlugin(
     public static readonly string ThrottledRequestsKey = "ThrottledRequests";
     // URL of the request when this plugin saw it, before later plugins could rewrite it
     private const string _requestUrlKey = $"{nameof(RetryAfterPlugin)}.RequestUrl";
+    // Throttlers that existed when this plugin saw the request
+    private const string _knownThrottlersKey = $"{nameof(RetryAfterPlugin)}.KnownThrottlers";
+    // Throttler whose window this plugin extended when it throttled the request
+    private const string _extendedThrottlerKey = $"{nameof(RetryAfterPlugin)}.ExtendedThrottler";
+    // How long to keep a Retry-After period after it ended, so that requests
+    // that arrived during it, but that a plugin delayed, are still checked
+    private static readonly TimeSpan _expiredRetryAfterRetention = TimeSpan.FromMinutes(5);
 
-    // Throttlers whose Retry-After period this plugin expects the client to honor
-    private readonly ConcurrentDictionary<ThrottlerInfo, byte> _expectedThrottlers = new();
+    // When the client received the Retry-After period of each throttler
+    private readonly ConcurrentDictionary<ThrottlerInfo, DateTime> _retryAfterDeliveredAt = new();
 
     public override string Name => nameof(RetryAfterPlugin);
 
@@ -49,37 +56,56 @@ public sealed class RetryAfterPlugin(
             return Task.CompletedTask;
         }
         e.SessionData[_requestUrlKey] = e.ProxySession.Request.Url;
+        e.SessionData[_knownThrottlersKey] = new HashSet<ThrottlerInfo>(
+            GetThrottlers(e.GlobalData), ReferenceEqualityComparer.Instance);
+
+        // Whether the client sent the request during a Retry-After period it
+        // was told about. Decided by when the request arrived, because a
+        // plugin earlier in the pipeline might have delayed it.
+        var violatedThrottler = FindViolatedThrottler(e);
         if (e.ResponseState.HasBeenSet)
         {
-            // A plugin earlier in the pipeline already answered the request,
-            // but the client still didn't wait for the Retry-After period
-            RecordEarlyRetry(e);
+            // A plugin earlier in the pipeline already answered the request
+            if (violatedThrottler is not null)
+            {
+                RecordEarlyRetry(e, violatedThrottler, "");
+            }
             Logger.LogRequest("Response already set", MessageType.Skipped, new LoggingContext(e.ProxySession));
             return Task.CompletedTask;
         }
 
-        ThrottleIfNecessary(e);
+        if (!ThrottleIfNecessary(e, violatedThrottler) && violatedThrottler is not null)
+        {
+            // The Retry-After period ended while the request was delayed
+            RecordEarlyRetry(e, violatedThrottler, "");
+        }
 
         Logger.LogTrace("Left {Name}", nameof(BeforeRequestAsync));
         return Task.CompletedTask;
     }
 
-    public override Task BeforeResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken)
+    public override Task AfterResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(e);
 
-        PruneExpiredThrottlers();
+        PruneExpiredPeriods();
 
         // Only requests this plugin checked before they were sent
-        if (runRecorder is null ||
-            !e.SessionData.TryGetValue(_requestUrlKey, out var requestUrl) ||
+        if (!e.SessionData.TryGetValue(_requestUrlKey, out var requestUrl) ||
             requestUrl is not string originalUrl ||
-            !e.GlobalData.TryGetValue(ThrottledRequestsKey, out var value) ||
-            value is not List<ThrottlerInfo> throttledRequests)
+            !e.SessionData.TryGetValue(_knownThrottlersKey, out var known) ||
+            known is not HashSet<ThrottlerInfo> knownThrottlers)
         {
             return Task.CompletedTask;
         }
 
+        // The response tells the client about the throttling that plugins
+        // applied to this request. The Retry-After period starts now, when
+        // the client receives it, not when the plugin throttled the request.
+        var deliveredAt = DateTime.Now;
+        var extendedThrottler = e.SessionData.TryGetValue(_extendedThrottlerKey, out var extended)
+            ? extended as ThrottlerInfo
+            : null;
         // Expect the client to honor Retry-After only for throttling that
         // applies to requests as this plugin sees them. Otherwise, the
         // client's retries bypass this plugin, for example because a later
@@ -87,65 +113,89 @@ public sealed class RetryAfterPlugin(
         var request = string.Equals(originalUrl, e.ProxySession.Request.Url, StringComparison.Ordinal)
             ? e.ProxySession.Request
             : new RequestWithUrl(e.ProxySession.Request, originalUrl);
-        foreach (var throttler in throttledRequests.ToArray())
+        foreach (var throttler in GetThrottlers(e.GlobalData))
         {
-            if (throttler.ResetTime > DateTime.Now &&
-                throttler.ShouldThrottle(request, throttler.ThrottlingKey).ThrottleForSeconds > 0)
+            if ((knownThrottlers.Contains(throttler) && throttler != extendedThrottler) ||
+                throttler.ResetTime <= deliveredAt ||
+                !Matches(throttler, request))
             {
-                runRecorder.ExpectCheck(Name, throttler, () => throttler.ResetTime);
-                _ = _expectedThrottlers.TryAdd(throttler, 0);
+                continue;
             }
+
+            // A period that this plugin extended started when the client
+            // received the first throttling response
+            _ = _retryAfterDeliveredAt.TryAdd(throttler, deliveredAt);
+            runRecorder?.ExpectCheck(Name, throttler, () => throttler.ResetTime);
         }
 
         return Task.CompletedTask;
     }
 
-    private void PruneExpiredThrottlers()
+    private static ThrottlerInfo[] GetThrottlers(Dictionary<string, object> globalData) =>
+        globalData.TryGetValue(ThrottledRequestsKey, out var value) && value is List<ThrottlerInfo> throttledRequests
+            ? [.. throttledRequests]
+            : [];
+
+    // Whether the request matches the throttler's key, also after its
+    // throttling window reset
+    private static bool Matches(ThrottlerInfo throttler, IHttpRequest request) =>
+        throttler.MatchesRequest?.Invoke(request, throttler.ThrottlingKey) ??
+        throttler.ShouldThrottle(request, throttler.ThrottlingKey).ThrottleForSeconds > 0;
+
+    private void PruneExpiredPeriods()
     {
-        var now = DateTime.Now;
-        foreach (var throttler in _expectedThrottlers.Keys)
+        var retainAfter = DateTime.Now - _expiredRetryAfterRetention;
+        foreach (var throttler in _retryAfterDeliveredAt.Keys)
         {
-            if (throttler.ResetTime < now)
+            if (throttler.ResetTime < retainAfter)
             {
-                _ = _expectedThrottlers.TryRemove(throttler, out _);
+                _ = _retryAfterDeliveredAt.TryRemove(throttler, out _);
             }
         }
     }
 
-    private void RecordEarlyRetry(ProxyRequestArgs e)
+    private ThrottlerInfo? FindViolatedThrottler(ProxyRequestArgs e)
     {
+        PruneExpiredPeriods();
+        var receivedAt = e.RequestReceivedAt;
         var request = e.ProxySession.Request;
-        // Only throttlers from earlier responses, because a plugin that
-        // throttled this request already added its throttler
-        PruneExpiredThrottlers();
-        foreach (var throttler in _expectedThrottlers.Keys)
+        foreach (var (throttler, deliveredAt) in _retryAfterDeliveredAt)
         {
-            if (throttler.ShouldThrottle(request, throttler.ThrottlingKey).ThrottleForSeconds > 0)
+            // Requests that arrived before the client received the throttling
+            // response were already in flight, so they don't count
+            if (deliveredAt <= receivedAt &&
+                receivedAt < throttler.ResetTime &&
+                Matches(throttler, request))
             {
-                Logger.LogRequest(
-                    $"Calling {request.Url} before waiting for the Retry-After period. Throttling on {throttler.ThrottlingKey}.",
-                    MessageType.Violation,
-                    new LoggingContext(e.ProxySession));
-                runRecorder?.RecordViolation(Name, throttler);
-                _ = _expectedThrottlers.TryRemove(throttler, out _);
-                return;
+                return throttler;
             }
         }
+        return null;
     }
 
-    private void ThrottleIfNecessary(ProxyRequestArgs e)
+    private void RecordEarlyRetry(ProxyRequestArgs e, ThrottlerInfo throttler, string action)
+    {
+        Logger.LogRequest(
+            $"Calling {e.ProxySession.Request.Url} before waiting for the Retry-After period.{action} Throttling on {throttler.ThrottlingKey}.",
+            MessageType.Violation,
+            new LoggingContext(e.ProxySession));
+        runRecorder?.RecordViolation(Name, throttler);
+        _ = _retryAfterDeliveredAt.TryRemove(throttler, out _);
+    }
+
+    private bool ThrottleIfNecessary(ProxyRequestArgs e, ThrottlerInfo? violatedThrottler)
     {
         var request = e.ProxySession.Request;
         if (!e.GlobalData.TryGetValue(ThrottledRequestsKey, out var value))
         {
             Logger.LogRequest("Request not throttled", MessageType.Skipped, new LoggingContext(e.ProxySession));
-            return;
+            return false;
         }
 
         if (value is not List<ThrottlerInfo> throttledRequests)
         {
             Logger.LogRequest("Request not throttled", MessageType.Skipped, new LoggingContext(e.ProxySession));
-            return;
+            return false;
         }
 
         var expiredThrottlers = throttledRequests.Where(t => t.ResetTime < DateTime.Now).ToArray();
@@ -157,7 +207,7 @@ public sealed class RetryAfterPlugin(
         if (throttledRequests.Count == 0)
         {
             Logger.LogRequest("Request not throttled", MessageType.Skipped, new LoggingContext(e.ProxySession));
-            return;
+            return false;
         }
 
         foreach (var throttler in throttledRequests)
@@ -165,17 +215,31 @@ public sealed class RetryAfterPlugin(
             var throttleInfo = throttler.ShouldThrottle(request, throttler.ThrottlingKey);
             if (throttleInfo.ThrottleForSeconds > 0)
             {
-                var message = $"Calling {request.Url} before waiting for the Retry-After period. Request will be throttled. Throttling on {throttler.ThrottlingKey}.";
-                Logger.LogRequest(message, MessageType.Violation, new LoggingContext(e.ProxySession));
-                runRecorder?.RecordViolation(Name, throttler);
+                string message;
+                if (violatedThrottler is not null)
+                {
+                    RecordEarlyRetry(e, violatedThrottler, " Request will be throttled.");
+                    message = $"Calling {request.Url} before waiting for the Retry-After period. Request will be throttled. Throttling on {violatedThrottler.ThrottlingKey}.";
+                }
+                else
+                {
+                    // The request was sent before the client received the
+                    // throttling response, so it's throttled, but it isn't
+                    // a violation
+                    message = $"Request to {request.Url} was sent before the client received the Retry-After period. Request will be throttled. Throttling on {throttler.ThrottlingKey}.";
+                    Logger.LogRequest(message, MessageType.Chaos, new LoggingContext(e.ProxySession));
+                    runRecorder?.RecordFault(Name);
+                }
 
                 throttler.ResetTime = DateTime.Now.AddSeconds(throttleInfo.ThrottleForSeconds);
-                UpdateProxyResponse(e, throttleInfo, string.Join(' ', message));
-                return;
+                e.SessionData[_extendedThrottlerKey] = throttler;
+                UpdateProxyResponse(e, throttleInfo, message);
+                return true;
             }
         }
 
         Logger.LogRequest("Request not throttled", MessageType.Skipped, new LoggingContext(e.ProxySession));
+        return false;
     }
 
     private static void UpdateProxyResponse(ProxyRequestArgs e, ThrottlingInfo throttlingInfo, string message)

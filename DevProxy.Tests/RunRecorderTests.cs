@@ -141,7 +141,7 @@ public sealed class RunRecorderTests
         // A later plugin throttles the request
         throttledRequests.Add(throttler);
         // The throttled response registers the expectation
-        await plugin.BeforeResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         // A rate limiter earlier in the pipeline answers the early retry
         await plugin.BeforeRequestAsync(new(session, new ResponseState { HasBeenSet = true }) { GlobalData = globalData }, CancellationToken.None);
         throttler.ResetTime = DateTime.Now.AddSeconds(-1);
@@ -174,12 +174,110 @@ public sealed class RunRecorderTests
 
         await plugin.BeforeRequestAsync(new(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         throttledRequests.Add(throttler);
-        await plugin.BeforeResponseAsync(new(CreateSession("https://api.fabrikam.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await plugin.AfterResponseAsync(new(CreateSession("https://api.fabrikam.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         throttler.ResetTime = DateTime.Now.AddSeconds(-1);
 
         // Retries to the original URL don't match the throttler, so the
         // plugin can't verify that the client honored Retry-After
         Assert.Equal(0, recorder.GetSummary().Checks);
+    }
+
+    [Fact]
+    public async Task RetryAfterPlugin_RequestSentBeforeThrottlingResponseWasDelivered_IsNotViolation()
+    {
+        // Rate limiting followed by latency: the rate limiter throttles a
+        // request, but latency delays the response, so the client sends
+        // another request before it learns about the Retry-After period
+        var recorder = new RunRecorder();
+        var plugin = new RetryAfterPlugin(
+            NullLogger<RetryAfterPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            recorder);
+        var throttler = new ThrottlerInfo("key", (_, _) => new(60, "Retry-After"), DateTime.Now.AddMinutes(1));
+        var throttledRequests = new List<ThrottlerInfo>();
+        var globalData = new Dictionary<string, object>
+        {
+            [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
+        };
+        var throttledSessionData = new Dictionary<string, object>();
+        var throttledSession = CreateSession("https://api.contoso.com/items");
+
+        await plugin.BeforeRequestAsync(new(throttledSession, new ResponseState()) { GlobalData = globalData, SessionData = throttledSessionData }, CancellationToken.None);
+        throttledRequests.Add(throttler);
+        var inFlightRequest = new ProxyRequestArgs(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] };
+        await plugin.AfterResponseAsync(new(throttledSession, new ResponseState()) { GlobalData = globalData, SessionData = throttledSessionData }, CancellationToken.None);
+        await plugin.BeforeRequestAsync(inFlightRequest, CancellationToken.None);
+        throttler.ResetTime = DateTime.Now.AddSeconds(-1);
+
+        var summary = recorder.GetSummary();
+
+        // Throttled, but not counted against the client
+        Assert.True(inFlightRequest.ResponseState.HasBeenSet);
+        Assert.Equal(1, summary.Faults);
+        Assert.Equal(1, summary.Checks);
+        Assert.Equal(0, summary.Violations);
+    }
+
+    [Fact]
+    public async Task RetryAfterPlugin_EarlyRetryDelayedPastReset_RecordsViolation()
+    {
+        // Latency followed by Retry-After: the client retries before the
+        // Retry-After period ends, but latency delays the retry, so the
+        // plugin checks it after the period ended
+        var recorder = new RunRecorder();
+        var plugin = new RetryAfterPlugin(
+            NullLogger<RetryAfterPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            recorder);
+        ThrottlerInfo? throttler = null;
+        throttler = new ThrottlerInfo(
+            "key",
+            (_, _) => new((int)(throttler!.ResetTime - DateTime.Now).TotalSeconds, "Retry-After"),
+            DateTime.Now.AddMinutes(1))
+        {
+            MatchesRequest = (_, _) => true
+        };
+        var throttledRequests = new List<ThrottlerInfo>();
+        var globalData = new Dictionary<string, object>
+        {
+            [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
+        };
+        var session = CreateSession("https://api.contoso.com/items");
+        var sessionData = new Dictionary<string, object>();
+
+        await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        throttledRequests.Add(throttler);
+        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        var earlyRetry = new ProxyRequestArgs(session, new ResponseState()) { GlobalData = globalData, SessionData = [] };
+        using (recorder.BeginRequestChecks(earlyRetry.RequestReceivedAt))
+        {
+            // The Retry-After period ends while the retry is delayed
+            throttler.ResetTime = earlyRetry.RequestReceivedAt.AddMilliseconds(1);
+            await Task.Delay(20);
+            Assert.Equal(0, recorder.GetSummary().Checks);
+
+            await plugin.BeforeRequestAsync(earlyRetry, CancellationToken.None);
+        }
+
+        var summary = recorder.GetSummary();
+
+        Assert.Equal(1, summary.Checks);
+        Assert.Equal(1, summary.Violations);
+    }
+
+    [Fact]
+    public void BeginRequestChecks_RequestReceivedBeforeDeadline_KeepsExpectationPendingUntilChecked()
+    {
+        var recorder = new RunRecorder();
+        var deadline = DateTime.Now.AddSeconds(-1);
+        var requestChecks = recorder.BeginRequestChecks(deadline.AddSeconds(-1));
+        recorder.ExpectCheck("RetryAfterPlugin", new object(), () => deadline);
+
+        Assert.Equal(0, recorder.GetSummary().Checks);
+
+        requestChecks.Dispose();
+
+        Assert.Equal(1, recorder.GetSummary().Checks);
     }
 
     private static IProxySession CreateSession(string url)
@@ -189,6 +287,7 @@ public sealed class RunRecorderTests
             [nameof(IHttpRequest.RequestUri)] = new Uri(url),
             [nameof(IHttpRequest.Url)] = url,
             [nameof(IHttpRequest.Method)] = "GET",
+            [nameof(IHttpRequest.Headers)] = new HeaderCollection(),
         });
         return FakeInterface<IProxySession>.Create(new()
         {

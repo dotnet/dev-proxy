@@ -31,14 +31,25 @@ public interface IRunRecorder
     /// <summary>
     /// Registers an expectation that the client meets by not doing something
     /// until a deadline, such as waiting for the Retry-After period. Once the
-    /// deadline passes, the expectation counts as a passed check, also when
-    /// the client sends no further requests. Registering the same expectation
-    /// again has no effect.
+    /// deadline passes and plugins checked every request that arrived before
+    /// it, the expectation counts as a passed check, also when the client
+    /// sends no further requests. Registering the same expectation again has
+    /// no effect.
     /// </summary>
     /// <param name="pluginName">Name of the plugin that evaluates the expectation.</param>
     /// <param name="expectation">Object that identifies the expectation.</param>
     /// <param name="deadline">Returns when the expectation is met. Evaluated each time Dev Proxy computes the verdict.</param>
     void ExpectCheck(string pluginName, object expectation, Func<DateTime> deadline);
+
+    /// <summary>
+    /// Marks a watched request that plugins are still checking. Expectations
+    /// whose deadline is later than when the request arrived stay pending
+    /// until the returned object is disposed, so that a request that a plugin
+    /// delayed, for example to simulate latency, is checked before the
+    /// expectation counts as passed.
+    /// </summary>
+    /// <param name="requestReceivedAt">Local time when Dev Proxy received the request.</param>
+    IDisposable BeginRequestChecks(DateTime requestReceivedAt);
 
     /// <summary>
     /// Records that a plugin evaluated an applicable expectation and the
