@@ -198,6 +198,23 @@ public sealed class CrudApiPluginResourceRulesTests
     }
 
     [Fact]
+    public async Task LocationHeader_PrefersGeneratedIdOverRequestParameter()
+    {
+        await using var api = await CrudApi.StartAsync("""
+            "generated": { "id": "@sequence" },
+            "locationHeader": true,
+            "actions": [
+              { "action": "getOne", "url": "/items/{id}", "query": "$.[?(@.id == {id})]" },
+              { "action": "create", "url": "/items?id={id}" }
+            ]
+            """, """[ { "id": 1, "title": "first" } ]""");
+
+        using var created = await api.Client.PostAsync(new Uri(api.Url("/repos/items?id=1")), Json("""{ "title": "second" }"""));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        Assert.Equal(api.Url("/repos/items/2"), created.Headers.Location?.OriginalString);
+    }
+
+    [Fact]
     public async Task ConcurrentUpdates_OfSameItem_AllSucceed()
     {
         await using var api = await CrudApi.StartAsync("""

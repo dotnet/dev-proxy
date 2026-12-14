@@ -781,20 +781,22 @@ public sealed class CrudApiPlugin(
                 return;
             }
 
+            List<HttpHeader>? headers = null;
+            string body;
             lock (_dataLock)
             {
                 CrudApiResourceRules.ApplyDefaults(data, Configuration.Resource.Defaults, _data);
                 CrudApiResourceRules.ApplyGenerated(data, Configuration.Resource.Generated, _data);
                 _data?.Add(data);
+
+                if (Configuration.Resource.LocationHeader && GetItemUrl(data, parameters) is string location)
+                {
+                    headers = [new("location", location)];
+                }
+                body = JsonConvert.SerializeObject(data, Formatting.Indented);
             }
 
-            List<HttpHeader>? headers = null;
-            if (Configuration.Resource.LocationHeader && GetItemUrl(data, parameters) is string location)
-            {
-                headers = [new("location", location)];
-            }
-
-            SendJsonResponse(JsonConvert.SerializeObject(data, Formatting.Indented), HttpStatusCode.Created, e.ProxySession, headers);
+            SendJsonResponse(body, HttpStatusCode.Created, e.ProxySession, headers);
             Logger.LogRequest($"201 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
         }
         catch (Exception ex)
@@ -944,11 +946,16 @@ public sealed class CrudApiPlugin(
         var url = Regex.Replace(Configuration.BaseUrl + getOne.Url, "{([^}]+)}", m =>
         {
             var name = m.Groups[1].Value;
+            // the stored item is authoritative for query-mapped properties, because generated values replace request values
+            if (propertiesByParameter.TryGetValue(name, out var mappedProperty) && item[mappedProperty] is JValue { Value: not null } mappedValue)
+            {
+                return Uri.EscapeDataString(Convert.ToString(mappedValue.Value, CultureInfo.InvariantCulture) ?? string.Empty);
+            }
             if (parameters.TryGetValue(name.Replace('-', '_'), out var value))
             {
                 return Uri.EscapeDataString(value);
             }
-            if (item[propertiesByParameter.GetValueOrDefault(name, name)] is JValue { Value: not null } itemValue)
+            if (item[name] is JValue { Value: not null } itemValue)
             {
                 return Uri.EscapeDataString(Convert.ToString(itemValue.Value, CultureInfo.InvariantCulture) ?? string.Empty);
             }
