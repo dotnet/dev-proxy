@@ -178,6 +178,25 @@ public sealed class CrudApiPluginResourceRulesTests
     }
 
     [Fact]
+    public async Task LocationHeader_ResolvesBaseUrlParameters()
+    {
+        await using var api = await CrudApi.StartAsync("""
+            "generated": { "number": "@sequence" },
+            "locationHeader": true,
+            "actions": [
+              { "action": "getOne", "url": "/issues/{number}", "query": "$.[?(@.number == {number})]" },
+              { "action": "create", "url": "/issues" }
+            ]
+            """, """[ { "number": 1, "title": "first" } ]""", "/repos/{owner}/{repo}");
+
+        using var created = await api.Client.PostAsync(new Uri(api.Url("/repos/octo/hello/issues")), Json("""{ "title": "second" }"""));
+        Assert.Equal(api.Url("/repos/octo/hello/issues/2"), created.Headers.Location?.OriginalString);
+
+        using var read = await api.Client.GetAsync(created.Headers.Location);
+        Assert.Equal("second", (string?)(await ReadObjectAsync(read))["title"]);
+    }
+
+    [Fact]
     public async Task CreateWithoutRequiredProperty_ReturnsConfiguredErrorAndDoesNotStoreItem()
     {
         await using var api = await CrudApi.StartAsync(GitHubRules + GitHubActions, GitHubData);
@@ -347,7 +366,7 @@ public sealed class CrudApiPluginResourceRulesTests
 
         public string Url(string path) => $"http://{_origin.Host}{path}";
 
-        public static async Task<CrudApi> StartAsync(string apiDefinition, string data)
+        public static async Task<CrudApi> StartAsync(string apiDefinition, string data, string basePath = "/repos")
         {
             var origin = await FakeOrigin.StartAsync();
             var dir = Directory.CreateTempSubdirectory("devproxy-crud-");
@@ -356,7 +375,7 @@ public sealed class CrudApiPluginResourceRulesTests
                 Path.Combine(dir.FullName, "api.json"),
                 $$"""
                 {
-                  "baseUrl": "http://{{origin.Host}}/repos",
+                  "baseUrl": "http://{{origin.Host}}{{basePath}}",
                   "dataFile": "data.json",
                   {{apiDefinition}}
                 }

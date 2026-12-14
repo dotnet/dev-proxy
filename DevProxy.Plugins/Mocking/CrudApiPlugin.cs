@@ -802,6 +802,7 @@ public sealed class CrudApiPlugin(
                 return;
             }
             var update = JObject.Parse(e.ProxySession.Request.BodyString);
+            JToken response;
             lock (_dataLock)
             {
                 if (item is JObject existing)
@@ -815,8 +816,9 @@ public sealed class CrudApiPlugin(
                 {
                     ((JContainer)item).Merge(update);
                 }
+                response = item.DeepClone();
             }
-            SendUpdateResponse(e, action, item);
+            SendUpdateResponse(e, action, response);
         }
         catch (Exception ex)
         {
@@ -837,6 +839,7 @@ public sealed class CrudApiPlugin(
                 return;
             }
             var update = JObject.Parse(e.ProxySession.Request.BodyString);
+            JToken response;
             if (!ValidateRequired(e, action, update))
             {
                 return;
@@ -850,8 +853,9 @@ public sealed class CrudApiPlugin(
                     CrudApiResourceRules.ApplyUpdateRules(update, existing, Configuration.Resource.UpdateRules, _data);
                 }
                 item.Replace(update);
+                response = update.DeepClone();
             }
-            SendUpdateResponse(e, action, update);
+            SendUpdateResponse(e, action, response);
         }
         catch (Exception ex)
         {
@@ -896,8 +900,8 @@ public sealed class CrudApiPlugin(
     }
 
     /// <summary>
-    /// Builds the absolute URL of an item from the first getOne action, filling
-    /// URL parameters from the request's route parameters and the item's properties.
+    /// Builds the absolute URL of an item from the base URL and the first getOne action,
+    /// filling URL parameters from the request's route parameters and the item's properties.
     /// A parameter maps to the property that the getOne query compares it with
     /// (for example <c>@.id == {customer-id}</c>) or to the property with the same name.
     /// </summary>
@@ -915,7 +919,7 @@ public sealed class CrudApiPlugin(
             .ToDictionary(g => g.Key, g => g.First().Groups[1].Value, StringComparer.Ordinal);
 
         var unresolved = false;
-        var url = Regex.Replace(getOne.Url, "{([^}]+)}", m =>
+        var url = Regex.Replace(Configuration.BaseUrl + getOne.Url, "{([^}]+)}", m =>
         {
             var name = m.Groups[1].Value;
             if (parameters.TryGetValue(name.Replace('-', '_'), out var value))
@@ -932,14 +936,14 @@ public sealed class CrudApiPlugin(
 
         if (unresolved)
         {
-            Logger.LogWarning("Can't build the Location header because not all parameters in {Url} could be resolved", getOne.Url);
+            Logger.LogWarning("Can't build the Location header because not all parameters in {Url} could be resolved", Configuration.BaseUrl + getOne.Url);
             return null;
         }
 
         var queryIndex = url.IndexOf('?', StringComparison.Ordinal);
         var path = queryIndex >= 0 ? url[..queryIndex] : url;
         var queryString = queryIndex >= 0 ? url[queryIndex..] : string.Empty;
-        return (Configuration.BaseUrl + path).Replace("//", "/", 8) + queryString;
+        return path.Replace("//", "/", 8) + queryString;
     }
 
     private void Delete(ProxyRequestArgs e, CrudApiAction action, IDictionary<string, string> parameters)
