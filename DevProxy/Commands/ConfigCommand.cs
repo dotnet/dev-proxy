@@ -7,6 +7,7 @@ using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Utils;
 using DevProxy.Logging;
 using DevProxy.Plugins;
+using DevProxy.Proxy;
 using System.CommandLine;
 using System.CommandLine.Parsing;
 using System.Diagnostics;
@@ -700,6 +701,8 @@ sealed class ConfigCommand : Command
                 warnings.Add(new("$schema", "No schema URL found, skipping schema validation"));
             }
 
+            ValidateRequiredVersion(configDoc.RootElement, configuration, errors);
+
             var configFileDirectory = Path.GetDirectoryName(resolvedConfigFile) ?? ".";
 
             List<PluginEntry>? pluginEntries = null;
@@ -734,6 +737,27 @@ sealed class ConfigCommand : Command
         var isConfigValid = errors.Count == 0;
         WriteResults(isJsonOutput, resolvedConfigFile, errors, warnings, pluginNames, urlPatterns, logger);
         return isConfigValid ? 0 : 2;
+    }
+
+    private static void ValidateRequiredVersion(JsonElement root, IConfiguration? configuration, List<ValidationMessage> errors)
+    {
+        if (!TryGetPropertyIgnoreCase(root, VersionRequirement.ConfigKey, out var requiredVersionProp) ||
+            requiredVersionProp.ValueKind == JsonValueKind.Null)
+        {
+            return;
+        }
+
+        if (requiredVersionProp.ValueKind != JsonValueKind.String)
+        {
+            errors.Add(new(VersionRequirement.ConfigKey, $"Expected a string but got {requiredVersionProp.ValueKind}"));
+            return;
+        }
+
+        var requiredVersion = configuration?[VersionRequirement.ConfigKey] ?? requiredVersionProp.GetString();
+        if (VersionRequirement.GetError(requiredVersion, ProxyUtils.ProductVersion) is { } error)
+        {
+            errors.Add(new(VersionRequirement.ConfigKey, error));
+        }
     }
 
     private static void ValidateSchemaVersion(string schemaUrl, List<ValidationMessage> warnings)

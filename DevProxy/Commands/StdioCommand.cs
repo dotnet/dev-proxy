@@ -4,6 +4,7 @@
 
 using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
+using DevProxy.Proxy;
 using DevProxy.Stdio;
 using System.CommandLine;
 using System.CommandLine.Parsing;
@@ -16,6 +17,7 @@ sealed class StdioCommand : Command
     private readonly ILoggerFactory _loggerFactory;
     private readonly Option<string?> _configFileOption;
     private readonly IEnumerable<IStdioPlugin> _plugins;
+    private readonly IProxyConfiguration _proxyConfiguration;
 
     // Global data shared across stdio sessions
     private static readonly Dictionary<string, object> _globalData = [];
@@ -33,6 +35,7 @@ sealed class StdioCommand : Command
         ILogger<StdioCommand> logger,
         ILoggerFactory loggerFactory,
         IEnumerable<IStdioPlugin> plugins,
+        IProxyConfiguration proxyConfiguration,
         Option<string?> configFileOption) :
         base("stdio", """
             Proxy stdin/stdout/stderr of local executables.
@@ -51,6 +54,7 @@ sealed class StdioCommand : Command
         _logger = logger;
         _loggerFactory = loggerFactory;
         _plugins = plugins;
+        _proxyConfiguration = proxyConfiguration;
         _configFileOption = configFileOption;
 
         ConfigureCommand();
@@ -103,6 +107,13 @@ sealed class StdioCommand : Command
             _logger.LogError("No command specified");
             await Console.Error.WriteLineAsync("Usage: devproxy stdio <command> [args...]", cancellationToken);
             await Console.Error.WriteLineAsync("Example: devproxy stdio npx -y @modelcontextprotocol/server-filesystem", cancellationToken);
+            return 1;
+        }
+
+        if (VersionRequirement.GetError(_proxyConfiguration) is { } versionError)
+        {
+            _logger.LogError("{VersionError}", versionError);
+            await Console.Error.WriteLineAsync($"Error: {versionError}", cancellationToken);
             return 1;
         }
 
