@@ -106,6 +106,113 @@
         "additionalProperties": false
       }
     },
+    "generated": {
+      "type": "object",
+      "description": "Properties that Dev Proxy generates when it creates an item. Generated values override values sent by the client, and clients can't change them when updating an item. @sequence is one more than the highest value of the property in the data, @uuid is a new UUID and @now is the current UTC time in ISO 8601 format.",
+      "additionalProperties": {
+        "type": "string",
+        "enum": [
+          "@sequence",
+          "@uuid",
+          "@now"
+        ]
+      }
+    },
+    "defaults": {
+      "type": "object",
+      "description": "Default values for properties that the client doesn't send when it creates or replaces an item. String values @sequence, @uuid and @now are generated.",
+      "additionalProperties": true
+    },
+    "required": {
+      "type": "array",
+      "description": "Properties that the client must send when it creates or replaces an item. If a property is missing or null, Dev Proxy returns validationErrorStatus and doesn't store the item.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "validationErrorStatus": {
+      "type": "integer",
+      "minimum": 400,
+      "maximum": 599,
+      "default": 422,
+      "description": "HTTP status code that Dev Proxy returns when a required property is missing. Default is 422."
+    },
+    "updateRules": {
+      "type": "array",
+      "description": "Rules that set properties when the client updates (merge or update) an item. A rule without when always applies. A rule with when applies when the item matches all conditions after the update but didn't before it.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "when": {
+            "type": "object",
+            "description": "Property values that the updated item must have for the rule to apply.",
+            "additionalProperties": true
+          },
+          "set": {
+            "type": "object",
+            "description": "Property values to set when the rule applies. String values @sequence, @uuid and @now are generated.",
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "set"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "updateResponse": {
+      "type": "string",
+      "enum": [
+        "noContent",
+        "resource"
+      ],
+      "default": "noContent",
+      "description": "Response to merge and update actions. noContent returns 204 without a body. resource returns 200 with the updated item. Default is noContent."
+    },
+    "errors": {
+      "type": "object",
+      "description": "Response bodies for errors that Dev Proxy returns, keyed by HTTP status code, for example 401, 404 or 422. In string values, {message} is replaced with the default error message. In validation error bodies, {field} is replaced with the first missing property and {fields} with all missing properties.",
+      "propertyNames": {
+        "pattern": "^[45][0-9]{2}$"
+      },
+      "additionalProperties": true
+    },
+    "locationHeader": {
+      "type": "boolean",
+      "default": false,
+      "description": "Set to true to return a Location header with the URL of the created item. Dev Proxy builds the URL from the URL of the first getOne action. Default is false."
+    },
+    "pagination": {
+      "type": "object",
+      "description": "Paginates the responses of getAll and getMany actions.",
+      "properties": {
+        "style": {
+          "type": "string",
+          "enum": [
+            "link"
+          ],
+          "default": "link",
+          "description": "Pagination style. link returns a page of items and an RFC 8288 Link header with first, prev, next and last relations."
+        },
+        "pageSize": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 30,
+          "description": "Number of items on a page when the request doesn't specify it. Default is 30."
+        },
+        "pageParam": {
+          "type": "string",
+          "default": "page",
+          "description": "Name of the query parameter with the page number, starting at 1. Default is page."
+        },
+        "perPageParam": {
+          "type": "string",
+          "default": "per_page",
+          "description": "Name of the query parameter with the number of items on a page. Default is per_page."
+        }
+      },
+      "additionalProperties": false
+    },
     "auth": {
       "type": "string",
       "enum": [
