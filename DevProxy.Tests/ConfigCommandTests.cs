@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
+using DevProxy.Abstractions.Utils;
 using DevProxy.Commands;
 using DevProxy.Plugins.Behavior;
 using Microsoft.Extensions.Logging;
@@ -60,4 +61,117 @@ public sealed class ConfigCommandTests : IDisposable
             w => w.GetProperty("path").GetString() == "$schema" &&
                 w.GetProperty("message").GetString()!.Contains("Connection refused", StringComparison.Ordinal));
     }
+    [Theory]
+    [InlineData(null, false, "devproxyrc.json")]
+    [InlineData(null, true, "devproxyrc.yaml")]
+    [InlineData("myconfig.json", false, "myconfig.json")]
+    public void GetNewConfigFilePath_NoDevProxyFolder_CreatesInCurrentFolder(string? name, bool isYaml, string expected)
+    {
+        Assert.Equal(expected, ConfigCommand.GetNewConfigFilePath(name, isYaml ? ConfigCommand.ConfigFileFormat.Yaml : null, _folder));
+    }
+
+    [Theory]
+    [InlineData(null, false, "devproxyrc.json")]
+    [InlineData(null, true, "devproxyrc.yaml")]
+    [InlineData("myconfig.json", false, "myconfig.json")]
+    public void GetNewConfigFilePath_DevProxyFolderExists_CreatesInDevProxyFolder(string? name, bool isYaml, string expectedFileName)
+    {
+        _ = Directory.CreateDirectory(Path.Combine(_folder, ".devproxy"));
+
+        Assert.Equal(Path.Combine(".devproxy", expectedFileName), ConfigCommand.GetNewConfigFilePath(name, isYaml ? ConfigCommand.ConfigFileFormat.Yaml : null, _folder));
+    }
+
+    [Fact]
+    public void GetNewConfigFilePath_DefaultConfigExistsInDevProxyFolder_CreatesNumberedCopyInDevProxyFolder()
+    {
+        CreateFile(".devproxy", "devproxyrc.json");
+
+        Assert.Equal(Path.Combine(".devproxy", "devproxyrc-2.json"), ConfigCommand.GetNewConfigFilePath(null, null, _folder));
+    }
+
+    [Fact]
+    public void GetNewConfigFilePath_ExistingPathInDevProxyFolder_CreatesNumberedCopyInDevProxyFolder()
+    {
+        CreateFile(".devproxy", "devproxyrc.json");
+        CreateFile(".devproxy", "devproxyrc-2.json");
+
+        Assert.Equal(Path.Combine(".devproxy", "devproxyrc-3.json"),
+            ConfigCommand.GetNewConfigFilePath(Path.Combine(".devproxy", "devproxyrc.json"), null, _folder));
+    }
+
+    [Fact]
+    public void GetNewConfigFilePath_ExplicitFolder_UsesPathAsGivenAndNumbersInThatFolder()
+    {
+        _ = Directory.CreateDirectory(Path.Combine(_folder, ".devproxy"));
+        var name = Path.Combine("configs", "x.json");
+
+        Assert.Equal(name, ConfigCommand.GetNewConfigFilePath(name, null, _folder));
+
+        CreateFile("configs", "x.json");
+
+        Assert.Equal(Path.Combine("configs", "x-2.json"), ConfigCommand.GetNewConfigFilePath(name, null, _folder));
+    }
+
+    [Fact]
+    public void GetNewConfigFilePath_CurrentFolderPrefix_UsesCurrentFolder()
+    {
+        _ = Directory.CreateDirectory(Path.Combine(_folder, ".devproxy"));
+        var name = Path.Combine(".", "myconfig.json");
+
+        Assert.Equal(name, ConfigCommand.GetNewConfigFilePath(name, null, _folder));
+    }
+
+    [Fact]
+    public void GetNewConfigFilePath_NoNameAndNewFileWouldShadowYamlConfig_CreatesNumberedCopy()
+    {
+        CreateFile(".devproxy", "devproxyrc.yaml");
+
+        var path = ConfigCommand.GetNewConfigFilePath(null, null, _folder);
+        CreateFile(path);
+
+        Assert.Equal(Path.Combine(".devproxy", "devproxyrc-2.json"), path);
+        Assert.Equal(Path.Combine(_folder, ".devproxy", "devproxyrc.yaml"), FindDiscoveredConfigFile());
+    }
+
+    [Fact]
+    public void GetNewConfigFilePath_NoNameAndExistingConfigTakesPrecedence_CreatesDefaultName()
+    {
+        CreateFile(".devproxy", "devproxyrc.json");
+
+        var path = ConfigCommand.GetNewConfigFilePath(null, ConfigCommand.ConfigFileFormat.Yaml, _folder);
+        CreateFile(path);
+
+        Assert.Equal(Path.Combine(".devproxy", "devproxyrc.yaml"), path);
+        Assert.Equal(Path.Combine(_folder, ".devproxy", "devproxyrc.json"), FindDiscoveredConfigFile());
+    }
+
+    [Fact]
+    public void GetNewConfigFilePath_NoNameWithoutDevProxyFolderAndNewFileWouldShadowYamlConfig_CreatesNumberedCopy()
+    {
+        CreateFile("devproxyrc.yaml");
+
+        Assert.Equal("devproxyrc-2.json", ConfigCommand.GetNewConfigFilePath(null, null, _folder));
+    }
+
+    [Fact]
+    public void GetNewConfigFilePath_ExplicitNameMatchingDefault_DoesNotCheckShadowing()
+    {
+        CreateFile(".devproxy", "devproxyrc.yaml");
+
+        Assert.Equal(Path.Combine(".devproxy", "devproxyrc.json"), ConfigCommand.GetNewConfigFilePath("devproxyrc.json", null, _folder));
+    }
+
+    private void CreateFile(params string[] pathSegments)
+    {
+        var path = Path.Combine([_folder, .. pathSegments]);
+        _ = Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, string.Empty);
+    }
+
+    private string? FindDiscoveredConfigFile() =>
+        ProxyUtils.GetConfigFileCandidates(null)
+            .OfType<string>()
+            .Where(c => !Path.IsPathRooted(c))
+            .Select(c => Path.Combine(_folder, c))
+            .FirstOrDefault(File.Exists);
 }
