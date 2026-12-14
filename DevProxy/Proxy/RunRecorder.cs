@@ -86,6 +86,7 @@ public sealed class RunRecorder : IRunRecorder
     // Expectations counted as passed, with the plugin that registered them
     private readonly ConditionalWeakTable<object, string> _passedExpectations = [];
     private readonly HashSet<RequestChecks> _requestsInCheck = new(ReferenceEqualityComparer.Instance);
+    private DateTime? _monitoringStoppedAt;
 
     public FailOn FailOn { get; set; }
 
@@ -102,6 +103,20 @@ public sealed class RunRecorder : IRunRecorder
     public bool StopRequested => _stopRequested;
 
     public void MarkStopRequested() => _stopRequested = true;
+
+    /// <summary>
+    /// Marks when Dev Proxy stopped accepting requests, for example on
+    /// shutdown or hot reload. Expectations whose deadline is later than this
+    /// time don't count as passed, but requests that Dev Proxy is still
+    /// handling can still violate them.
+    /// </summary>
+    public void StopMonitoring()
+    {
+        lock (_expectationsLock)
+        {
+            _monitoringStoppedAt ??= DateTime.UtcNow;
+        }
+    }
 
     /// <summary>
     /// Output format of the run, so that the summary printed when Dev Proxy
@@ -267,6 +282,8 @@ public sealed class RunRecorder : IRunRecorder
         {
             ResolvePendingChecks();
             _pendingChecks.Clear();
+            // The next run monitors requests again
+            _monitoringStoppedAt = null;
         }
     }
 
@@ -274,6 +291,10 @@ public sealed class RunRecorder : IRunRecorder
     private void ResolvePendingChecks()
     {
         var now = DateTime.UtcNow;
+        if (_monitoringStoppedAt < now)
+        {
+            now = _monitoringStoppedAt.Value;
+        }
         // A request that arrived during the monitored interval can still
         // violate the expectation until plugins checked it
         var requestsReceivedAt = _requestsInCheck.Select(r => r.RequestReceivedAt).ToArray();

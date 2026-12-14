@@ -398,6 +398,9 @@ static async Task<int> RunProxyAsync(string[] args, DevProxyConfigOptions option
     // Keep overrides through host shutdown, but restore inherited values before a hot reload.
     using var environment = new ProcessEnvironment();
     var app = BuildApplication(options, environment, proxyEnvironment, systemProxySession, runRecorder: runRecorder);
+    // Dev Proxy doesn't accept new requests once the host starts stopping,
+    // so it can't verify expectations after that
+    using var stopMonitoring = app.Lifetime.ApplicationStopping.Register(runRecorder.StopMonitoring);
     try
     {
         var devProxyCommand = app.Services.GetRequiredService<DevProxyCommand>();

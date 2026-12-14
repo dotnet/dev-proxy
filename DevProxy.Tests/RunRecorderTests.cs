@@ -137,6 +137,48 @@ public sealed class RunRecorderTests
     }
 
     [Fact]
+    public void StopMonitoring_DeadlineAfterStop_DoesNotCountAsPassed()
+    {
+        var recorder = new RunRecorder();
+        recorder.RecordWatchedRequest();
+        var deadline = DateTime.UtcNow.AddMinutes(1);
+        recorder.ExpectCheck("RetryAfterPlugin", new object(), DateTime.MinValue, () => deadline);
+
+        // The Retry-After period ends after Dev Proxy stopped monitoring
+        recorder.StopMonitoring();
+        Thread.Sleep(10);
+        deadline = DateTime.UtcNow;
+        var summary = recorder.GetSummary();
+
+        Assert.Equal(0, summary.Checks);
+        Assert.Equal(RunVerdict.NotVerified, summary.Verdict);
+    }
+
+    [Fact]
+    public void StopMonitoring_RequestStillInCheck_CanRecordViolation()
+    {
+        var recorder = new RunRecorder();
+        var expectation = new object();
+        recorder.ExpectCheck("RetryAfterPlugin", expectation, DateTime.MinValue, () => DateTime.UtcNow.AddMinutes(1));
+
+        recorder.StopMonitoring();
+        recorder.RecordViolation("RetryAfterPlugin", expectation);
+
+        Assert.Equal(1, recorder.GetSummary().Violations);
+    }
+
+    [Fact]
+    public void DiscardPendingChecks_AfterStopMonitoring_MonitorsNextRun()
+    {
+        var recorder = new RunRecorder();
+        recorder.StopMonitoring();
+        recorder.DiscardPendingChecks();
+        recorder.ExpectCheck("RetryAfterPlugin", new object(), DateTime.MinValue, () => DateTime.UtcNow.AddMilliseconds(-1));
+
+        Assert.Equal(1, recorder.GetSummary().Checks);
+    }
+
+    [Fact]
     public void DiscardPendingChecks_DropsUnresolvedExpectationsOnly()
     {
         var recorder = new RunRecorder();
