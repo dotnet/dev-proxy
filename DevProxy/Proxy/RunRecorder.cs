@@ -73,8 +73,11 @@ public sealed class RunRecorder : IRunRecorder
 {
     private long _watchedRequests;
     private readonly ConcurrentDictionary<string, PluginCounters> _plugins = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<object, PendingCheck> _pendingChecks = new(ReferenceEqualityComparer.Instance);
-    // Expectations that were registered or violated, so that each counts once
+    // Registering, violating and resolving an expectation are synchronized,
+    // so that each expectation counts once, as either passed or failed
+    private readonly Lock _expectationsLock = new();
+    private readonly Dictionary<object, PendingCheck> _pendingChecks = new(ReferenceEqualityComparer.Instance);
+    // Expectations that were registered or violated
     private readonly ConditionalWeakTable<object, object> _seenExpectations = [];
 
     public FailOn FailOn { get; set; }
@@ -108,19 +111,25 @@ public sealed class RunRecorder : IRunRecorder
         ArgumentNullException.ThrowIfNull(expectation);
         ArgumentNullException.ThrowIfNull(deadline);
 
-        if (_seenExpectations.TryAdd(expectation, expectation))
+        lock (_expectationsLock)
         {
-            _pendingChecks[expectation] = new(pluginName, deadline);
+            if (_seenExpectations.TryAdd(expectation, expectation))
+            {
+                _pendingChecks[expectation] = new(pluginName, deadline);
+            }
+            ResolvePendingChecks();
         }
-        ResolvePendingChecks();
     }
 
     public void RecordViolation(string pluginName, object? expectation = null)
     {
         if (expectation is not null)
         {
-            _ = _seenExpectations.TryAdd(expectation, expectation);
-            _ = _pendingChecks.TryRemove(expectation, out _);
+            lock (_expectationsLock)
+            {
+                _ = _seenExpectations.TryAdd(expectation, expectation);
+                _ = _pendingChecks.Remove(expectation);
+            }
         }
 
         var counters = GetCounters(pluginName);
@@ -131,7 +140,10 @@ public sealed class RunRecorder : IRunRecorder
 
     public RunSummary GetSummary()
     {
-        ResolvePendingChecks();
+        lock (_expectationsLock)
+        {
+            ResolvePendingChecks();
+        }
 
         var plugins = _plugins
             .OrderBy(p => p.Key, StringComparer.Ordinal)
@@ -182,19 +194,21 @@ public sealed class RunRecorder : IRunRecorder
     /// </summary>
     public void DiscardPendingChecks()
     {
-        ResolvePendingChecks();
-        _pendingChecks.Clear();
+        lock (_expectationsLock)
+        {
+            ResolvePendingChecks();
+            _pendingChecks.Clear();
+        }
     }
 
+    // Call while holding _expectationsLock
     private void ResolvePendingChecks()
     {
         var now = DateTime.Now;
-        foreach (var (expectation, pending) in _pendingChecks)
+        foreach (var (expectation, pending) in _pendingChecks.Where(p => p.Value.Deadline() <= now).ToArray())
         {
-            if (pending.Deadline() <= now && _pendingChecks.TryRemove(expectation, out _))
-            {
-                RecordCheck(pending.PluginName);
-            }
+            _ = _pendingChecks.Remove(expectation);
+            RecordCheck(pending.PluginName);
         }
     }
 

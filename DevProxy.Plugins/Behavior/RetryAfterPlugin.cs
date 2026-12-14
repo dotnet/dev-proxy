@@ -24,6 +24,8 @@ public sealed class RetryAfterPlugin(
     IRunRecorder? runRecorder = null) : BasePlugin(logger, urlsToWatch)
 {
     public static readonly string ThrottledRequestsKey = "ThrottledRequests";
+    // URL of the request when this plugin saw it, before later plugins could rewrite it
+    private const string _requestUrlKey = $"{nameof(RetryAfterPlugin)}.RequestUrl";
 
     // Throttlers whose Retry-After period this plugin expects the client to honor
     private readonly ConcurrentDictionary<ThrottlerInfo, byte> _expectedThrottlers = new();
@@ -46,6 +48,7 @@ public sealed class RetryAfterPlugin(
             Logger.LogRequest("Skipping OPTIONS request", MessageType.Skipped, new LoggingContext(e.ProxySession));
             return Task.CompletedTask;
         }
+        e.SessionData[_requestUrlKey] = e.ProxySession.Request.Url;
         if (e.ResponseState.HasBeenSet)
         {
             // A plugin earlier in the pipeline already answered the request,
@@ -67,9 +70,10 @@ public sealed class RetryAfterPlugin(
 
         PruneExpiredThrottlers();
 
+        // Only requests this plugin checked before they were sent
         if (runRecorder is null ||
-            !e.HasRequestUrlMatch(UrlsToWatch) ||
-            string.Equals(e.ProxySession.Request.Method, "OPTIONS", StringComparison.OrdinalIgnoreCase) ||
+            !e.SessionData.TryGetValue(_requestUrlKey, out var requestUrl) ||
+            requestUrl is not string originalUrl ||
             !e.GlobalData.TryGetValue(ThrottledRequestsKey, out var value) ||
             value is not List<ThrottlerInfo> throttledRequests)
         {
@@ -77,12 +81,16 @@ public sealed class RetryAfterPlugin(
         }
 
         // Expect the client to honor Retry-After only for throttling that
-        // applies to requests this plugin watches. Otherwise, the client's
-        // retries bypass this plugin and it can't verify them.
+        // applies to requests as this plugin sees them. Otherwise, the
+        // client's retries bypass this plugin, for example because a later
+        // plugin rewrote the URL, and it can't verify them.
+        var request = string.Equals(originalUrl, e.ProxySession.Request.Url, StringComparison.Ordinal)
+            ? e.ProxySession.Request
+            : new RequestWithUrl(e.ProxySession.Request, originalUrl);
         foreach (var throttler in throttledRequests.ToArray())
         {
             if (throttler.ResetTime > DateTime.Now &&
-                throttler.ShouldThrottle(e.ProxySession.Request, throttler.ThrottlingKey).ThrottleForSeconds > 0)
+                throttler.ShouldThrottle(request, throttler.ThrottlingKey).ThrottleForSeconds > 0)
             {
                 runRecorder.ExpectCheck(Name, throttler, () => throttler.ResetTime);
                 _ = _expectedThrottlers.TryAdd(throttler, 0);
@@ -213,6 +221,28 @@ public sealed class RetryAfterPlugin(
 
         e.ProxySession.Respond(body ?? string.Empty, HttpStatusCode.TooManyRequests, headers.Select(h => new HttpHeader(h.Name, h.Value)));
         e.ResponseState.HasBeenSet = true;
+    }
+
+    // Request as it was before a later plugin rewrote its URL
+    private sealed class RequestWithUrl(IHttpRequest request, string url) : IHttpRequest
+    {
+        public Uri RequestUri { get; private set; } = new(url);
+        public string Url
+        {
+            get => RequestUri.AbsoluteUri;
+            set => RequestUri = new(value);
+        }
+        public string Method => request.Method;
+        public Version HttpVersion => request.HttpVersion;
+        public bool IsWebSocketRequest => request.IsWebSocketRequest;
+        public IHeaderCollection Headers => request.Headers;
+        public string? ContentType => request.ContentType;
+        public bool HasBody => request.HasBody;
+        public bool IsBodyCaptured => request.IsBodyCaptured;
+        public ReadOnlyMemory<byte> Body => request.Body;
+        public string BodyString => request.BodyString;
+        public void SetBody(ReadOnlyMemory<byte> body, string? contentType = null) => throw new NotSupportedException();
+        public void SetBodyString(string body, string? contentType = null) => throw new NotSupportedException();
     }
 
     private static string BuildApiErrorMessage(IHttpRequest r, string message) => $"{message} {(ProxyUtils.IsGraphRequest(r) ? ProxyUtils.IsSdkRequest(r) ? "" : string.Join(' ', MessageUtils.BuildUseSdkForErrorsMessage()) : "")}";

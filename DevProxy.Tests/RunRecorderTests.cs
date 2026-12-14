@@ -129,14 +129,19 @@ public sealed class RunRecorderTests
             new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
             recorder);
         var throttler = new ThrottlerInfo("key", (_, _) => new(60, "Retry-After"), DateTime.Now.AddMinutes(1));
+        var throttledRequests = new List<ThrottlerInfo>();
         var globalData = new Dictionary<string, object>
         {
-            [RetryAfterPlugin.ThrottledRequestsKey] = new List<ThrottlerInfo> { throttler }
+            [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
         };
         var session = CreateSession("https://api.contoso.com/items");
+        var sessionData = new Dictionary<string, object>();
 
+        await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        // A later plugin throttles the request
+        throttledRequests.Add(throttler);
         // The throttled response registers the expectation
-        await plugin.BeforeResponseAsync(new(session, new ResponseState()) { GlobalData = globalData }, CancellationToken.None);
+        await plugin.BeforeResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         // A rate limiter earlier in the pipeline answers the early retry
         await plugin.BeforeRequestAsync(new(session, new ResponseState { HasBeenSet = true }) { GlobalData = globalData }, CancellationToken.None);
         throttler.ResetTime = DateTime.Now.AddSeconds(-1);
@@ -145,6 +150,36 @@ public sealed class RunRecorderTests
 
         Assert.Equal(1, summary.Checks);
         Assert.Equal(1, summary.Violations);
+    }
+
+    [Fact]
+    public async Task RetryAfterPlugin_ThrottlingOnRewrittenUrl_IsNotCountedAsCheck()
+    {
+        var recorder = new RunRecorder();
+        var plugin = new RetryAfterPlugin(
+            NullLogger<RetryAfterPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            recorder);
+        // Throttles requests to the host that a later plugin rewrote the URL to
+        var throttler = new ThrottlerInfo(
+            "api.fabrikam.com",
+            (request, _) => new(request.RequestUri.Host == "api.fabrikam.com" ? 60 : 0, "Retry-After"),
+            DateTime.Now.AddMinutes(1));
+        var throttledRequests = new List<ThrottlerInfo>();
+        var globalData = new Dictionary<string, object>
+        {
+            [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
+        };
+        var sessionData = new Dictionary<string, object>();
+
+        await plugin.BeforeRequestAsync(new(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        throttledRequests.Add(throttler);
+        await plugin.BeforeResponseAsync(new(CreateSession("https://api.fabrikam.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        throttler.ResetTime = DateTime.Now.AddSeconds(-1);
+
+        // Retries to the original URL don't match the throttler, so the
+        // plugin can't verify that the client honored Retry-After
+        Assert.Equal(0, recorder.GetSummary().Checks);
     }
 
     private static IProxySession CreateSession(string url)
