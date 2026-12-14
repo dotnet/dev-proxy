@@ -2,21 +2,42 @@
 // start or stop the emulator.
 import { spawn, execFile } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
-const devproxy = process.env.DEVPROXY || 'devproxy';
+// Resolve paths against the current folder because Dev Proxy runs in a temp folder. Keep
+// bare command names, like the default, for PATH lookup.
+const devproxyCommand = process.env.DEVPROXY || 'devproxy';
+const devproxy = isAbsolute(devproxyCommand) || !/[\\/]/.test(devproxyCommand)
+  ? devproxyCommand
+  : resolve(devproxyCommand);
 const startTimeoutMs = 60_000;
 const stopTimeoutMs = 10_000;
 
 export async function startDevProxy({ configFile, env }) {
-  // A throwaway root certificate keeps the run from touching the user's Dev Proxy
-  // certificate. Clearing DEV_PROXY_API_TOKEN makes Dev Proxy generate a disposable one.
+  // Run Dev Proxy with a temp home folder and a throwaway root certificate, so it doesn't
+  // read or change the user's Dev Proxy state, certificates, or certificate cache. On
+  // Windows, Dev Proxy keeps the certificate cache next to its executable, so creating
+  // the throwaway root clears that cache; Dev Proxy recreates it as needed.
+  // Clearing DEV_PROXY_API_TOKEN makes Dev Proxy generate a disposable API token.
   const workDir = await mkdtemp(join(tmpdir(), 'devproxy-emulator-'));
-  const proxyEnv = { ...process.env, ...env, DEV_PROXY_CERT_PATH: join(workDir, 'rootCert.pfx') };
+  const home = join(workDir, 'home');
+  const proxyEnv = {
+    ...process.env,
+    ...env,
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    APPDATA: join(home, 'AppData', 'Roaming'),
+    LOCALAPPDATA: join(home, 'AppData', 'Local'),
+    DEV_PROXY_CERT_PATH: join(workDir, 'rootCert.pfx'),
+  };
   delete proxyEnv.DEV_PROXY_API_TOKEN;
+  for (const dir of [proxyEnv.XDG_CONFIG_HOME, proxyEnv.APPDATA, proxyEnv.LOCALAPPDATA]) {
+    await mkdir(dir, { recursive: true });
+  }
 
   const child = spawn(devproxy, [
     '--config-file', configFile,

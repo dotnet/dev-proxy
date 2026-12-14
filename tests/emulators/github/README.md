@@ -47,7 +47,7 @@ DEVPROXY=/path/to/devproxy npm test
 
 `DEVPROXY` defaults to `devproxy` on `PATH`. To use a local build, build `DevProxy` and `DevProxy.Plugins` and point `DEVPROXY` at `DevProxy/bin/<Configuration>/net11.0/devproxy`.
 
-The harness (`test/dev-proxy.mjs`) runs Dev Proxy without changing system settings: `--as-system-proxy false`, `--install-cert false`, random ports, and a throwaway root certificate (`DEV_PROXY_CERT_PATH`) in a temp folder. The app process uses Dev Proxy through `HTTPS_PROXY` with `NODE_USE_ENV_PROXY=1`, and trusts its certificate through `NODE_EXTRA_CA_CERTS`. `NO_PROXY` keeps the tests' direct calls to the emulator off the proxy.
+The harness (`test/dev-proxy.mjs`) runs Dev Proxy without changing system settings or your Dev Proxy setup: `--as-system-proxy false`, `--install-cert false`, random ports, a temp home folder for Dev Proxy's state, and a throwaway root certificate (`DEV_PROXY_CERT_PATH`). On Windows, Dev Proxy keeps its certificate cache next to the executable, so a run clears that cache and Dev Proxy recreates it as needed. The app process uses Dev Proxy through `HTTPS_PROXY` with `NODE_USE_ENV_PROXY=1`, and trusts its certificate through `NODE_EXTRA_CA_CERTS`. `NO_PROXY` keeps the tests' direct calls to the emulator off the proxy.
 
 ## Use another emulator
 
