@@ -243,10 +243,12 @@ public sealed class MockGeneratorPlugin(
             }
         };
 
+        // sort by name only, so that the order of repeated headers stays significant
         var responseKey = string.Join('\n', mock.Response.Headers
             .Where(h => !s_perResponseHeaders.Contains(h.Name))
-            .Select(h => $"{h.Name.ToLowerInvariant()}: {h.Value}")
-            .Order(StringComparer.Ordinal)
+            .Select(h => (Name: h.Name.ToLowerInvariant(), h.Value))
+            .OrderBy(h => h.Name, StringComparer.Ordinal)
+            .Select(h => $"{h.Name}: {h.Value}")
             .Prepend(statusCode.ToString(CultureInfo.InvariantCulture))
             .Append(binaryBody is not null ? Convert.ToBase64String(SHA256.HashData(binaryBody)) : JsonSerializer.Serialize(jsonBody)));
         var requestBody = Configuration.MatchRequestBody && request.Method != "GET" && request.HasBody ? request.BodyString : null;

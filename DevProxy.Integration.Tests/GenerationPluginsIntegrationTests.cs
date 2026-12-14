@@ -419,6 +419,29 @@ public sealed class GenerationPluginsIntegrationTests
     }
 
     [Fact]
+    public async Task MockGenerator_KeepsResponsesWithDifferentRepeatedHeaderOrder()
+    {
+        var plugin = CreateMockGenerator();
+
+        RequestLog Response(string first, string second) => TestExchange
+            .Request("GET", "https://api.contoso.com/items")
+            .WithResponse(HttpStatusCode.OK, headers: [("Content-Type", "application/json"), ("Link", first), ("Link", second)], body: "[]")
+            .AsRequestLog(MessageType.InterceptedResponse);
+
+        var (dir, folder) = await GenerateMocksAsync(plugin, [
+            Response("<https://api.contoso.com/a>", "<https://api.contoso.com/b>"),
+            Response("<https://api.contoso.com/b>", "<https://api.contoso.com/a>")]);
+        try
+        {
+            Assert.Equal(2, ReadMocks(folder).Length);
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task MockGenerator_NumbersRepeatedRequestsWhoseResponseHeadersDiffer()
     {
         var plugin = CreateMockGenerator();
