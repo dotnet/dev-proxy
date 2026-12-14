@@ -130,7 +130,6 @@ static class PluginServiceExtensions
                 }
                 throw;
             }
-            enabledPlugins.Add(new(pluginIndex, pluginRef.Name, FindPluginType(assembly, pluginRef.Name)));
 
             var pluginUrlsList = pluginRef.UrlsToWatch?.Select(ConvertToRegex);
             HashSet<UrlToWatch>? pluginUrls = null;
@@ -151,6 +150,7 @@ static class PluginServiceExtensions
                     services,
                     logger,
                     options.IsStdioMode);
+                enabledPlugins.Add(new(pluginIndex, pluginRef.Name, FindPluginType(assembly, pluginRef.Name)));
             }
             catch (Exception ex)
             {
