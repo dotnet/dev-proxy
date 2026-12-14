@@ -140,4 +140,43 @@ public class ProxyConfigurationUnattendedDefaultsTests
 
         Assert.NotEmpty(result.Errors);
     }
+
+    [Theory]
+    // Foreground: decided by the process's own stdin.
+    [InlineData(false, false, false, false, false)]
+    [InlineData(false, false, false, true, true)]
+    // Detached daemon: its stdin is always redirected, so the launcher decides.
+    [InlineData(false, true, false, true, false)]
+    [InlineData(false, true, true, true, true)]
+    // CI always counts as unattended.
+    [InlineData(true, false, false, false, true)]
+    [InlineData(true, true, false, true, true)]
+    public void GetIsUnattended_ReturnsExpected(bool isCi, bool isInternalDaemon, bool launcherWasUnattended, bool isInputRedirected, bool expected)
+    {
+        Assert.Equal(expected, ProxyConfiguration.GetIsUnattended(isCi, isInternalDaemon, launcherWasUnattended, isInputRedirected));
+    }
+
+    [Fact]
+    public void BuildDaemonArgs_FromTerminal_PrependsDaemonOptionOnly()
+    {
+        var result = DevProxyCommand.BuildDaemonArgs(["--detach", "--port", "0"], isInputRedirected: false);
+
+        Assert.Equal([DevProxyCommand.InternalDaemonOptionName, "--port", "0"], result);
+    }
+
+    [Fact]
+    public void BuildDaemonArgs_InputRedirected_AddsUnattendedOption()
+    {
+        var result = DevProxyCommand.BuildDaemonArgs(["-d", "--report-dir"], isInputRedirected: true);
+
+        Assert.Equal([DevProxyCommand.InternalDaemonOptionName, DevProxyCommand.InternalUnattendedOptionName, "--report-dir"], result);
+    }
+
+    [Fact]
+    public void BuildDaemonArgs_FromTerminal_StripsUserPassedUnattendedOption()
+    {
+        var result = DevProxyCommand.BuildDaemonArgs(["--detach", DevProxyCommand.InternalUnattendedOptionName], isInputRedirected: false);
+
+        Assert.Equal([DevProxyCommand.InternalDaemonOptionName], result);
+    }
 }

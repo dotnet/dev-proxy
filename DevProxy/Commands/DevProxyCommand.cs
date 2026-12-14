@@ -60,6 +60,18 @@ sealed class DevProxyCommand : RootCommand
     internal const string DetachedOptionName = "--detach";
     internal const string InternalDaemonOptionName = "--_internal-daemon";
     internal const string InternalUnattendedOptionName = "--_internal-unattended";
+
+    // Replaces --detach/-d with --_internal-daemon, prepended so that a trailing
+    // option missing its value (like a bare --report-dir) doesn't consume it.
+    // The daemon's stdin is always redirected, so the launcher tells it whether
+    // the user started Dev Proxy without a terminal (by a script or an agent).
+    internal static string[] BuildDaemonArgs(string[] args, bool isInputRedirected)
+    {
+        string[] internalArgs = isInputRedirected
+            ? [InternalDaemonOptionName, InternalUnattendedOptionName]
+            : [InternalDaemonOptionName];
+        return [.. internalArgs, .. args.Where(a => a is not "--detach" and not "-d" and not InternalUnattendedOptionName)];
+    }
     internal const string NoColorOptionName = "--no-color";
 
     private static readonly string[] globalOptions = ["--version"];

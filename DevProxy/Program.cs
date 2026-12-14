@@ -82,16 +82,7 @@ static async Task<int> StartDetachedProcessAsync(string[] args)
     StateManager.CleanupOldLogs();
 
     // Build the arguments for the daemon process
-    // Replace --detach/-d with --_internal-daemon. Prepend it so that a trailing
-    // option missing its value (like a bare --report-dir) doesn't consume it.
-    // The daemon's stdin is always redirected, so tell it whether the user
-    // started Dev Proxy without a terminal (by a script or an agent).
-    var internalArgs = Console.IsInputRedirected
-        ? new[] { DevProxyCommand.InternalDaemonOptionName, DevProxyCommand.InternalUnattendedOptionName }
-        : [DevProxyCommand.InternalDaemonOptionName];
-    var daemonArgs = internalArgs
-        .Concat(args.Where(a => a is not "--detach" and not "-d" and not DevProxyCommand.InternalUnattendedOptionName))
-        .ToArray();
+    var daemonArgs = DevProxyCommand.BuildDaemonArgs(args, Console.IsInputRedirected);
 
     var executablePath = Environment.ProcessPath;
     if (string.IsNullOrEmpty(executablePath))

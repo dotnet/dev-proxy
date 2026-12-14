@@ -66,8 +66,11 @@ sealed class ProxyConfiguration : IProxyConfiguration, IProcessTreeProxyConfigur
     // Whether the user started Dev Proxy without a terminal (by a script or an
     // agent with stdin redirected) or in CI. The detached daemon's stdin is
     // always redirected, so it relies on what the launcher saw instead.
-    internal static bool IsUnattended => IsCi ||
-        (DevProxyCommand.IsInternalDaemon ? DevProxyCommand.IsInternalUnattended : Console.IsInputRedirected);
+    internal static bool IsUnattended => GetIsUnattended(
+        IsCi, DevProxyCommand.IsInternalDaemon, DevProxyCommand.IsInternalUnattended, Console.IsInputRedirected);
+
+    internal static bool GetIsUnattended(bool isCi, bool isInternalDaemon, bool launcherWasUnattended, bool isInputRedirected) =>
+        isCi || (isInternalDaemon ? launcherWasUnattended : isInputRedirected);
 
     public ProxyConfiguration(IConfigurationRoot configurationRoot) : this(configurationRoot, IsUnattended)
     {
