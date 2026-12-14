@@ -11,7 +11,6 @@ using DevProxy.Plugins.Models;
 using DevProxy.Plugins.Utils;
 using Microsoft.Extensions.Logging;
 using System.Globalization;
-using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -34,8 +33,9 @@ public sealed class RetryAfterPlugin(
     // that arrived during it, but that a plugin delayed, are still checked
     private static readonly TimeSpan _expiredRetryAfterRetention = TimeSpan.FromMinutes(5);
 
-    // Retry-After period that the client received for each throttler
-    private readonly ConcurrentDictionary<ThrottlerInfo, RetryAfterPeriod> _retryAfterPeriods = new();
+    // Retry-After periods that the client received
+    private readonly List<RetryAfterPeriod> _retryAfterPeriods = [];
+    private readonly Lock _retryAfterPeriodsLock = new();
 
     public override string Name => nameof(RetryAfterPlugin);
 
@@ -135,16 +135,7 @@ public sealed class RetryAfterPlugin(
                 continue;
             }
 
-            // A period that this plugin extended started when the client
-            // received the first throttling response
-            var period = _retryAfterPeriods.AddOrUpdate(
-                throttler,
-                t => new(t, deliveredAt, deadline.Value),
-                (_, existing) =>
-                {
-                    existing.ExtendDeadline(deadline.Value);
-                    return existing;
-                });
+            var period = AddRetryAfterPeriod(throttler, deliveredAt, deadline.Value);
             runRecorder?.ExpectCheck(Name, period, () => period.Deadline);
         }
 
@@ -179,15 +170,34 @@ public sealed class RetryAfterPlugin(
             : null;
     }
 
+    private RetryAfterPeriod AddRetryAfterPeriod(ThrottlerInfo throttler, DateTime deliveredAt, DateTime deadline)
+    {
+        lock (_retryAfterPeriodsLock)
+        {
+            // A period that this plugin extended started when the client
+            // received the first throttling response. A period that ended
+            // before this response was delivered stays separate, so that
+            // requests sent between the periods don't count as early retries.
+            var period = _retryAfterPeriods.Find(p => p.Throttler == throttler && p.Deadline > deliveredAt);
+            if (period is null)
+            {
+                period = new(throttler, deliveredAt, deadline);
+                _retryAfterPeriods.Add(period);
+            }
+            else
+            {
+                period.ExtendDeadline(deadline);
+            }
+            return period;
+        }
+    }
+
     private void PruneExpiredPeriods()
     {
         var retainAfter = DateTime.Now - _expiredRetryAfterRetention;
-        foreach (var entry in _retryAfterPeriods)
+        lock (_retryAfterPeriodsLock)
         {
-            if (entry.Value.Deadline < retainAfter)
-            {
-                _ = _retryAfterPeriods.TryRemove(entry);
-            }
+            _ = _retryAfterPeriods.RemoveAll(p => p.Deadline < retainAfter);
         }
     }
 
@@ -196,7 +206,12 @@ public sealed class RetryAfterPlugin(
         PruneExpiredPeriods();
         var receivedAt = e.RequestReceivedAt;
         var request = e.ProxySession.Request;
-        foreach (var period in _retryAfterPeriods.Values)
+        RetryAfterPeriod[] periods;
+        lock (_retryAfterPeriodsLock)
+        {
+            periods = [.. _retryAfterPeriods];
+        }
+        foreach (var period in periods)
         {
             // Requests that arrived before the client received the throttling
             // response were already in flight, so they don't count
@@ -217,7 +232,10 @@ public sealed class RetryAfterPlugin(
             MessageType.Violation,
             new LoggingContext(e.ProxySession));
         runRecorder?.RecordViolation(Name, period);
-        _ = _retryAfterPeriods.TryRemove(new KeyValuePair<ThrottlerInfo, RetryAfterPeriod>(period.Throttler, period));
+        lock (_retryAfterPeriodsLock)
+        {
+            _ = _retryAfterPeriods.Remove(period);
+        }
     }
 
     private bool ThrottleIfNecessary(ProxyRequestArgs e, RetryAfterPeriod? violatedPeriod)

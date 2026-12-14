@@ -307,6 +307,48 @@ public sealed class RunRecorderTests
     }
 
     [Fact]
+    public async Task RetryAfterPlugin_RequestBetweenSeparatePeriods_IsNotViolation()
+    {
+        var recorder = new RunRecorder();
+        var plugin = new RetryAfterPlugin(
+            NullLogger<RetryAfterPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            recorder);
+        var throttler = new ThrottlerInfo("key", (_, _) => new(0, "Retry-After"), DateTime.Now.AddMinutes(1))
+        {
+            MatchesRequest = (_, _) => true
+        };
+        var throttledRequests = new List<ThrottlerInfo>();
+        var globalData = new Dictionary<string, object>
+        {
+            [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
+        };
+
+        async Task ThrottleAsync(string retryAfter)
+        {
+            var session = CreateSession("https://api.contoso.com/items", retryAfter);
+            var sessionData = new Dictionary<string, object>();
+            throttledRequests.Clear();
+            await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+            throttledRequests.Add(throttler);
+            await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        }
+
+        await ThrottleAsync("1");
+        await Task.Delay(_retryAfterOneSecondElapsed);
+        // Sent after the first period ended, but checked after the client
+        // received the next Retry-After period
+        var request = new ProxyRequestArgs(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] };
+        await ThrottleAsync("60");
+        await plugin.BeforeRequestAsync(request, CancellationToken.None);
+
+        var summary = recorder.GetSummary();
+
+        Assert.Equal(1, summary.Checks);
+        Assert.Equal(0, summary.Violations);
+    }
+
+    [Fact]
     public async Task RetryAfterPlugin_ResponseWithoutRetryAfter_DoesNotRegisterConcurrentThrottling()
     {
         // Another request was throttled while this one was in flight, but
