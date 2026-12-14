@@ -23,10 +23,13 @@ export async function globalSetup() {
   Object.assign(process.env, {
     GITHUB_EMULATOR_URL: emulator.url,
     DEV_PROXY_LOG_FILE: devProxy.logFile,
-    // Node.js 24+ built-in fetch uses HTTPS_PROXY when NODE_USE_ENV_PROXY is set.
+    // Node.js 24+ built-in fetch uses HTTPS_PROXY when NODE_USE_ENV_PROXY is set. Set
+    // both casings because inherited lowercase variables take precedence.
     NODE_USE_ENV_PROXY: '1',
     HTTPS_PROXY: devProxy.proxyUrl,
+    https_proxy: devProxy.proxyUrl,
     NO_PROXY: '127.0.0.1,localhost',
+    no_proxy: '127.0.0.1,localhost',
     NODE_EXTRA_CA_CERTS: devProxy.caFile,
   });
 }
