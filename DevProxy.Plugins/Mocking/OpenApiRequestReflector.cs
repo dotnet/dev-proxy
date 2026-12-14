@@ -150,25 +150,33 @@ internal static class OpenApiRequestReflector
             return true;
         }
 
-        static bool IsReflectable(List<IOpenApiSchema> propertySchemas) =>
-            propertySchemas.Count > 0 && !propertySchemas.Any(s => s.ReadOnly || s.WriteOnly);
+        var applied = new List<(string Pointer, List<IOpenApiSchema> Schemas, bool FromBody)>();
+
+        // select oneOf/anyOf branches, eg. by discriminator, using the request
+        // body too, regardless of the order of its properties
+        JsonObject? lookup = null;
+        if (requestBody is not null)
+        {
+            context.Charge(responseSize + CountNodes(requestBody));
+            lookup = (JsonObject)working.DeepClone();
+            foreach (var (name, value) in requestBody)
+            {
+                lookup[name] = value?.DeepClone();
+            }
+        }
 
         foreach (var (name, value) in requestBody ?? Enumerable.Empty<KeyValuePair<string, JsonNode?>>())
         {
             // check before cloning the response, which is costly for large responses
-            if (!IsReflectable(GetPropertySchemas([schema], working, name, context)))
+            var propertySchemas = GetPropertySchemas([schema], lookup, name, context);
+            if (!IsReflectable(propertySchemas))
             {
                 continue;
             }
 
-            _ = TryApply(candidate =>
+            var pointer = "/" + EscapePointerSegment(name);
+            if (TryApply(candidate =>
             {
-                var propertySchemas = GetPropertySchemas([schema], candidate, name, context);
-                if (!IsReflectable(propertySchemas))
-                {
-                    return false;
-                }
-
                 var merged = Merge(value, candidate[name], propertySchemas, context, 0);
                 if (!IsValid(merged, propertySchemas, context))
                 {
@@ -177,7 +185,10 @@ internal static class OpenApiRequestReflector
 
                 candidate[name] = merged;
                 return true;
-            });
+            }))
+            {
+                applied.Add((pointer, propertySchemas, true));
+            }
         }
 
         foreach (var parameter in parameters)
@@ -194,7 +205,8 @@ internal static class OpenApiRequestReflector
             {
                 continue;
             }
-            _ = TryApply(candidate =>
+            List<IOpenApiSchema> resolvedSchemas = [];
+            if (TryApply(candidate =>
             {
                 if (!TryResolve(candidate, schema, pointer, context, out var parent, out var propertyName, out var propertySchemas) ||
                     propertySchemas.Any(s => s.WriteOnly))
@@ -215,11 +227,77 @@ internal static class OpenApiRequestReflector
                 }
 
                 parent[propertyName] = match.Value;
+                resolvedSchemas = propertySchemas;
                 return true;
-            });
+            }))
+            {
+                applied.Add((pointer, resolvedSchemas, false));
+            }
         }
 
-        return working;
+        return Stabilize(body, working, schema, applied, checkResponse, context);
+    }
+
+    // later changes can select a different oneOf/anyOf branch, eg. by changing
+    // the discriminator, under which earlier values are read-only, write-only or
+    // declared differently, so restore their generated values until it's stable
+    private static JsonObject Stabilize(
+        JsonObject body,
+        JsonObject working,
+        IOpenApiSchema schema,
+        List<(string Pointer, List<IOpenApiSchema> Schemas, bool FromBody)> applied,
+        bool checkResponse,
+        Context context)
+    {
+        var changed = true;
+        while (changed)
+        {
+            changed = false;
+            foreach (var entry in applied.ToList())
+            {
+                if (TryResolve(working, schema, entry.Pointer, context, out var parent, out var propertyName, out var declarations) &&
+                    !declarations.Any(s => s.WriteOnly || (entry.FromBody && s.ReadOnly)) &&
+                    declarations.Count == entry.Schemas.Count &&
+                    declarations.Zip(entry.Schemas).All(p => ReferenceEquals(p.First, p.Second)))
+                {
+                    continue;
+                }
+
+                _ = applied.Remove(entry);
+                changed = true;
+                if (!TryResolve(working, schema, entry.Pointer, context, out parent, out propertyName, out _))
+                {
+                    // the value's parent is gone, so the value is too
+                    continue;
+                }
+                if (TryGetPointerValue(body, entry.Pointer, out var generated))
+                {
+                    parent[propertyName] = generated?.DeepClone();
+                }
+                else
+                {
+                    _ = parent.Remove(propertyName);
+                }
+            }
+        }
+
+        context.ConstraintResults.Clear();
+        return !checkResponse || IsValid(working, [schema], context) ? working : (JsonObject)body.DeepClone();
+    }
+
+    private static bool TryGetPointerValue(JsonObject body, string pointer, out JsonNode? value)
+    {
+        value = null;
+        JsonNode? current = body;
+        foreach (var segment in pointer[1..].Split('/').Select(UnescapePointerSegment))
+        {
+            if (current is not JsonObject obj || !obj.TryGetPropertyValue(segment, out current))
+            {
+                return false;
+            }
+        }
+        value = current;
+        return true;
     }
 
     // merges a request value into the existing response value, leaving out
@@ -235,18 +313,7 @@ internal static class OpenApiRequestReflector
         switch (value)
         {
             case JsonObject obj:
-                var result = existing is JsonObject existingObject ? (JsonObject)existingObject.DeepClone() : [];
-                foreach (var (name, child) in obj)
-                {
-                    var childSchemas = GetPropertySchemas(schemas, existing, name, context);
-                    // read-only properties keep their generated values
-                    if (childSchemas.Count == 0 || childSchemas.Any(s => s.ReadOnly || s.WriteOnly))
-                    {
-                        continue;
-                    }
-                    result[name] = Merge(child, result[name], childSchemas, context, depth + 1);
-                }
-                return result;
+                return MergeObject(obj, existing as JsonObject, schemas, context, depth);
             case JsonArray array:
                 var itemSchemas = schemas
                     .SelectMany(s => GetApplicableSchemas(s, existing, context, 0, new HashSet<IOpenApiSchema>(ReferenceEqualityComparer.Instance)))
@@ -258,6 +325,66 @@ internal static class OpenApiRequestReflector
                 return value?.DeepClone();
         }
     }
+
+    private static JsonObject MergeObject(JsonObject value, JsonObject? existing, List<IOpenApiSchema> schemas, Context context, int depth)
+    {
+        // select oneOf/anyOf branches, eg. by discriminator, using the request
+        // values too, regardless of the order of the request's properties
+        context.Charge(CountNodes(existing) + CountNodes(value));
+        var lookup = existing is null ? [] : (JsonObject)existing.DeepClone();
+        foreach (var (name, child) in value)
+        {
+            lookup[name] = child?.DeepClone();
+        }
+
+        var result = existing is null ? [] : (JsonObject)existing.DeepClone();
+        var merged = new Dictionary<string, List<IOpenApiSchema>>(StringComparer.Ordinal);
+        foreach (var (name, child) in value)
+        {
+            var childSchemas = GetPropertySchemas(schemas, lookup, name, context);
+            // read-only properties keep their generated values
+            if (!IsReflectable(childSchemas))
+            {
+                continue;
+            }
+            result[name] = Merge(child, result[name], childSchemas, context, depth + 1);
+            merged[name] = childSchemas;
+        }
+
+        // the result can select a different branch than the lookup, eg. when the
+        // request's discriminator is read-only, so check the merged properties
+        // against the result's branch and restore generated values until it's stable
+        var changed = true;
+        while (changed)
+        {
+            changed = false;
+            foreach (var (name, usedSchemas) in merged.ToList())
+            {
+                var childSchemas = GetPropertySchemas(schemas, result, name, context);
+                if (IsReflectable(childSchemas) &&
+                    childSchemas.Count == usedSchemas.Count &&
+                    childSchemas.Zip(usedSchemas).All(p => ReferenceEquals(p.First, p.Second)))
+                {
+                    continue;
+                }
+
+                _ = merged.Remove(name);
+                if (existing is not null && existing.TryGetPropertyValue(name, out var generated))
+                {
+                    result[name] = generated?.DeepClone();
+                }
+                else
+                {
+                    _ = result.Remove(name);
+                }
+                changed = true;
+            }
+        }
+        return result;
+    }
+
+    private static bool IsReflectable(List<IOpenApiSchema> propertySchemas) =>
+        propertySchemas.Count > 0 && !propertySchemas.Any(s => s.ReadOnly || s.WriteOnly);
 
     // gets all declarations of the property in the applicable schemas, which a
     // value must satisfy together. Dynamic properties are declared by additionalProperties

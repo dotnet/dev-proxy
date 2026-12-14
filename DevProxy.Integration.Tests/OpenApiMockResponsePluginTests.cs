@@ -929,6 +929,48 @@ public sealed class OpenApiMockResponsePluginTests
         Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(results[0].Body)));
     }
 
+    [Theory]
+    [InlineData("{ $ref: '#/components/schemas/Pet' }", "{ kind: Cat, password: x }",
+        """{ "password": "secret", "kind": "Dog" }""", """{ "kind": "Dog", "password": "x" }""")]
+    [InlineData("{ type: object, properties: { pet: { $ref: '#/components/schemas/Pet' } } }", "{ pet: { kind: Cat, password: x } }",
+        """{ "pet": { "password": "secret", "kind": "Dog" } }""", """{ "pet": { "kind": "Dog", "password": "x" } }""")]
+    [InlineData("{ type: object, properties: { pets: { type: array, items: { $ref: '#/components/schemas/Pet' } } } }", "{ pets: [] }",
+        """{ "pets": [{ "password": "secret", "kind": "Dog" }] }""", """{ "pets": [{ "kind": "Dog" }] }""")]
+    public async Task ChangedDiscriminator_SelectsBranchForReflectedProperties(string schema, string example, string requestBody, string expected)
+    {
+        var results = await SendAsync($$"""
+            /pets:
+              post:
+                requestBody:
+                  content:
+                    application/json:
+                      schema: {{schema}}
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: {{schema}}
+                        example: {{example}}
+            """, """
+            schemas:
+              Pet:
+                oneOf:
+                  - $ref: '#/components/schemas/Cat'
+                  - $ref: '#/components/schemas/Dog'
+                discriminator: { propertyName: kind }
+              Cat:
+                type: object
+                properties: { kind: { type: string }, password: { type: string } }
+              Dog:
+                type: object
+                properties: { kind: { type: string }, password: { type: string, writeOnly: true } }
+            """, "", new DisabledLanguageModelClient(), (HttpMethod.Post, "/pets", requestBody));
+
+        Assert.DoesNotContain("secret", results[0].Body, StringComparison.Ordinal);
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(results[0].Body)), results[0].Body);
+    }
+
     [Fact]
     public async Task RepeatedSchemaReferences_AreEvaluatedOnce()
     {
