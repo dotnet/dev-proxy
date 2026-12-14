@@ -792,6 +792,26 @@ public sealed class GenerationPluginsIntegrationTests
         }
     }
 
+    [Fact]
+    public async Task MockGenerator_RedactsCredentialsInWatchedUrls()
+    {
+        var generator = CreateMockGenerator("{}", "https://api.contoso.com/items?api_key=canary");
+        var (dir, folder) = await GenerateMocksAsync(generator, [
+            JsonExchange("GET", "https://api.contoso.com/items?api_key=canary", "[]")]);
+        try
+        {
+            using var config = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(folder.FullName, "devproxyrc.json")));
+            Assert.Equal("https://api.contoso.com/items?api_key=*", config.RootElement.GetProperty("urlsToWatch").EnumerateArray().Single().GetString());
+
+            using var replay = await ReplayHost.StartAsync(folder.FullName);
+            Assert.Equal(HttpStatusCode.OK, (await replay.SendIfWatchedAsync("GET", "https://api.contoso.com/items?api_key=other"))?.Status);
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
     /// <summary>
     /// Replays a generated mocks folder with MockResponsePlugin, configured
     /// with the folder's devproxyrc.json.

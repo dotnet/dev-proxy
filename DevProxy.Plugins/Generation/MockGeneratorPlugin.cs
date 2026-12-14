@@ -669,10 +669,11 @@ public sealed class MockGeneratorPlugin(
     }
 
     // replay watches the same URLs as the recording, so that watched requests
-    // that weren't recorded are blocked instead of reaching the live API
+    // that weren't recorded are blocked instead of reaching the live API.
+    // Patterns are redacted like mock URLs, so a replacement credential still matches
     private ReplayConfig CreateReplayConfig() => new()
     {
-        UrlsToWatch = [.. UrlsToWatch.Select(u => $"{(u.Exclude ? "!" : "")}{ProxyUtils.RegexToPattern(u.Url)}")]
+        UrlsToWatch = [.. UrlsToWatch.Select(u => $"{(u.Exclude ? "!" : "")}{GetUrl(ProxyUtils.RegexToPattern(u.Url))}")]
     };
 
     private sealed record RecordedMock(MockResponse Mock, byte[]? BinaryBody, string ResponseKey, string RequestUrl, string? RequestBody, string? RequestContentType);
