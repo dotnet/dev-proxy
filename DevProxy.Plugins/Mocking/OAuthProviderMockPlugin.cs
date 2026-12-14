@@ -575,8 +575,11 @@ public sealed class OAuthProviderMockPlugin(
     {
         var request = e.ProxySession.Request;
         var authorization = request.Headers.GetFirst("Authorization")?.Value;
-        var token = authorization is not null && authorization.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
-            ? authorization["Bearer ".Length..].Trim()
+        // GitHub also accepts its legacy "token" authorization scheme
+        var scheme = authorization?.Split(' ', 2)[0];
+        var token = scheme is not null && (scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase) ||
+                (Configuration.Preset == OAuthProviderMockPreset.GitHub && scheme.Equals("token", StringComparison.OrdinalIgnoreCase)))
+            ? authorization![scheme.Length..].Trim()
             : request.Method == "POST" ? ParseBody(request)["access_token"] : null;
 
         string? subject = null;
@@ -591,7 +594,8 @@ public sealed class OAuthProviderMockPlugin(
                     // Access tokens target APIs rather than the userinfo endpoint, so any audience issued by this provider is fine
                     AudienceValidator = (audiences, _, _) => audiences.Any(),
                 }, out _);
-                subject = principal.FindFirst("sub")?.Value;
+                // Only access tokens carry client_id; ID tokens aren't valid for userinfo
+                subject = principal.HasClaim(c => c.Type == "client_id") ? principal.FindFirst("sub")?.Value : null;
             }
             catch (Exception ex) when (ex is SecurityTokenException or ArgumentException)
             {
@@ -623,11 +627,19 @@ public sealed class OAuthProviderMockPlugin(
 
     private void HandleRevocation(ProxyRequestArgs e)
     {
-        var form = ParseBody(e.ProxySession.Request);
+        var request = e.ProxySession.Request;
+        var form = ParseBody(request);
+        var (clientId, clientSecret) = GetClientCredentials(request, form);
+        _ = AuthenticateClient(clientId, clientSecret);
+
         var token = form["token"];
-        // Per RFC 7009, unknown tokens aren't an error
-        if (token is not null)
+        // Per RFC 7009, unknown tokens aren't an error, but clients can only revoke their own tokens
+        if (token is not null && _refreshTokens.TryGetValue(token, out var grant))
         {
+            if (!string.Equals(grant.ClientId, clientId, StringComparison.Ordinal))
+            {
+                throw new OAuthException(HttpStatusCode.BadRequest, "unauthorized_client", "The token was issued to another client.");
+            }
             _ = _refreshTokens.TryRemove(token, out _);
         }
 

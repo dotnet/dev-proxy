@@ -140,6 +140,11 @@ public sealed class OAuthProviderMockPluginTests
         Assert.Equal(HttpStatusCode.OK, userinfo.StatusCode);
         using var userinfoBody = JsonDocument.Parse(await userinfo.Content.ReadAsStringAsync());
         Assert.Equal("Bob", userinfoBody.RootElement.GetProperty("name").GetString());
+
+        using var idTokenUserinfoRequest = new HttpRequestMessage(HttpMethod.Get, configuration.UserInfoEndpoint);
+        idTokenUserinfoRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", refreshedTokens.RootElement.GetProperty("id_token").GetString());
+        using var idTokenUserinfo = await client.SendAsync(idTokenUserinfoRequest);
+        Assert.Equal(HttpStatusCode.Unauthorized, idTokenUserinfo.StatusCode);
     }
 
     [Fact]
@@ -377,7 +382,7 @@ public sealed class OAuthProviderMockPluginTests
         Assert.False(string.IsNullOrEmpty(accessToken));
 
         using var userRequest = new HttpRequestMessage(HttpMethod.Get, $"http://{origin.Host}/user");
-        userRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        userRequest.Headers.Authorization = new AuthenticationHeaderValue("token", accessToken);
         using var userResponse = await client.SendAsync(userRequest);
         using var user = JsonDocument.Parse(await userResponse.Content.ReadAsStringAsync());
         Assert.Equal("octocat", user.RootElement.GetProperty("login").GetString());
@@ -417,6 +422,13 @@ public sealed class OAuthProviderMockPluginTests
         Assert.Equal(HttpStatusCode.OK, tokenResponse.StatusCode);
         using var tokens = JsonDocument.Parse(await tokenResponse.Content.ReadAsStringAsync());
         var refreshToken = tokens.RootElement.GetProperty("refresh_token").GetString()!;
+
+        using var otherClientRevoke = await PostJsonAsync(client, $"http://{origin.Host}/oauth/revoke", new()
+        {
+            ["client_id"] = "other",
+            ["token"] = refreshToken,
+        });
+        await AssertOAuthErrorAsync(otherClientRevoke, HttpStatusCode.BadRequest, "unauthorized_client");
 
         using var revoke = await PostJsonAsync(client, $"http://{origin.Host}/oauth/revoke", new()
         {
