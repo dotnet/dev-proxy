@@ -455,7 +455,7 @@ public sealed class GenerationPluginsIntegrationTests
         var (dir, folder) = await GenerateMocksAsync(plugin, [
             TestExchange
                 .Request("GET", "https://api.contoso.com/session")
-                .WithResponse(HttpStatusCode.OK, headers: [("Content-Type", "application/vnd.api+json; charset=utf-8")], body: """{ "access_token": "canary-token", "value": 1e100, "price": 0.1234567890123456789012345678, "items": [{ "secret": "canary-item", "id": 12345678901234567890123 }] }""")
+                .WithResponse(HttpStatusCode.OK, headers: [("Content-Type", "application/vnd.api+json; charset=utf-8")], body: """{ "access_token": "canary-token", "value": 1e100, "price": 0.1234567890123456789012345678, "items": [{ "secret": "canary-item", "id": 12345678901234567890123 }, { "secret": "canary-item" }], "refresh_token": "canary-token" }""")
                 .AsRequestLog(MessageType.InterceptedResponse),
             JsonExchange("GET", "https://api.contoso.com/duplicate", """{ "access_token": "canary-duplicate", "access_token": "x" }""")]);
         try

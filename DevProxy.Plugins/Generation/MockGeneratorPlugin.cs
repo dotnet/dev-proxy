@@ -391,7 +391,9 @@ public sealed class MockGeneratorPlugin(
         var token = ParseJson(json);
         var values = SelectSensitiveTokens(token)
             .SelectMany(match => match is JContainer container ? container.DescendantsAndSelf().OfType<JValue>() : [.. new[] { match }.OfType<JValue>()])
-            .Distinct()
+            // JValue equality compares values, so the same secret in two places would collapse
+            .Distinct(ReferenceEqualityComparer.Instance)
+            .Cast<JValue>()
             .ToList();
         if (values.Count == 0)
         {
