@@ -171,7 +171,7 @@ When Dev Proxy stops, it prints a run summary. The summary separates what Dev Pr
 - **Watched requests**: requests that matched `urlsToWatch`
 - **Injected faults**: errors, throttling and latency that plugins like `GenericRandomErrorPlugin`, `RateLimitingPlugin` and `LatencyPlugin` simulated. Faults are expected and don't fail the run
 - **Checks**: times a plugin like `RetryAfterPlugin` verified how your app behaved
-- **Violations**: checks your app failed, for example retrying before the `Retry-After` period ended. Requests your app sent before it received the throttling response don't count. Logged with the `violation` message type
+- **Violations**: checks your app failed, for example retrying before the `Retry-After` period ended. Requests your app sent before it received the throttling response don't count. Throttling announced inside a Microsoft Graph `$batch` response isn't checked. Logged with the `violation` message type
 
 The verdict is the first that applies:
 
