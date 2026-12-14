@@ -202,7 +202,13 @@ public sealed class CrudApiPlugin(
         _dataLoader = ActivatorUtilities.CreateInstance<CrudApiDataLoader>(
             e.ServiceProvider,
             Configuration,
-            (Action<JArray?>)(data => _data = data)
+            (Action<JArray?>)(data =>
+            {
+                lock (_dataLock)
+                {
+                    _data = data;
+                }
+            })
         );
         await _dataLoader.InitFileWatcherAsync(cancellationToken);
 
