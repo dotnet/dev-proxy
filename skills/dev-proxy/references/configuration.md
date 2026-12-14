@@ -52,7 +52,7 @@ To simulate several APIs in one project, keep a config per API and compose them 
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.1.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "include": [
     "./github/devproxyrc.json",
     "./stripe/devproxyrc.json"
