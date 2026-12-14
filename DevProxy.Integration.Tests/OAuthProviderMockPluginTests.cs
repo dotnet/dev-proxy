@@ -484,26 +484,56 @@ public sealed class OAuthProviderMockPluginTests
         var dir = Directory.CreateTempSubdirectory("devproxy-oauth-");
         try
         {
+            await using var origin = await FakeOrigin.StartAsync();
             var proxyConfig = new TestProxyConfiguration { ConfigFile = Path.Combine(dir.FullName, "devproxyrc.json") };
-            var configJson = """{ "issuer": "https://login.contoso.com", "signingKeyFile": "keys/signing.pem" }""";
+            var configJson = """{ "signingKeyFile": "keys/signing.pem" }""";
 
             string kid1;
-            using (var first = await CreatePluginAsync("login.contoso.com", configJson, proxyConfig))
+            using (var first = await CreatePluginAsync(origin.Host, configJson, proxyConfig))
             {
                 kid1 = GetKeyId();
+                await IssueTokenAsync(first);
             }
             Assert.True(File.Exists(Path.Combine(dir.FullName, "keys", "signing.pem")));
 
-            using var second = await CreatePluginAsync("login.contoso.com", configJson, proxyConfig);
+            // Simulates hot reload: the reloaded key must not reuse signing state from the disposed instance
+            using var second = await CreatePluginAsync(origin.Host, configJson, proxyConfig);
             Assert.Equal(kid1, GetKeyId());
+            await IssueTokenAsync(second);
 
-            static string GetKeyId() =>
-                SimulatedIdentityProviders.Get("https://login.contoso.com/.well-known/openid-configuration")!.JsonWebKeySet.Keys[0].Kid;
+            string GetKeyId() =>
+                SimulatedIdentityProviders.Get($"http://{origin.Host}/.well-known/openid-configuration")!.JsonWebKeySet.Keys[0].Kid;
+
+            async Task IssueTokenAsync(OAuthProviderMockPlugin plugin)
+            {
+                await using var proxy = await KestrelProxyHarness.StartAsync(origin.Host, [plugin]);
+                using var client = proxy.CreateHttpClient();
+                using var response = await PostFormAsync(client, $"http://{origin.Host}/token", new()
+                {
+                    ["grant_type"] = "client_credentials",
+                    ["client_id"] = "app",
+                });
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            }
         }
         finally
         {
             dir.Delete(recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task Authorize_RejectsRedirectUriWithControlCharacters()
+    {
+        await using var origin = await FakeOrigin.StartAsync();
+        using var plugin = await CreatePluginAsync(origin.Host, "{}");
+        await using var proxy = await KestrelProxyHarness.StartAsync(origin.Host, [plugin]);
+        using var client = proxy.CreateHttpClient();
+
+        var redirectUri = Uri.EscapeDataString("https://app.contoso.com/cb\r\nSet-Cookie: injected=1");
+        using var response = await client.GetAsync(new Uri($"http://{origin.Host}/authorize?response_type=code&client_id=spa&redirect_uri={redirectUri}"));
+        await AssertOAuthErrorAsync(response, HttpStatusCode.BadRequest, "invalid_request");
+        Assert.False(response.Headers.Contains("Set-Cookie"));
     }
 
     [Fact]

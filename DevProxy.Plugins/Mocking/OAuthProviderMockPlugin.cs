@@ -260,7 +260,11 @@ public sealed class OAuthProviderMockPlugin(
         var keyId = Base64UrlEncoder.Encode(publicKey.ComputeJwkThumbprint());
         publicKey.KeyId = keyId;
         _validationKey = publicKey;
-        _signingCredentials = new SigningCredentials(new RsaSecurityKey(_rsa) { KeyId = keyId }, SecurityAlgorithms.RsaSha256);
+        _signingCredentials = new SigningCredentials(new RsaSecurityKey(_rsa) { KeyId = keyId }, SecurityAlgorithms.RsaSha256)
+        {
+            // The shared provider cache is keyed by the key's thumbprint, so after hot reload it'd return a provider with the disposed RSA instance
+            CryptoProviderFactory = new CryptoProviderFactory { CacheSignatureProviders = false },
+        };
 
         _endpoints.Clear();
         foreach (var (endpoint, url) in endpoints)
@@ -429,7 +433,8 @@ public sealed class OAuthProviderMockPlugin(
         {
             redirectUri = client.RedirectUris.First();
         }
-        if (string.IsNullOrEmpty(redirectUri) || !Uri.TryCreate(redirectUri, UriKind.Absolute, out _))
+        // Control characters, such as CR/LF, would let the redirect inject response headers
+        if (string.IsNullOrEmpty(redirectUri) || redirectUri.Any(char.IsControl) || !Uri.TryCreate(redirectUri, UriKind.Absolute, out _))
         {
             throw new OAuthException(HttpStatusCode.BadRequest, "invalid_request", "redirect_uri is required and must be an absolute URL.");
         }
