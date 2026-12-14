@@ -264,7 +264,9 @@ jobs:
           --skip-duplicate
   publish_npm:
     name: Publish to npm
-    needs: [publish_binaries]
+    # npm versions are immutable, so publish only after every release gate
+    # passed and the GitHub release exists.
+    needs: [create_release]
     runs-on: ubuntu-latest
     environment:
       name: gh_releases
