@@ -277,7 +277,7 @@ public sealed class ConfigCompositionTests : IDisposable
 
     private string WriteFile(string relativePath, string contents)
     {
-        var path = Path.Combine(_tempDir, relativePath);
+        var path = Path.GetFullPath(Path.Combine(_tempDir, relativePath));
         _ = Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, contents);
         return path;

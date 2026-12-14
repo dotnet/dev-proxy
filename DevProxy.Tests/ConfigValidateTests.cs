@@ -537,7 +537,7 @@ public sealed class ConfigValidateTests : IDisposable
 
     private string WriteIncludedConfig(string relativePath, string config)
     {
-        var path = Path.Combine(_tempDir, relativePath);
+        var path = Path.GetFullPath(Path.Combine(_tempDir, relativePath));
         _ = Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, config);
         return path;
