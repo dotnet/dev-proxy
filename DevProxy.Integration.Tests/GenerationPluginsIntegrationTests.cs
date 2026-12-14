@@ -503,7 +503,9 @@ public sealed class GenerationPluginsIntegrationTests
             JsonExchange("POST", "https://api.contoso.com/login", """{ "ok": true }""", """{"password":"p1"}"""),
             JsonExchange("POST", "https://api.contoso.com/login", """{ "ok": false }""", """{"password":"p2"}"""),
             JsonExchange("POST", "https://api.contoso.com/search", """{ "hits": 1 }""", "q=a", "application/x-www-form-urlencoded"),
-            JsonExchange("POST", "https://api.contoso.com/search", """{ "hits": 2 }""", "q=ab", "application/x-www-form-urlencoded")]);
+            JsonExchange("POST", "https://api.contoso.com/search", """{ "hits": 2 }""", "q=ab", "application/x-www-form-urlencoded"),
+            JsonExchange("POST", "https://api.contoso.com/events", """{ "ok": 1 }""", "{\"a\":1}\n{\"password\":\"p1\"}", "application/x-ndjson"),
+            JsonExchange("POST", "https://api.contoso.com/events", """{ "ok": 2 }""", "{\"a\":2}\n{\"b\":2}", "application/x-ndjson")]);
         try
         {
             var requests = ReadMocks(folder).Select(m => m.GetProperty("request")).ToArray();
@@ -511,9 +513,10 @@ public sealed class GenerationPluginsIntegrationTests
             Assert.Equal(["""{"name":"alpha"}""", """{"name":"beta"}"""], items.Select(r => r.GetProperty("bodyFragment").GetString()));
             Assert.All(items, r => Assert.False(r.TryGetProperty("nth", out _)));
 
-            // bodies with sensitive values, and bodies that overlap, aren't told
-            // apart by fragment and replay in order instead
-            foreach (var path in new[] { "/login", "/search" })
+            // bodies with sensitive values (also after the first NDJSON value),
+            // and bodies that overlap, aren't told apart by fragment and replay
+            // in order instead
+            foreach (var path in new[] { "/login", "/search", "/events" })
             {
                 var replayedInOrder = requests.Where(r => r.GetProperty("url").GetString()!.EndsWith(path, StringComparison.Ordinal)).ToArray();
                 Assert.All(replayedInOrder, r => Assert.False(r.TryGetProperty("bodyFragment", out _)));
@@ -540,31 +543,10 @@ public sealed class GenerationPluginsIntegrationTests
             var replayFolder = Path.Combine(moved.FullName, "recording");
             Directory.Move(folder.FullName, replayFolder);
 
-            var configFile = Path.Combine(replayFolder, "devproxyrc.json");
-            using var rc = JsonDocument.Parse(await File.ReadAllTextAsync(configFile));
-            var proxyConfig = new TestProxyConfiguration { ConfigFile = configFile };
-            using var plugin = new MockResponsePlugin(
-                TestDefaults.HttpClient,
-                NullLogger<MockResponsePlugin>.Instance,
-                KestrelProxyHarness.BuildUrlsToWatch("api.contoso.com"),
-                proxyConfig,
-                PluginConfig.FromJson(rc.RootElement.GetProperty("mockResponsePlugin").GetRawText()));
-            using var host = new PluginTestHost(proxyConfig);
-            await plugin.InitializeAsync(host.CreateInitArgs(), CancellationToken.None);
-            var command = new RootCommand();
-            foreach (var option in plugin.GetOptions())
-            {
-                command.Options.Add(option);
-            }
-            plugin.OptionsLoaded(new OptionsLoadedArgs(command.Parse([])));
+            using var replay = await ReplayHost.StartAsync(replayFolder);
 
-            async Task<(HttpStatusCode Status, string Body)> SendAsync(string method, string? body = null)
-            {
-                var exchange = TestExchange.Request(method, "https://api.contoso.com/items", headers: body is null ? null : [("Content-Type", "application/json")], body: body);
-                await plugin.BeforeRequestAsync(exchange.RequestArgs, CancellationToken.None);
-                Assert.True(exchange.State.HasBeenSet);
-                return (exchange.Session.Response!.StatusCode, exchange.Session.Response.BodyString);
-            }
+            Task<(HttpStatusCode Status, string Body)> SendAsync(string method, string? body = null) =>
+                replay.SendAsync(method, "https://api.contoso.com/items", body);
 
             var first = await SendAsync("GET");
             Assert.Equal(HttpStatusCode.OK, first.Status);
@@ -584,6 +566,84 @@ public sealed class GenerationPluginsIntegrationTests
         {
             dir.Delete(recursive: true);
             moved.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task MockGenerator_ReplaysRedactedQueriesThatOverlapInRecordedOrder()
+    {
+        var generator = CreateMockGenerator();
+        var (dir, folder) = await GenerateMocksAsync(generator, [
+            JsonExchange("GET", "https://api.contoso.com/items?api_key=secret", """{ "page": 1 }"""),
+            JsonExchange("GET", "https://api.contoso.com/items?api_key=secret&page=2", """{ "page": 2 }"""),
+            JsonExchange("GET", "https://api.contoso.com/items?api_key=secret", """{ "page": 1, "updated": true }""")]);
+        try
+        {
+            using var replay = await ReplayHost.StartAsync(folder.FullName);
+
+            // the wildcard for the redacted key also matches the URL with the
+            // extra parameter, which advances its nth counter during replay
+            Assert.Equal("""{"page":1}""", JsonSerializer.Serialize(JsonElement.Parse((await replay.SendAsync("GET", "https://api.contoso.com/items?api_key=other")).Body)));
+            Assert.Equal("""{"page":2}""", JsonSerializer.Serialize(JsonElement.Parse((await replay.SendAsync("GET", "https://api.contoso.com/items?api_key=other&page=2")).Body)));
+            var third = await replay.SendAsync("GET", "https://api.contoso.com/items?api_key=other");
+            Assert.Equal(HttpStatusCode.OK, third.Status);
+            Assert.Equal("""{"page":1,"updated":true}""", JsonSerializer.Serialize(JsonElement.Parse(third.Body)));
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// Replays a generated mocks folder with MockResponsePlugin, configured
+    /// with the folder's devproxyrc.json.
+    /// </summary>
+    private sealed class ReplayHost : IDisposable
+    {
+        private readonly MockResponsePlugin _plugin;
+        private readonly PluginTestHost _host;
+
+        private ReplayHost(MockResponsePlugin plugin, PluginTestHost host)
+        {
+            _plugin = plugin;
+            _host = host;
+        }
+
+        public static async Task<ReplayHost> StartAsync(string folder)
+        {
+            var configFile = Path.Combine(folder, "devproxyrc.json");
+            using var rc = JsonDocument.Parse(await File.ReadAllTextAsync(configFile));
+            var proxyConfig = new TestProxyConfiguration { ConfigFile = configFile };
+            var plugin = new MockResponsePlugin(
+                TestDefaults.HttpClient,
+                NullLogger<MockResponsePlugin>.Instance,
+                KestrelProxyHarness.BuildUrlsToWatch("api.contoso.com"),
+                proxyConfig,
+                PluginConfig.FromJson(rc.RootElement.GetProperty("mockResponsePlugin").GetRawText()));
+            var host = new PluginTestHost(proxyConfig);
+            await plugin.InitializeAsync(host.CreateInitArgs(), CancellationToken.None);
+            var command = new RootCommand();
+            foreach (var option in plugin.GetOptions())
+            {
+                command.Options.Add(option);
+            }
+            plugin.OptionsLoaded(new OptionsLoadedArgs(command.Parse([])));
+            return new(plugin, host);
+        }
+
+        public async Task<(HttpStatusCode Status, string Body)> SendAsync(string method, string url, string? body = null)
+        {
+            var exchange = TestExchange.Request(method, url, headers: body is null ? null : [("Content-Type", "application/json")], body: body);
+            await _plugin.BeforeRequestAsync(exchange.RequestArgs, CancellationToken.None);
+            Assert.True(exchange.State.HasBeenSet);
+            return (exchange.Session.Response!.StatusCode, exchange.Session.Response.BodyString);
+        }
+
+        public void Dispose()
+        {
+            _plugin.Dispose();
+            _host.Dispose();
         }
     }
 

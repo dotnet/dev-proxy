@@ -9,6 +9,7 @@ using DevProxy.Abstractions.Proxy.Http;
 using DevProxy.Abstractions.Utils;
 using DevProxy.Plugins.Mocking;
 using DevProxy.Plugins.Models;
+using DevProxy.Plugins.Utils;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json.Linq;
@@ -200,7 +201,7 @@ public sealed class MockGeneratorPlugin(
             .Prepend(statusCode.ToString(CultureInfo.InvariantCulture))
             .Append(binaryBody is not null ? Convert.ToBase64String(SHA256.HashData(binaryBody)) : JsonSerializer.Serialize(jsonBody)));
         var requestBody = request.Method != "GET" && request.HasBody ? request.BodyString : null;
-        return new(mock, binaryBody, responseKey, requestBody, request.ContentType);
+        return new(mock, binaryBody, responseKey, request.Url, requestBody, request.ContentType);
     }
 
     private string GetHeaderValue(string name, string value)
@@ -357,7 +358,13 @@ public sealed class MockGeneratorPlugin(
             DateParseHandling = Newtonsoft.Json.DateParseHandling.None,
             FloatParseHandling = floatParseHandling
         };
-        return JToken.ReadFrom(reader);
+        var token = JToken.ReadFrom(reader);
+        // NDJSON and other content after the first value isn't a single JSON document
+        if (reader.Read())
+        {
+            throw new Newtonsoft.Json.JsonReaderException("Unexpected content after the JSON value.");
+        }
+        return token;
     }
 
     /// <summary>
@@ -427,32 +434,98 @@ public sealed class MockGeneratorPlugin(
     /// <summary>
     /// Keeps one mock for requests that always got the same response, and numbers
     /// the mocks with <c>nth</c> when the responses changed during the session, so
-    /// that they're replayed in the recorded order.
+    /// that they're replayed in the recorded order. MockResponsePlugin counts a
+    /// request for every matcher (method, URL pattern and body fragment) that it
+    /// matches, so <c>nth</c> is computed the same way: a wildcard URL for a
+    /// redacted query parameter also counts the recorded requests with extra
+    /// parameters that it matches.
     /// </summary>
     private static List<RecordedMock> ReplayInRecordedOrder(List<RecordedMock> recordedMocks)
     {
-        var groups = recordedMocks
-            .GroupBy(m => (m.Mock.Request!.Method, Url: m.Mock.Request.Url.ToUpperInvariant(), m.Mock.Request.BodyFragment))
-            .ToDictionary(g => g.Key, g => g.ToList());
-        var mocks = new List<RecordedMock>();
+        var matchers = recordedMocks
+            .Select(m => new MockMatcher(m.Mock.Request!.Method, m.Mock.Request.Url, m.Mock.Request.BodyFragment))
+            .ToArray();
+        var distinctMatchers = matchers.Distinct().ToArray();
+        // only a wildcard URL can match a request recorded for another matcher;
+        // body fragments are set for all requests to a URL or for none of them
+        var wildcardMatchers = distinctMatchers
+            .Where(m => m.Url.Contains('*', StringComparison.Ordinal))
+            .ToLookup(m => m.Method);
 
-        foreach (var recordedMock in recordedMocks)
+        var counts = distinctMatchers.ToDictionary(m => m, _ => 0);
+        var nths = new int[recordedMocks.Count];
+        var responseKeys = distinctMatchers.ToDictionary(m => m, _ => new HashSet<string>(StringComparer.Ordinal));
+        var matchesOtherRequests = new HashSet<MockMatcher>();
+
+        for (var i = 0; i < recordedMocks.Count; i++)
         {
-            var group = groups[(recordedMock.Mock.Request!.Method, recordedMock.Mock.Request.Url.ToUpperInvariant(), recordedMock.Mock.Request.BodyFragment)];
-            if (group.Select(m => m.ResponseKey).Distinct(StringComparer.Ordinal).Count() == 1)
+            var recordedMock = recordedMocks[i];
+            var ownMatcher = matchers[i];
+            foreach (var matcher in wildcardMatchers[ownMatcher.Method])
             {
-                if (group[0] == recordedMock)
+                if (!matcher.Equals(ownMatcher) && matcher.Matches(recordedMock))
                 {
-                    mocks.Add(recordedMock);
+                    counts[matcher]++;
+                    _ = matchesOtherRequests.Add(matcher);
+                }
+            }
+            nths[i] = ++counts[ownMatcher];
+            _ = responseKeys[ownMatcher].Add(recordedMock.ResponseKey);
+        }
+
+        var mocks = new List<RecordedMock>();
+        for (var i = 0; i < recordedMocks.Count; i++)
+        {
+            var matcher = matchers[i];
+            if (responseKeys[matcher].Count == 1 && !matchesOtherRequests.Contains(matcher))
+            {
+                // the first request to this matcher is always counted as 1
+                if (nths[i] == 1)
+                {
+                    mocks.Add(recordedMocks[i]);
                 }
                 continue;
             }
 
-            recordedMock.Mock.Request.Nth = group.IndexOf(recordedMock) + 1;
-            mocks.Add(recordedMock);
+            recordedMocks[i].Mock.Request!.Nth = nths[i];
+            mocks.Add(recordedMocks[i]);
         }
 
         return mocks;
+    }
+
+    /// <summary>
+    /// The part of a mock that MockResponsePlugin uses to match requests and to
+    /// count them for <c>nth</c>.
+    /// </summary>
+    private sealed record MockMatcher(string Method, string Url, string? BodyFragment)
+    {
+        public bool Equals(MockMatcher? other) =>
+            other is not null &&
+            Method == other.Method &&
+            string.Equals(Url, other.Url, StringComparison.OrdinalIgnoreCase) &&
+            BodyFragment == other.BodyFragment;
+
+        public override int GetHashCode() =>
+            HashCode.Combine(Method, StringComparer.OrdinalIgnoreCase.GetHashCode(Url), BodyFragment);
+
+        public bool Matches(RecordedMock recordedMock)
+        {
+            if (Method != recordedMock.Mock.Request!.Method)
+            {
+                return false;
+            }
+
+            if (!string.Equals(Url, recordedMock.RequestUrl, StringComparison.OrdinalIgnoreCase) &&
+                (!Url.Contains('*', StringComparison.Ordinal) || !WildcardUrlPattern.IsMatch(recordedMock.RequestUrl, Url)))
+            {
+                return false;
+            }
+
+            return Method == "GET" ||
+                BodyFragment is null ||
+                recordedMock.RequestBody?.Contains(BodyFragment, StringComparison.OrdinalIgnoreCase) == true;
+        }
     }
 
     private static ReplayConfig CreateReplayConfig(IEnumerable<RecordedMock> mocks) => new()
@@ -463,7 +536,7 @@ public sealed class MockGeneratorPlugin(
             .Distinct(StringComparer.OrdinalIgnoreCase)]
     };
 
-    private sealed record RecordedMock(MockResponse Mock, byte[]? BinaryBody, string ResponseKey, string? RequestBody, string? RequestContentType);
+    private sealed record RecordedMock(MockResponse Mock, byte[]? BinaryBody, string ResponseKey, string RequestUrl, string? RequestBody, string? RequestContentType);
 
     private sealed class ReplayConfig
     {
