@@ -163,7 +163,7 @@ public sealed class RunRecorder : IRunRecorder
         {
             if (_seenExpectations.TryAdd(expectation, expectation))
             {
-                _pendingChecks[expectation] = new(pluginName, monitoredFrom, deadline);
+                _pendingChecks[expectation] = new(pluginName, ToUtc(monitoredFrom), () => ToUtc(deadline()));
             }
             ResolvePendingChecks();
         }
@@ -171,7 +171,7 @@ public sealed class RunRecorder : IRunRecorder
 
     public IDisposable BeginRequestChecks(DateTime requestReceivedAt)
     {
-        var requestChecks = new RequestChecks(this, requestReceivedAt);
+        var requestChecks = new RequestChecks(this, ToUtc(requestReceivedAt));
         lock (_expectationsLock)
         {
             _ = _requestsInCheck.Add(requestChecks);
@@ -310,6 +310,10 @@ public sealed class RunRecorder : IRunRecorder
     }
 
     private sealed record PendingCheck(string PluginName, DateTime MonitoredFrom, Func<DateTime> Deadline);
+
+    // Times are compared as UTC. Convert local times that plugins pass.
+    private static DateTime ToUtc(DateTime value) =>
+        value.Kind == DateTimeKind.Local ? value.ToUniversalTime() : value;
 
     private sealed class RequestChecks(RunRecorder recorder, DateTime requestReceivedAt) : IDisposable
     {

@@ -38,7 +38,7 @@ public interface IRunRecorder
     /// </summary>
     /// <param name="pluginName">Name of the plugin that evaluates the expectation.</param>
     /// <param name="expectation">Object that identifies the expectation.</param>
-    /// <param name="monitoredFrom">Local time from which requests can violate the expectation, such as when the client received the throttling response.</param>
+    /// <param name="monitoredFrom">UTC time from which requests can violate the expectation, such as when the client received the throttling response.</param>
     /// <param name="deadline">Returns the UTC time when the expectation is met. Evaluated each time Dev Proxy computes the verdict.</param>
     void ExpectCheck(string pluginName, object expectation, DateTime monitoredFrom, Func<DateTime> deadline);
 
