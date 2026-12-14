@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Dev Proxy MockStdioResponsePlugin config schema",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "The JSON schema reference for validation."
+    },
+    "mocksFile": {
+      "type": "string",
+      "default": "stdio-mocks.json",
+      "description": "Path to the file containing the stdio mock responses."
+    },
+    "blockUnmockedRequests": {
+      "type": "boolean",
+      "description": "Set to true to block stdin requests that aren't mocked. Default is false."
+    }
+  },
+  "required": [
+    "mocksFile"
+  ],
+  "additionalProperties": false
+}
