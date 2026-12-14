@@ -20,7 +20,13 @@ public enum MessageType
     FinishedProcessingRequest,
     Skipped,
     Processed,
-    Timestamp
+    Timestamp,
+    /// <summary>
+    /// The client didn't handle a simulated condition correctly, for example
+    /// it ignored a Retry-After header. Distinct from <see cref="Chaos"/>,
+    /// which marks a fault that Dev Proxy injected on purpose.
+    /// </summary>
+    Violation
 }
 
 public class LoggingContext(IProxySession session)

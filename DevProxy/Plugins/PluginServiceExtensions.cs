@@ -98,8 +98,10 @@ static class PluginServiceExtensions
             throw new InvalidOperationException("Unable to resolve config file directory.");
         }
 
-        foreach (var pluginRef in pluginReferences)
+        var enabledPlugins = new List<PluginOrderLint.PluginInfo>();
+        for (var pluginIndex = 0; pluginIndex < pluginReferences.Count; pluginIndex++)
         {
+            var pluginRef = pluginReferences[pluginIndex];
             if (!pluginRef.Enabled)
             {
                 continue;
@@ -128,6 +130,8 @@ static class PluginServiceExtensions
                 }
                 throw;
             }
+            enabledPlugins.Add(new(pluginIndex, pluginRef.Name, FindPluginType(assembly, pluginRef.Name)));
+
             var pluginUrlsList = pluginRef.UrlsToWatch?.Select(ConvertToRegex);
             HashSet<UrlToWatch>? pluginUrls = null;
 
@@ -159,6 +163,14 @@ static class PluginServiceExtensions
                 {
                     logger.LogError(ex, "Failed to load plugin {PluginName}: {ErrorMessage}. Docs: {DocsUrl}", pluginRef.Name, ex.Message.TrimEnd('.'), docsLink);
                 }
+            }
+        }
+
+        if (!options.Discover && DevProxyCommand.IsRootCommand)
+        {
+            foreach (var (index, message) in PluginOrderLint.GetWarnings(enabledPlugins))
+            {
+                logger.LogWarning("plugins[{Index}]: {Message}", index, message);
             }
         }
 

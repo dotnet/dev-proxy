@@ -10,6 +10,7 @@ using DevProxy.Abstractions.Utils;
 using DevProxy.Plugins.Models;
 using DevProxy.Plugins.Utils;
 using Microsoft.Extensions.Logging;
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Text.Json;
@@ -19,9 +20,14 @@ namespace DevProxy.Plugins.Behavior;
 
 public sealed class RetryAfterPlugin(
     ILogger<RetryAfterPlugin> logger,
-    ISet<UrlToWatch> urlsToWatch) : BasePlugin(logger, urlsToWatch)
+    ISet<UrlToWatch> urlsToWatch,
+    IRunRecorder? runRecorder = null) : BasePlugin(logger, urlsToWatch)
 {
     public static readonly string ThrottledRequestsKey = "ThrottledRequests";
+
+    // Throttlers the client called before the Retry-After period ended, so that
+    // their expiry doesn't also count as the client honoring Retry-After
+    private readonly ConcurrentDictionary<ThrottlerInfo, byte> _violatedThrottlers = new();
 
     public override string Name => nameof(RetryAfterPlugin);
 
@@ -72,6 +78,12 @@ public sealed class RetryAfterPlugin(
         foreach (var throttler in expiredThrottlers)
         {
             _ = throttledRequests.Remove(throttler);
+            // The Retry-After period passed without the client calling the
+            // throttled resource, so the client honored it
+            if (!_violatedThrottlers.TryRemove(throttler, out _))
+            {
+                runRecorder?.RecordCheck(Name);
+            }
         }
 
         if (throttledRequests.Count == 0)
@@ -86,7 +98,9 @@ public sealed class RetryAfterPlugin(
             if (throttleInfo.ThrottleForSeconds > 0)
             {
                 var message = $"Calling {request.Url} before waiting for the Retry-After period. Request will be throttled. Throttling on {throttler.ThrottlingKey}.";
-                Logger.LogRequest(message, MessageType.Failed, new LoggingContext(e.ProxySession));
+                Logger.LogRequest(message, MessageType.Violation, new LoggingContext(e.ProxySession));
+                runRecorder?.RecordViolation(Name);
+                _ = _violatedThrottlers.TryAdd(throttler, 0);
 
                 throttler.ResetTime = DateTime.Now.AddSeconds(throttleInfo.ThrottleForSeconds);
                 UpdateProxyResponse(e, throttleInfo, string.Join(' ', message));

@@ -38,7 +38,8 @@ public sealed class GraphRandomErrorPlugin(
     ILogger<GraphRandomErrorPlugin> logger,
     ISet<UrlToWatch> urlsToWatch,
     IProxyConfiguration proxyConfiguration,
-    IConfigurationSection pluginConfigurationSection) :
+    IConfigurationSection pluginConfigurationSection,
+    IRunRecorder? runRecorder = null) :
     BasePlugin<GraphRandomErrorConfiguration>(
         httpClient,
         logger,
@@ -342,6 +343,7 @@ public sealed class GraphRandomErrorPlugin(
             ProxyUtils.JsonSerializerOptions
         );
         Logger.LogRequest($"{(int)errorStatus} {errorStatus}", MessageType.Chaos, new LoggingContext(e.ProxySession));
+        runRecorder?.RecordFault(Name);
         e.ProxySession.Respond(body ?? string.Empty, errorStatus, headers.Select(h => new HttpHeader(h.Name, h.Value)));
     }
 
@@ -357,6 +359,7 @@ public sealed class GraphRandomErrorPlugin(
 
         var body = JsonSerializer.Serialize(response, ProxyUtils.JsonSerializerOptions);
         Logger.LogRequest($"{(int)errorStatus} {errorStatus}", MessageType.Chaos, new LoggingContext(ev.ProxySession));
+        runRecorder?.RecordFault(Name);
         ev.ProxySession.Respond(body, errorStatus, headers.Select(h => new HttpHeader(h.Name, h.Value)));
     }
 

@@ -24,6 +24,7 @@ sealed class DevProxyCommand : RootCommand
     private readonly ISet<UrlToWatch> _urlsToWatch;
     private readonly UpdateNotification _updateNotification;
     private readonly DevProxyConfigOptions _configOptions;
+    private readonly RunRecorder _runRecorder;
     private WebApplication? _app;
 
     internal static readonly TimeSpan NewVersionCheckTimeout = TimeSpan.FromSeconds(5);
@@ -60,6 +61,14 @@ sealed class DevProxyCommand : RootCommand
     internal const string DetachedOptionName = "--detach";
     internal const string InternalDaemonOptionName = "--_internal-daemon";
     internal const string NoColorOptionName = "--no-color";
+    internal const string FailOnOptionName = "--fail-on";
+
+    private static readonly Dictionary<string, FailOn> _failOnValues = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["violations"] = FailOn.Violations,
+        ["no-traffic"] = FailOn.NoTraffic,
+        ["not-verified"] = FailOn.NotVerified
+    };
 
     private static readonly string[] globalOptions = ["--version"];
     private static readonly string[] helpOptions = ["--help", "-h", "/h", "-?", "/?"];
@@ -416,7 +425,8 @@ sealed class DevProxyCommand : RootCommand
         IServiceProvider serviceProvider,
         UpdateNotification updateNotification,
         DevProxyConfigOptions configOptions,
-        ILogger<DevProxyCommand> logger) : base($"Start Dev Proxy\n\nAPI:\n  Dev Proxy exposes an authenticated REST API for runtime management.\n  Use --api-port (default: {proxyConfiguration.ApiPort}) and --api-ip-address (default: 127.0.0.1).\n  The API bind address is independent of --ip-address.\n  Run 'devproxy status' for the API URL and token, or 'devproxy api show' for endpoints\n  ('devproxy api show --output json' includes request and response schemas).\n  Set the DEV_PROXY_API_TOKEN environment variable (at least 32 characters) to use a fixed API token instead of a generated one.")
+        ILogger<DevProxyCommand> logger,
+        RunRecorder runRecorder) : base($"Start Dev Proxy\n\nAPI:\n  Dev Proxy exposes an authenticated REST API for runtime management.\n  Use --api-port (default: {proxyConfiguration.ApiPort}) and --api-ip-address (default: 127.0.0.1).\n  The API bind address is independent of --ip-address.\n  Run 'devproxy status' for the API URL and token, or 'devproxy api show' for endpoints\n  ('devproxy api show --output json' includes request and response schemas).\n  Set the DEV_PROXY_API_TOKEN environment variable (at least 32 characters) to use a fixed API token instead of a generated one.")
     {
         _serviceProvider = serviceProvider;
         _plugins = plugins;
@@ -425,6 +435,7 @@ sealed class DevProxyCommand : RootCommand
         _updateNotification = updateNotification;
         _configOptions = configOptions;
         _logger = logger;
+        _runRecorder = runRecorder;
 
         ConfigureCommand();
     }
@@ -752,6 +763,7 @@ sealed class DevProxyCommand : RootCommand
                 _logger.LogWarning("The Dev Proxy API is bound to {ApiIpAddress} off-loopback. Bearer tokens are sent over HTTP; use only on trusted networks or through a secure tunnel.", _proxyConfiguration.ApiIpAddress);
             }
 
+            _runRecorder.MarkStarted(_proxyConfiguration.Output);
             await WriteInstanceStateAsync(address);
             // Hotkeys write directly to the console, so release them after startup logging is complete.
             _app.Services.GetRequiredService<InteractiveConsoleService>().CompleteStartupMessages();
@@ -1029,6 +1041,25 @@ sealed class DevProxyCommand : RootCommand
             }
         });
 
+        var failOnOption = new Option<string[]>(FailOnOptionName)
+        {
+            AllowMultipleArgumentsPerToken = true,
+            Arity = ArgumentArity.OneOrMore,
+            Description = $"Exit with a non-zero exit code when the run ends with one of these verdicts. Allowed values: {string.Join(", ", _failOnValues.Keys)}. Separate multiple values with a space or comma",
+            HelpName = "verdict"
+        };
+        failOnOption.Validators.Add(input =>
+        {
+            foreach (var value in SplitFailOnValues(input.Tokens.Select(t => t.Value)))
+            {
+                if (!_failOnValues.ContainsKey(value))
+                {
+                    input.AddError($"'{value}' is not a valid --fail-on value. Allowed values: {string.Join(", ", _failOnValues.Keys)}");
+                    return;
+                }
+            }
+        });
+
         var outputOption = new Option<OutputFormat?>(OutputOptionName)
         {
             Description = $"Output format. Allowed values: {string.Join(", ", Enum.GetNames<OutputFormat>())}",
@@ -1073,6 +1104,7 @@ sealed class DevProxyCommand : RootCommand
             detachedOption,
             discoverOption,
             envOption,
+            failOnOption,
             installCertOption,
             internalDaemonOption,
             ipAddressOption,
@@ -1179,8 +1211,16 @@ sealed class DevProxyCommand : RootCommand
         }
     }
 
+    internal static FailOn ParseFailOn(IEnumerable<string>? values) =>
+        SplitFailOnValues(values ?? [])
+            .Aggregate(FailOn.None, (failOn, value) => failOn | _failOnValues.GetValueOrDefault(value));
+
+    private static IEnumerable<string> SplitFailOnValues(IEnumerable<string> values) =>
+        values.SelectMany(v => v.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+
     private void ConfigureFromOptions(ParseResult parseResult)
     {
+        _runRecorder.FailOn = ParseFailOn(parseResult.GetValueOrDefault<string[]>(FailOnOptionName));
         var port = parseResult.GetValueOrDefault<int?>(PortOptionName);
         if (port is not null)
         {

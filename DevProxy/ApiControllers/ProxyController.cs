@@ -15,12 +15,13 @@ namespace DevProxy.ApiControllers;
 [ApiController]
 [Route("[controller]")]
 #pragma warning disable CA1515 // required for the API controller
-public sealed class ProxyController(IProxyStateController proxyStateController, IProxyConfiguration proxyConfiguration, X509Certificate2 rootCertificate) : ControllerBase
+public sealed class ProxyController(IProxyStateController proxyStateController, IProxyConfiguration proxyConfiguration, X509Certificate2 rootCertificate, RunRecorder runRecorder) : ControllerBase
 #pragma warning restore CA1515
 {
     private readonly IProxyStateController _proxyStateController = proxyStateController;
     private readonly IProxyConfiguration _proxyConfiguration = proxyConfiguration;
     private readonly X509Certificate2 _rootCertificate = rootCertificate;
+    private readonly RunRecorder _runRecorder = runRecorder;
 
     [HttpGet]
     public ProxyInfo Get() => ProxyInfo.From(_proxyStateController.ProxyState, _proxyConfiguration);
@@ -73,11 +74,18 @@ public sealed class ProxyController(IProxyStateController proxyStateController, 
         return NoContent();
     }
 
+    // RunSummary is internal, so return it as IActionResult
+    [HttpGet("summary")]
+    public IActionResult GetSummary() => Ok(_runRecorder.GetSummary());
+
     [HttpPost("stopProxy")]
-    public void StopProxy()
+    public IActionResult StopProxy()
     {
-        Response.StatusCode = 202;
+        // Take the summary before stopping so that the caller gets the verdict
+        // even though the API shuts down with the proxy
+        var summary = _runRecorder.GetSummary();
         _proxyStateController.StopProxy();
+        return Accepted(summary);
     }
 
     [HttpPost("jwtToken")]

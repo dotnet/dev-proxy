@@ -52,7 +52,8 @@ public sealed class RateLimitingPlugin(
     ILogger<RateLimitingPlugin> logger,
     ISet<UrlToWatch> urlsToWatch,
     IProxyConfiguration proxyConfiguration,
-    IConfigurationSection pluginConfigurationSection) :
+    IConfigurationSection pluginConfigurationSection,
+    IRunRecorder? runRecorder = null) :
     BasePlugin<RateLimitConfiguration>(
         httpClient,
         logger,
@@ -124,7 +125,8 @@ public sealed class RateLimitingPlugin(
             _resourcesRemaining = 0;
             var request = e.ProxySession.Request;
 
-            Logger.LogRequest($"Exceeded resource limit when calling {request.Url}. Request will be throttled", MessageType.Failed, new LoggingContext(e.ProxySession));
+            Logger.LogRequest($"Exceeded resource limit when calling {request.Url}. Request will be throttled", MessageType.Chaos, new LoggingContext(e.ProxySession));
+            runRecorder?.RecordFault(Name);
             if (Configuration.WhenLimitExceeded == RateLimitResponseWhenLimitExceeded.Throttle)
             {
                 if (!e.GlobalData.TryGetValue(RetryAfterPlugin.ThrottledRequestsKey, out var value))

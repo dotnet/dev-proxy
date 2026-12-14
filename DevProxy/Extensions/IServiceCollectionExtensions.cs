@@ -68,7 +68,8 @@ static class IServiceCollectionExtensions
             sp.GetRequiredService<ILoggerFactory>(),
             sp.GetRequiredService<IRootCertificateTrust>(),
             sp.GetRequiredService<ISystemProxyManager>(),
-            sp.GetRequiredService<IHostApplicationLifetime>()));
+            sp.GetRequiredService<IHostApplicationLifetime>(),
+            sp.GetService<IRunRecorder>()));
 
         return services;
     }

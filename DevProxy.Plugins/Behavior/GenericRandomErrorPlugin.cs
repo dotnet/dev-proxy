@@ -39,7 +39,8 @@ public sealed class GenericRandomErrorPlugin(
     ILogger<GenericRandomErrorPlugin> logger,
     ISet<UrlToWatch> urlsToWatch,
     IProxyConfiguration proxyConfiguration,
-    IConfigurationSection pluginConfigurationSection) :
+    IConfigurationSection pluginConfigurationSection,
+    IRunRecorder? runRecorder = null) :
     BasePlugin<GenericRandomErrorConfiguration>(
         httpClient,
         logger,
@@ -298,6 +299,7 @@ public sealed class GenericRandomErrorPlugin(
         }
         e.ResponseState.HasBeenSet = true;
         Logger.LogRequest($"{error.StatusCode} {statusCode}", MessageType.Chaos, new LoggingContext(e.ProxySession));
+        runRecorder?.RecordFault(Name);
     }
 
     private void ValidateErrors()

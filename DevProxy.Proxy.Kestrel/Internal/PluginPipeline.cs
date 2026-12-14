@@ -45,6 +45,7 @@ internal sealed class PluginPipeline
     private readonly ILogger _logger;
     private readonly Dictionary<string, object> _globalData;
     private readonly HostWatchList _hosts;
+    private readonly IRunRecorder? _runRecorder;
     private readonly ConcurrentDictionary<string, Dictionary<string, object>> _sessionData = new(StringComparer.Ordinal);
 
     public PluginPipeline(
@@ -52,7 +53,8 @@ internal sealed class PluginPipeline
         ISet<UrlToWatch> urlsToWatch,
         IProxyConfiguration config,
         Dictionary<string, object> globalData,
-        ILogger logger)
+        ILogger logger,
+        IRunRecorder? runRecorder = null)
     {
         ArgumentNullException.ThrowIfNull(plugins);
         ArgumentNullException.ThrowIfNull(urlsToWatch);
@@ -65,6 +67,7 @@ internal sealed class PluginPipeline
         _config = config;
         _globalData = globalData;
         _logger = logger;
+        _runRecorder = runRecorder;
         _hosts = HostWatchList.FromUrls(urlsToWatch);
     }
 
@@ -96,6 +99,7 @@ internal sealed class PluginPipeline
             return RequestPhase.NotWatched;
         }
 
+        _runRecorder?.RecordWatchedRequest();
         var loggingContext = new LoggingContext(session);
 
         // Open the requestId scope for the whole request phase so that plugin logs
