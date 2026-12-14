@@ -93,6 +93,7 @@ public sealed class OAuthProviderMockPluginTests
         var idToken = await ValidateTokenAsync(tokens.RootElement.GetProperty("id_token").GetString()!, configuration, "spa");
         Assert.Equal("bob@contoso.com", idToken.Claims.Single(c => c.Type == "email").Value);
         Assert.Equal("n-123", idToken.Claims.Single(c => c.Type == "nonce").Value);
+        var authTime = idToken.Claims.Single(c => c.Type == "auth_time").Value;
 
         // The code is single use
         using var replay = await PostFormAsync(client, configuration.TokenEndpoint, new()
@@ -105,16 +106,33 @@ public sealed class OAuthProviderMockPluginTests
         });
         await AssertOAuthErrorAsync(replay, HttpStatusCode.BadRequest, "invalid_grant");
 
+        var refreshToken = tokens.RootElement.GetProperty("refresh_token").GetString()!;
+        using var ungrantedScope = await PostFormAsync(client, configuration.TokenEndpoint, new()
+        {
+            ["grant_type"] = "refresh_token",
+            ["client_id"] = "spa",
+            ["refresh_token"] = refreshToken,
+            ["scope"] = "openid api.write",
+        });
+        await AssertOAuthErrorAsync(ungrantedScope, HttpStatusCode.BadRequest, "invalid_scope");
+
+        // Ensures the refreshed ID token keeps the original auth_time instead of the refresh time
+        await Task.Delay(TimeSpan.FromSeconds(1.1));
         using var refreshed = await PostFormAsync(client, configuration.TokenEndpoint, new()
         {
             ["grant_type"] = "refresh_token",
             ["client_id"] = "spa",
-            ["refresh_token"] = tokens.RootElement.GetProperty("refresh_token").GetString()!,
+            ["refresh_token"] = refreshToken,
+            ["scope"] = "openid profile",
         });
         Assert.Equal(HttpStatusCode.OK, refreshed.StatusCode);
         using var refreshedTokens = JsonDocument.Parse(await refreshed.Content.ReadAsStringAsync());
+        Assert.Equal("openid profile", refreshedTokens.RootElement.GetProperty("scope").GetString());
         var refreshedAccessToken = await ValidateTokenAsync(refreshedTokens.RootElement.GetProperty("access_token").GetString()!, configuration, "spa");
         Assert.Equal("bob", refreshedAccessToken.Subject);
+        Assert.Equal("openid profile", refreshedAccessToken.Claims.Single(c => c.Type == "scope").Value);
+        var refreshedIdToken = await ValidateTokenAsync(refreshedTokens.RootElement.GetProperty("id_token").GetString()!, configuration, "spa");
+        Assert.Equal(authTime, refreshedIdToken.Claims.Single(c => c.Type == "auth_time").Value);
 
         using var userinfoRequest = new HttpRequestMessage(HttpMethod.Get, configuration.UserInfoEndpoint);
         userinfoRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", refreshedTokens.RootElement.GetProperty("access_token").GetString());
@@ -232,7 +250,7 @@ public sealed class OAuthProviderMockPluginTests
         using var tokens = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
 
         _ = await Assert.ThrowsAsync<SecurityTokenExpiredException>(() =>
-            ValidateTokenAsync(tokens.RootElement.GetProperty("access_token").GetString()!, configuration, "app", clockSkew: TimeSpan.Zero));
+            ValidateTokenAsync(tokens.RootElement.GetProperty("access_token").GetString()!, configuration, "app"));
     }
 
     [Fact]
@@ -318,6 +336,43 @@ public sealed class OAuthProviderMockPluginTests
     }
 
     [Fact]
+    public async Task GitHubPreset_SupportsWebFlowWithoutResponseTypeGrantTypeOrRedirectUri()
+    {
+        await using var origin = await FakeOrigin.StartAsync();
+        using var plugin = await CreatePluginAsync(origin.Host, $$"""
+            {
+              "preset": "github",
+              "issuer": "http://{{origin.Host}}",
+              "authorizationEndpoint": "login/oauth/authorize",
+              "tokenEndpoint": "login/oauth/access_token",
+              "clients": [ { "clientId": "app", "clientSecret": "secret", "redirectUris": [ "{{RedirectUri}}" ] } ]
+            }
+            """);
+        await using var proxy = await KestrelProxyHarness.StartAsync(origin.Host, [plugin]);
+        using var client = proxy.CreateHttpClient();
+
+        using var authorize = await client.GetAsync(new Uri($"http://{origin.Host}/login/oauth/authorize?client_id=app&state=xyz"));
+        Assert.Equal(HttpStatusCode.Found, authorize.StatusCode);
+        var code = HttpUtility.ParseQueryString(authorize.Headers.Location!.Query)["code"];
+        Assert.False(string.IsNullOrEmpty(code));
+
+        using var tokenRequest = new HttpRequestMessage(HttpMethod.Post, $"http://{origin.Host}/login/oauth/access_token")
+        {
+            Content = new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["client_id"] = "app",
+                ["client_secret"] = "secret",
+                ["code"] = code,
+            }),
+        };
+        tokenRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        using var tokenResponse = await client.SendAsync(tokenRequest);
+        Assert.Equal(HttpStatusCode.OK, tokenResponse.StatusCode);
+        using var tokens = JsonDocument.Parse(await tokenResponse.Content.ReadAsStringAsync());
+        Assert.False(string.IsNullOrEmpty(tokens.RootElement.GetProperty("access_token").GetString()));
+    }
+
+    [Fact]
     public async Task SigningKeyFile_PersistsKeyAcrossInstances()
     {
         var dir = Directory.CreateTempSubdirectory("devproxy-oauth-");
@@ -389,8 +444,7 @@ public sealed class OAuthProviderMockPluginTests
     private static async Task<JwtSecurityToken> ValidateTokenAsync(
         string token,
         OpenIdConnectConfiguration configuration,
-        string audience,
-        TimeSpan? clockSkew = null)
+        string audience)
     {
         var handler = new JwtSecurityTokenHandler { MapInboundClaims = false };
         var result = await handler.ValidateTokenAsync(token, new TokenValidationParameters
@@ -398,7 +452,7 @@ public sealed class OAuthProviderMockPluginTests
             IssuerSigningKeys = configuration.SigningKeys,
             ValidIssuer = configuration.Issuer,
             ValidAudience = audience,
-            ClockSkew = clockSkew ?? TimeSpan.FromMinutes(5),
+            ClockSkew = TimeSpan.FromMinutes(5),
         });
         if (!result.IsValid)
         {

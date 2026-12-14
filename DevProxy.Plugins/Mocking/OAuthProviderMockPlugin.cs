@@ -100,9 +100,11 @@ public sealed class OAuthProviderMockPlugin(
     private sealed record AuthorizationCodeGrant(
         string ClientId,
         string RedirectUri,
+        bool RedirectUriSupplied,
         string Scope,
         string Audience,
         string? Nonce,
+        DateTimeOffset AuthTime,
         string? CodeChallenge,
         string? CodeChallengeMethod,
         IReadOnlyDictionary<string, string> User,
@@ -112,7 +114,9 @@ public sealed class OAuthProviderMockPlugin(
         string ClientId,
         string Scope,
         string Audience,
-        IReadOnlyDictionary<string, string> User);
+        IReadOnlyDictionary<string, string> User,
+        DateTimeOffset? AuthTime,
+        DateTimeOffset CreatedAt);
 
     // Private control-flow exception to short-circuit request handling with an OAuth error response
 #pragma warning disable CA1032, CA1064
@@ -157,6 +161,10 @@ public sealed class OAuthProviderMockPlugin(
 
     private static readonly TimeSpan _authorizationCodeLifetime = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan _idTokenLifetime = TimeSpan.FromHours(1);
+    // Larger than the 5-minute default clock skew that token validators allow, so expired tokens are rejected right away
+    private static readonly TimeSpan _expiredTokenAge = TimeSpan.FromMinutes(10);
+    // Caps the grant stores so that abandoned sign-ins don't grow memory without bound
+    private const int MaxStoredGrants = 1000;
 
     private readonly ConcurrentDictionary<string, AuthorizationCodeGrant> _authorizationCodes = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, RefreshTokenGrant> _refreshTokens = new(StringComparer.Ordinal);
@@ -404,7 +412,8 @@ public sealed class OAuthProviderMockPlugin(
         }
 
         var redirectUri = parameters["redirect_uri"];
-        if (string.IsNullOrEmpty(redirectUri) && client?.RedirectUris?.Count() == 1)
+        var redirectUriSupplied = !string.IsNullOrEmpty(redirectUri);
+        if (!redirectUriSupplied && client?.RedirectUris?.Count() == 1)
         {
             redirectUri = client.RedirectUris.First();
         }
@@ -419,7 +428,9 @@ public sealed class OAuthProviderMockPlugin(
 
         // From here on, errors are returned to the client through the redirect URI
         var state = parameters["state"];
-        if (parameters["response_type"] != "code")
+        // GitHub's web flow doesn't send response_type and implies the authorization code flow
+        var responseType = parameters["response_type"] ?? (Configuration.Preset == OAuthProviderMockPreset.GitHub ? "code" : null);
+        if (responseType != "code")
         {
             Redirect(e, redirectUri, new() { ["error"] = "unsupported_response_type", ["error_description"] = "Only the authorization code flow (response_type=code) is supported.", ["state"] = state });
             return;
@@ -434,16 +445,20 @@ public sealed class OAuthProviderMockPlugin(
         }
 
         var code = CreateOpaqueToken();
+        var now = DateTimeOffset.UtcNow;
+        EvictAuthorizationCodes(now);
         _authorizationCodes[code] = new(
             clientId,
             redirectUri,
+            redirectUriSupplied,
             parameters["scope"] ?? string.Empty,
             GetAudience(parameters, clientId),
             parameters["nonce"],
+            now,
             codeChallenge,
             codeChallengeMethod,
             FindUser(parameters["login_hint"]),
-            DateTimeOffset.UtcNow.Add(_authorizationCodeLifetime));
+            now.Add(_authorizationCodeLifetime));
 
         Redirect(e, redirectUri, new() { ["code"] = code, ["state"] = state, ["iss"] = _issuer });
     }
@@ -455,6 +470,11 @@ public sealed class OAuthProviderMockPlugin(
         var (clientId, clientSecret) = GetClientCredentials(request, form);
 
         var grantType = form["grant_type"];
+        // GitHub's code exchange doesn't send grant_type
+        if (grantType is null && Configuration.Preset == OAuthProviderMockPreset.GitHub && form["code"] is not null)
+        {
+            grantType = "authorization_code";
+        }
         JsonObject response;
         switch (grantType)
         {
@@ -466,7 +486,7 @@ public sealed class OAuthProviderMockPlugin(
                         throw new OAuthException(HttpStatusCode.BadRequest, "unauthorized_client", "Public clients can't use the client credentials grant.");
                     }
                     var scope = form["scope"] ?? string.Empty;
-                    response = CreateTokenResponse(clientId!, scope, GetAudience(form, clientId!), user: null, nonce: null, includeRefreshToken: false);
+                    response = CreateTokenResponse(clientId!, scope, GetAudience(form, clientId!), user: null, nonce: null, authTime: null, includeRefreshToken: false);
                     break;
                 }
             case "authorization_code":
@@ -485,7 +505,10 @@ public sealed class OAuthProviderMockPlugin(
                     {
                         throw new OAuthException(HttpStatusCode.BadRequest, "invalid_grant", "The authorization code was issued to another client.");
                     }
-                    if (!string.Equals(grant.RedirectUri, form["redirect_uri"], StringComparison.Ordinal))
+                    // Per RFC 6749 4.1.3, redirect_uri is required only if it was included in the authorization request
+                    var tokenRedirectUri = form["redirect_uri"];
+                    if ((grant.RedirectUriSupplied || tokenRedirectUri is not null) &&
+                        !string.Equals(grant.RedirectUri, tokenRedirectUri, StringComparison.Ordinal))
                     {
                         throw new OAuthException(HttpStatusCode.BadRequest, "invalid_grant", "redirect_uri doesn't match the one used in the authorization request.");
                     }
@@ -493,7 +516,7 @@ public sealed class OAuthProviderMockPlugin(
                     {
                         throw new OAuthException(HttpStatusCode.BadRequest, "invalid_grant", "PKCE verification failed: code_verifier doesn't match code_challenge.");
                     }
-                    response = CreateTokenResponse(grant.ClientId, grant.Scope, grant.Audience, grant.User, grant.Nonce, includeRefreshToken: true);
+                    response = CreateTokenResponse(grant.ClientId, grant.Scope, grant.Audience, grant.User, grant.Nonce, grant.AuthTime, includeRefreshToken: true);
                     break;
                 }
             case "refresh_token":
@@ -512,7 +535,20 @@ public sealed class OAuthProviderMockPlugin(
                     {
                         throw new OAuthException(HttpStatusCode.BadRequest, "invalid_grant", "The refresh token was issued to another client.");
                     }
-                    response = CreateTokenResponse(grant.ClientId, grant.Scope, grant.Audience, grant.User, nonce: null, includeRefreshToken: false);
+                    // Per RFC 6749 section 6, the requested scope must not include scopes that weren't originally granted
+                    var scope = grant.Scope;
+                    var requestedScope = form["scope"];
+                    if (requestedScope is not null)
+                    {
+                        var grantedScopes = SplitScope(grant.Scope);
+                        var invalidScopes = SplitScope(requestedScope).Where(s => !grantedScopes.Contains(s)).ToArray();
+                        if (invalidScopes.Length > 0)
+                        {
+                            throw new OAuthException(HttpStatusCode.BadRequest, "invalid_scope", $"Scopes {string.Join(' ', invalidScopes)} weren't granted to this refresh token.");
+                        }
+                        scope = requestedScope;
+                    }
+                    response = CreateTokenResponse(grant.ClientId, scope, grant.Audience, grant.User, nonce: null, grant.AuthTime, includeRefreshToken: false);
                     response["refresh_token"] = refreshToken;
                     break;
                 }
@@ -585,12 +621,12 @@ public sealed class OAuthProviderMockPlugin(
         Logger.LogRequest("200 Token revoked", MessageType.Mocked, new LoggingContext(e.ProxySession));
     }
 
-    private JsonObject CreateTokenResponse(string clientId, string scope, string audience, IReadOnlyDictionary<string, string>? user, string? nonce, bool includeRefreshToken)
+    private JsonObject CreateTokenResponse(string clientId, string scope, string audience, IReadOnlyDictionary<string, string>? user, string? nonce, DateTimeOffset? authTime, bool includeRefreshToken)
     {
         var now = DateTimeOffset.UtcNow;
         var lifetime = TimeSpan.FromSeconds(Configuration.AccessTokenLifetimeSeconds);
         // Expired tokens let apps test how they handle 401s from APIs and recover by refreshing
-        var accessTokenExpires = Configuration.IssueExpiredTokens ? now.AddMinutes(-1) : now.Add(lifetime);
+        var accessTokenExpires = Configuration.IssueExpiredTokens ? now.Subtract(_expiredTokenAge) : now.Add(lifetime);
         var accessTokenIssued = accessTokenExpires.Subtract(lifetime);
 
         var accessTokenClaims = new Dictionary<string, object>(StringComparer.Ordinal);
@@ -627,7 +663,7 @@ public sealed class OAuthProviderMockPlugin(
             var idTokenClaims = user.ToDictionary(c => c.Key, c => (object)c.Value, StringComparer.Ordinal);
             idTokenClaims["aud"] = clientId;
             idTokenClaims["azp"] = clientId;
-            idTokenClaims["auth_time"] = now.ToUnixTimeSeconds();
+            idTokenClaims["auth_time"] = (authTime ?? now).ToUnixTimeSeconds();
             if (nonce is not null)
             {
                 idTokenClaims["nonce"] = nonce;
@@ -638,7 +674,8 @@ public sealed class OAuthProviderMockPlugin(
         if (includeRefreshToken)
         {
             var refreshToken = CreateOpaqueToken();
-            _refreshTokens[refreshToken] = new(clientId, scope, audience, user ?? new Dictionary<string, string>());
+            EvictRefreshTokens();
+            _refreshTokens[refreshToken] = new(clientId, scope, audience, user ?? new Dictionary<string, string>(), authTime, now);
             response["refresh_token"] = refreshToken;
         }
 
@@ -741,6 +778,36 @@ public sealed class OAuthProviderMockPlugin(
             ? Base64UrlEncoder.Encode(SHA256.HashData(Encoding.ASCII.GetBytes(codeVerifier)))
             : codeVerifier;
         return CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(expected), Encoding.ASCII.GetBytes(codeChallenge));
+    }
+
+    private static HashSet<string> SplitScope(string scope) =>
+        new(scope.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), StringComparer.Ordinal);
+
+    private void EvictAuthorizationCodes(DateTimeOffset now)
+    {
+        foreach (var (code, grant) in _authorizationCodes)
+        {
+            if (grant.ExpiresAt < now)
+            {
+                _ = _authorizationCodes.TryRemove(code, out _);
+            }
+        }
+        EvictOldest(_authorizationCodes, g => g.ExpiresAt);
+    }
+
+    private void EvictRefreshTokens() => EvictOldest(_refreshTokens, g => g.CreatedAt);
+
+    private static void EvictOldest<TGrant>(ConcurrentDictionary<string, TGrant> store, Func<TGrant, DateTimeOffset> orderBy)
+    {
+        var excess = store.Count - MaxStoredGrants + 1;
+        if (excess <= 0)
+        {
+            return;
+        }
+        foreach (var key in store.OrderBy(p => orderBy(p.Value)).Take(excess).Select(p => p.Key).ToArray())
+        {
+            _ = store.TryRemove(key, out _);
+        }
     }
 
     private static bool HasScope(string scope, string value) =>
