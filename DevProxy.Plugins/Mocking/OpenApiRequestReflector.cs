@@ -91,6 +91,19 @@ internal static partial class OpenApiRequestReflector
         ArgumentNullException.ThrowIfNull(schema);
         ArgumentNullException.ThrowIfNull(parameters);
 
+        if (requestBody is not null)
+        {
+            try
+            {
+                // materializes the properties, which throws on duplicate names
+                _ = CountNodes(requestBody);
+            }
+            catch (ArgumentException)
+            {
+                requestBody = null;
+            }
+        }
+
         var context = new Context(strictNullableEnums, documentUri);
         JsonObject result;
         try
@@ -298,7 +311,8 @@ internal static partial class OpenApiRequestReflector
 
                 _ = applied.Remove(entry);
                 changed = true;
-                if (!TryResolve(working, schema, entry.Pointer, context, out parent, out propertyName, out _))
+                // the new branch might not declare the property, so find it in the JSON
+                if (!TryGetPointerParent(working, entry.Pointer, out parent, out propertyName))
                 {
                     // the value's parent is gone, so the value is too
                     continue;
@@ -387,6 +401,23 @@ internal static partial class OpenApiRequestReflector
                 break;
         }
         return changed;
+    }
+
+    private static bool TryGetPointerParent(JsonObject body, string pointer, out JsonObject parent, out string propertyName)
+    {
+        parent = body;
+        propertyName = string.Empty;
+        var segments = pointer[1..].Split('/').Select(UnescapePointerSegment).ToArray();
+        foreach (var segment in segments[..^1])
+        {
+            if (parent[segment] is not JsonObject child)
+            {
+                return false;
+            }
+            parent = child;
+        }
+        propertyName = segments[^1];
+        return parent.ContainsKey(propertyName);
     }
 
     private static bool TryGetPointerValue(JsonObject body, string pointer, out JsonNode? value)
@@ -731,7 +762,7 @@ internal static partial class OpenApiRequestReflector
 
     private static bool SatisfiesNumberConstraints(string text, IOpenApiSchema schema)
     {
-        if (!decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
+        if (!TryParseExact(text, out var number))
         {
             // out of decimal range: constraints can't be checked, so the value is
             // accepted only if there aren't any
@@ -800,6 +831,37 @@ internal static partial class OpenApiRequestReflector
     [GeneratedRegex(@"^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$")]
     private static partial Regex Rfc3339DateTime();
 
+    // parses the number only if decimal represents it without rounding, so
+    // that comparisons with bounds are exact
+    private static bool TryParseExact(string text, out decimal value) =>
+        decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) &&
+        GetCanonicalNumber(text) is { } canonical &&
+        canonical == GetCanonicalNumber(value.ToString(CultureInfo.InvariantCulture));
+
+    // sign, significant digits and exponent, eg. 1.50e2 -> 15e1
+    private static string? GetCanonicalNumber(string text)
+    {
+        var match = NumberParts().Match(text.Trim());
+        if (!match.Success)
+        {
+            return null;
+        }
+        long exponent = 0;
+        if (match.Groups[4].Success && !long.TryParse(match.Groups[4].Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out exponent))
+        {
+            return null;
+        }
+        var digits = (match.Groups[2].Value + match.Groups[3].Value).TrimStart('0');
+        exponent -= match.Groups[3].Value.Length;
+        var trimmed = digits.TrimEnd('0');
+        exponent += digits.Length - trimmed.Length;
+        return trimmed.Length == 0 ? "0" :
+            (match.Groups[1].Value == "-" ? "-" : "") + trimmed + "e" + exponent.ToString(CultureInfo.InvariantCulture);
+    }
+
+    [GeneratedRegex(@"^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$")]
+    private static partial Regex NumberParts();
+
     private static bool TryParseBound(object? bound, out decimal? value)
     {
         value = null;
@@ -807,7 +869,7 @@ internal static partial class OpenApiRequestReflector
         {
             return true;
         }
-        if (!decimal.TryParse(bound.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
+        if (!TryParseExact(Convert.ToString(bound, CultureInfo.InvariantCulture) ?? string.Empty, out var parsed))
         {
             return false;
         }
@@ -847,7 +909,8 @@ internal static partial class OpenApiRequestReflector
 
             if (i < segments.Length - 1)
             {
-                if (parent[segments[i]] is not JsonObject child)
+                // values in write-only objects aren't returned
+                if (propertySchemas.Any(s => s.WriteOnly) || parent[segments[i]] is not JsonObject child)
                 {
                     return false;
                 }

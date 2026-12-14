@@ -1107,6 +1107,118 @@ public sealed class OpenApiMockResponsePluginTests
     }
 
     [Fact]
+    public async Task MappedValueUnderObjectBecomingWriteOnly_IsRestored()
+    {
+        var results = await SendAsync("""
+            /pets:
+              get:
+                parameters:
+                  - { name: name, in: query, schema: { type: string } }
+                  - { name: kind, in: query, schema: { type: string } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema: { $ref: '#/components/schemas/Pet' }
+                        example: { kind: Cat, details: { name: Tom } }
+            """, """
+            schemas:
+              Pet:
+                oneOf:
+                  - $ref: '#/components/schemas/Cat'
+                  - $ref: '#/components/schemas/Dog'
+                discriminator: { propertyName: kind }
+              Details:
+                type: object
+                properties: { name: { type: string } }
+              Cat:
+                type: object
+                properties: { kind: { type: string }, details: { $ref: '#/components/schemas/Details' } }
+              Dog:
+                type: object
+                properties: { kind: { type: string }, details: { allOf: [{ $ref: '#/components/schemas/Details' }], writeOnly: true } }
+            """, "\"reflectRequestMappings\": { \"name\": \"/details/name\" }", new DisabledLanguageModelClient(),
+            (HttpMethod.Get, "/pets?name=Rex&kind=Dog", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "kind": "Dog", "details": { "name": "Tom" } }"""), JsonNode.Parse(results[0].Body)), results[0].Body);
+    }
+
+    [Fact]
+    public async Task BodyValueUndeclaredAfterDiscriminatorChange_IsRemoved()
+    {
+        var results = await SendAsync("""
+            /pets:
+              post:
+                parameters:
+                  - { name: kind, in: query, schema: { type: string } }
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { $ref: '#/components/schemas/Pet' }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { $ref: '#/components/schemas/Pet' }
+                        example: { kind: Cat }
+            """, """
+            schemas:
+              Pet:
+                oneOf:
+                  - $ref: '#/components/schemas/Cat'
+                  - $ref: '#/components/schemas/Dog'
+                discriminator: { propertyName: kind }
+              Cat:
+                type: object
+                properties: { kind: { type: string }, catName: { type: string } }
+              Dog:
+                type: object
+                properties: { kind: { type: string } }
+            """, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/pets?kind=Dog", """{ "catName": "Mittens" }"""));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "kind": "Dog" }"""), JsonNode.Parse(results[0].Body)), results[0].Body);
+    }
+
+    [Fact]
+    public async Task RequestBodyWithDuplicatePropertyNames_IsNotReflected()
+    {
+        var results = await SendItemsAsync("", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/items", """{ "title": "a", "title": "b" }"""));
+
+        Assert.Equal(HttpStatusCode.Created, results[0].Status);
+        Assert.False(results[0].OriginReceived);
+        Assert.DoesNotContain("\"a\"", results[0].Body, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("1.00000000000000000000000000001", "0.5")]
+    [InlineData("0.75", "0.75")]
+    public async Task NumbersRoundedByDecimal_AreNotReflected(string value, string expected)
+    {
+        var results = await SendAsync("""
+            /measurements:
+              post:
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { type: object, properties: { value: { type: number, maximum: 1 } } }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { type: object, properties: { value: { type: number, maximum: 1 } } }
+                        example: { value: 0.5 }
+            """, null, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/measurements", $$"""{ "value": {{value}} }"""));
+
+        Assert.Equal(expected, JsonNode.Parse(results[0].Body)?["value"]?.ToJsonString());
+    }
+
+    [Fact]
     public async Task RepeatedSchemaReferences_AreEvaluatedOnce()
     {
         var components = new System.Text.StringBuilder("schemas:\n");
