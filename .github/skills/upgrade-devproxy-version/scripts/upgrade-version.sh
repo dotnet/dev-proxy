@@ -58,18 +58,14 @@ done
 # Step 3: Update schema URLs in JSON and CS files (Category B)
 echo ""
 echo "Step 3: Updating schema URLs..."
-# JSON files
-for json in DevProxy/devproxyrc.json DevProxy/devproxy-errors.json DevProxy/config/*.json DevProxy/config-templates/*.json tests/clients/devproxy/*.json; do
-    if [[ -f "$WORKSPACE_ROOT/$json" ]]; then
-        sed -i '' "s|schemas/v$CURRENT_VERSION/|schemas/v$NEW_VERSION/|g" "$WORKSPACE_ROOT/$json"
-        echo "  Updated: $json"
-    fi
-done
-
-for yaml in DevProxy/*.yaml DevProxy/config-templates/*.yaml; do
-    if [[ -f "$WORKSPACE_ROOT/$yaml" ]]; then
-        sed -i '' "s|schemas/v$CURRENT_VERSION/|schemas/v$NEW_VERSION/|g" "$WORKSPACE_ROOT/$yaml"
-        echo "  Updated: $yaml"
+# JSON and YAML files (globs anchored to the workspace root)
+for file in "$WORKSPACE_ROOT"/DevProxy/devproxyrc.json "$WORKSPACE_ROOT"/DevProxy/devproxy-errors.json \
+    "$WORKSPACE_ROOT"/DevProxy/config/*.json "$WORKSPACE_ROOT"/DevProxy/config-templates/*.json \
+    "$WORKSPACE_ROOT"/tests/clients/devproxy/*.json \
+    "$WORKSPACE_ROOT"/DevProxy/*.yaml "$WORKSPACE_ROOT"/DevProxy/config-templates/*.yaml; do
+    if [[ -f "$file" ]]; then
+        sed -i '' "s|schemas/v$CURRENT_VERSION/|schemas/v$NEW_VERSION/|g" "$file"
+        echo "  Updated: ${file#"$WORKSPACE_ROOT"/}"
     fi
 done
 
