@@ -28,6 +28,8 @@ internal sealed class CrudApiDefinitionLoader(
             using var reader = new StreamReader(fileContents);
             var apiDefinition = reader.ReadToEnd();
             var apiDefinitionConfig = JsonSerializer.Deserialize<CrudApiConfiguration>(apiDefinition, ProxyUtils.JsonSerializerOptions);
+            var resource = JsonSerializer.Deserialize<CrudApiResourceOptions>(apiDefinition, ProxyUtils.JsonSerializerOptions) ?? new();
+            ValidateResourceRules(resource);
             // Removing null entries from roles/scopes that contain only nulls would
             // leave them empty, which disables the permission check. Reject such
             // files instead of silently allowing any token.
@@ -46,8 +48,7 @@ internal sealed class CrudApiDefinitionLoader(
             _configuration.Auth = apiDefinitionConfig?.Auth ?? CrudApiAuthType.None;
             _configuration.EntraAuthConfig = apiDefinitionConfig?.EntraAuthConfig;
             _configuration.ApiKeyAuthConfig = apiDefinitionConfig?.ApiKeyAuthConfig;
-            _configuration.Resource = JsonSerializer.Deserialize<CrudApiResourceOptions>(apiDefinition, ProxyUtils.JsonSerializerOptions) ?? new();
-            ValidateResourceRules();
+            _configuration.Resource = resource;
 
             var configResponses = apiDefinitionConfig?.Actions;
             if (configResponses is not null)
@@ -82,9 +83,8 @@ internal sealed class CrudApiDefinitionLoader(
         }
     }
 
-    private void ValidateResourceRules()
+    private void ValidateResourceRules(CrudApiResourceOptions resource)
     {
-        var resource = _configuration.Resource;
         if (resource.Generated is not null)
         {
             foreach (var (property, token) in resource.Generated.Where(g => !CrudApiResourceRules.IsGeneratorToken(g.Value)))
