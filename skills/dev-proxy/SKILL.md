@@ -20,8 +20,10 @@ STOP — Read [references/installation.md](references/installation.md) for platf
 Store all Dev Proxy files in `.devproxy/` in the workspace root. Start with:
 
 ```bash
-devproxy --config-file .devproxy/devproxyrc.json
+devproxy --config-file .devproxy/devproxyrc.json --as-system-proxy false --install-cert false
 ```
+
+These flags keep Dev Proxy from changing machine-wide settings. When started without a terminal (stdin redirected, as from a script or agent) or with `CI` set, Dev Proxy uses these defaults anyway. Point your app at Dev Proxy with `HTTPS_PROXY`/`HTTP_PROXY`. Only trust the root certificate (`devproxy cert ensure`) or register Dev Proxy as the system proxy when the user asks for it.
 
 STOP — Before creating or modifying any Dev Proxy configuration, read [references/best-practices.md](references/best-practices.md) for critical rules on file structure, plugin ordering, URL matching, and configuration patterns.
 

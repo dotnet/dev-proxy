@@ -26,7 +26,7 @@ public enum RootTrustAction
 /// Pure decision table for OS-trust installation, factored out of the platform I/O so it
 /// can be exhaustively unit-tested. Mirrors today's behavior: Windows installs into the
 /// user root store whenever cert install is enabled; macOS trusts via the keychain only on
-/// first run (and only if the user doesn't decline); Linux is opt-in via <c>cert ensure</c>.
+/// first run (and only if the user agrees); Linux is opt-in via <c>cert ensure</c>.
 ///
 /// <code>
 ///                 installCert == false ─────────────────────► Skip
@@ -36,6 +36,7 @@ public enum RootTrustAction
 ///   ├─ macOS ── noFirstRun? ──yes──────────────────────────► Skip
 ///   │           │ no
 ///   │           ├─ already ran once (!isFirstRun)? ──yes───► Skip
+///   │           ├─ no answer (couldn't ask)? ──yes─────────► Skip
 ///   │           ├─ answer == "n"? ──yes────────────────────► Skip
 ///   │           └─ otherwise ──────────────────────────────► TrustMacKeychain
 ///   │
@@ -64,12 +65,13 @@ public static class RootTrustPolicy
 
         if (isMac)
         {
-            if (noFirstRun || !isFirstRun)
+            // A missing answer (no terminal to ask, or end of input) isn't consent.
+            if (noFirstRun || !isFirstRun || firstRunAnswer is null)
             {
                 return RootTrustAction.Skip;
             }
 
-            return string.Equals(firstRunAnswer?.Trim(), "n", StringComparison.OrdinalIgnoreCase)
+            return string.Equals(firstRunAnswer.Trim(), "n", StringComparison.OrdinalIgnoreCase)
                 ? RootTrustAction.Skip
                 : RootTrustAction.TrustMacKeychain;
         }

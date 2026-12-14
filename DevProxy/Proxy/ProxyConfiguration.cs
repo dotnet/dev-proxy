@@ -5,6 +5,7 @@
 using DevProxy.Abstractions.Models;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Utils;
+using DevProxy.Commands;
 using System.Text.Json.Serialization;
 
 namespace DevProxy.Proxy;
@@ -56,40 +57,46 @@ sealed class ProxyConfiguration : IProxyConfiguration, IProcessTreeProxyConfigur
     public bool WatchProcessTree { get; set; }
 
     // True when the value wasn't set in the config file and was turned off
-    // because Dev Proxy is running in CI.
-    internal bool AsSystemProxyDefaultedForCi { get; private set; }
-    internal bool InstallCertDefaultedForCi { get; private set; }
+    // because Dev Proxy is running unattended (in CI or without a terminal).
+    internal bool AsSystemProxyDefaultedForUnattended { get; private set; }
+    internal bool InstallCertDefaultedForUnattended { get; private set; }
 
     internal static bool IsCi => Environment.GetEnvironmentVariable("CI") is not null;
 
-    public ProxyConfiguration(IConfigurationRoot configurationRoot) : this(configurationRoot, IsCi)
+    // Whether the user started Dev Proxy without a terminal (by a script or an
+    // agent with stdin redirected) or in CI. The detached daemon's stdin is
+    // always redirected, so it relies on what the launcher saw instead.
+    internal static bool IsUnattended => IsCi ||
+        (DevProxyCommand.IsInternalDaemon ? DevProxyCommand.IsInternalUnattended : Console.IsInputRedirected);
+
+    public ProxyConfiguration(IConfigurationRoot configurationRoot) : this(configurationRoot, IsUnattended)
     {
     }
 
-    internal ProxyConfiguration(IConfigurationRoot configurationRoot, bool isCi)
+    internal ProxyConfiguration(IConfigurationRoot configurationRoot, bool isUnattended)
     {
         _configurationRoot = configurationRoot;
         _configurationRoot.Bind(this);
         ReportsFolder = ResolveReportsFolder(ReportsFolder, _configurationRoot);
-        if (isCi)
+        if (isUnattended)
         {
-            ApplyCiDefaults(_configurationRoot);
+            ApplyUnattendedDefaults(_configurationRoot);
         }
     }
 
-    // In CI, don't change machine-wide state (system proxy, trusted root
-    // certificates) unless the config file explicitly asks for it.
-    private void ApplyCiDefaults(IConfiguration configuration)
+    // When unattended, don't change machine-wide state (system proxy, trusted
+    // root certificates) unless the config file explicitly asks for it.
+    private void ApplyUnattendedDefaults(IConfiguration configuration)
     {
         if (configuration[nameof(AsSystemProxy)] is null)
         {
             AsSystemProxy = false;
-            AsSystemProxyDefaultedForCi = true;
+            AsSystemProxyDefaultedForUnattended = true;
         }
         if (configuration[nameof(InstallCert)] is null)
         {
             InstallCert = false;
-            InstallCertDefaultedForCi = true;
+            InstallCertDefaultedForUnattended = true;
         }
     }
 
