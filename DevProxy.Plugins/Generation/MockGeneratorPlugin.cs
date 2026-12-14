@@ -12,6 +12,7 @@ using DevProxy.Plugins.Models;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json.Linq;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -42,7 +43,14 @@ public sealed class MockGeneratorPlugin(
     internal const string MocksFileName = "mocks.json";
     internal const string ConfigFileName = "devproxyrc.json";
     private const string Redacted = "REDACTED";
+
     private const string SchemaBaseUrl = "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.1.0/";
+
+    // headers that differ between otherwise identical responses
+    private static readonly HashSet<string> s_perResponseHeaders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Age", "Date", "Expires", "NEL", "Report-To", "Server-Timing"
+    };
 
     // JSON properties that commonly hold credentials in response bodies, for example
     // OAuth token responses. Generic names, like code or key, are left out because
@@ -185,7 +193,12 @@ public sealed class MockGeneratorPlugin(
             }
         };
 
-        var responseKey = $"{statusCode}\n{(binaryBody is not null ? Convert.ToBase64String(SHA256.HashData(binaryBody)) : JsonSerializer.Serialize(jsonBody))}";
+        var responseKey = string.Join('\n', mock.Response.Headers
+            .Where(h => !s_perResponseHeaders.Contains(h.Name))
+            .Select(h => $"{h.Name.ToLowerInvariant()}: {h.Value}")
+            .Order(StringComparer.Ordinal)
+            .Prepend(statusCode.ToString(CultureInfo.InvariantCulture))
+            .Append(binaryBody is not null ? Convert.ToBase64String(SHA256.HashData(binaryBody)) : JsonSerializer.Serialize(jsonBody)));
         var requestBody = request.Method != "GET" && request.HasBody ? request.BodyString : null;
         return new(mock, binaryBody, responseKey, requestBody, request.ContentType);
     }
@@ -255,7 +268,7 @@ public sealed class MockGeneratorPlugin(
             return (null, null);
         }
 
-        if (response.ContentType.Contains("application/json", StringComparison.OrdinalIgnoreCase))
+        if (IsJson(response.ContentType))
         {
             Logger.LogDebug("Response is JSON");
 
@@ -278,6 +291,10 @@ public sealed class MockGeneratorPlugin(
         Logger.LogDebug("Response is binary");
         return (null, response.Body.ToArray());
     }
+
+    // matches application/json, text/json and structured +json media types
+    private static bool IsJson(string? contentType) =>
+        contentType?.Split(';', 2)[0].Contains("json", StringComparison.OrdinalIgnoreCase) == true;
 
     private string RedactJson(string json)
     {
@@ -321,11 +338,24 @@ public sealed class MockGeneratorPlugin(
 
     private static JToken ParseJson(string json)
     {
-        // keep strings that look like dates, and numbers, as recorded
+        try
+        {
+            // keep strings that look like dates, and numbers, as recorded
+            return ParseJson(json, Newtonsoft.Json.FloatParseHandling.Decimal);
+        }
+        catch (Newtonsoft.Json.JsonReaderException)
+        {
+            // numbers outside of the decimal range, like 1e100
+            return ParseJson(json, Newtonsoft.Json.FloatParseHandling.Double);
+        }
+    }
+
+    private static JToken ParseJson(string json, Newtonsoft.Json.FloatParseHandling floatParseHandling)
+    {
         using var reader = new Newtonsoft.Json.JsonTextReader(new StringReader(json))
         {
             DateParseHandling = Newtonsoft.Json.DateParseHandling.None,
-            FloatParseHandling = Newtonsoft.Json.FloatParseHandling.Decimal
+            FloatParseHandling = floatParseHandling
         };
         return JToken.ReadFrom(reader);
     }
@@ -333,36 +363,47 @@ public sealed class MockGeneratorPlugin(
     /// <summary>
     /// Adds the request body as a body fragment to write requests to the same
     /// method and URL that differ in body, so that they're matched by body rather
-    /// than by order. Bodies with sensitive values are left out and replay in order.
+    /// than by order. MockResponsePlugin matches a fragment as a case-insensitive
+    /// substring and a mock without a fragment matches any body, so fragments are
+    /// only used when every request in the group has a body that's safe to store
+    /// and doesn't overlap another body. Otherwise the group replays in order.
     /// </summary>
     private void SetBodyFragments(List<RecordedMock> recordedMocks)
     {
         foreach (var group in recordedMocks
-            .Where(m => m.RequestBody is not null)
-            .GroupBy(m => (m.Mock.Request!.Method, m.Mock.Request.Url)))
+            .Where(m => m.Mock.Request!.Method != "GET")
+            .GroupBy(m => (m.Mock.Request!.Method, Url: m.Mock.Request.Url.ToUpperInvariant())))
         {
-            if (group.Select(m => m.RequestBody).Distinct(StringComparer.Ordinal).Count() < 2)
+            var bodies = group.Select(m => m.RequestBody).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (bodies.Length < 2)
             {
+                continue;
+            }
+
+            if (bodies.Any(b => string.IsNullOrEmpty(b)) ||
+                bodies.Length != group.Select(m => m.RequestBody).Distinct(StringComparer.Ordinal).Count() ||
+                bodies.Any(b => bodies.Any(other => !ReferenceEquals(b, other) && b!.Contains(other!, StringComparison.OrdinalIgnoreCase))))
+            {
+                Logger.LogDebug("Request bodies of {Method} {Url} can't be told apart by fragment. Matching them by order instead", group.Key.Method, group.First().Mock.Request!.Url);
+                continue;
+            }
+
+            if (!Configuration.IncludeSensitiveInformation && group.Any(m => ContainsSensitiveValues(m.RequestBody!, m.RequestContentType)))
+            {
+                Logger.LogDebug("Request bodies of {Method} {Url} might contain sensitive values. Matching them by order instead", group.Key.Method, group.First().Mock.Request!.Url);
                 continue;
             }
 
             foreach (var recordedMock in group)
             {
-                if (Configuration.IncludeSensitiveInformation || !ContainsSensitiveValues(recordedMock.RequestBody!, recordedMock.RequestContentType))
-                {
-                    recordedMock.Mock.Request!.BodyFragment = recordedMock.RequestBody;
-                }
-                else
-                {
-                    Logger.LogDebug("Request body of {Method} {Url} might contain sensitive values. Matching it by order instead", recordedMock.Mock.Request!.Method, recordedMock.Mock.Request.Url);
-                }
+                recordedMock.Mock.Request!.BodyFragment = recordedMock.RequestBody;
             }
         }
     }
 
     private bool ContainsSensitiveValues(string body, string? contentType)
     {
-        if (contentType?.Contains("json", StringComparison.OrdinalIgnoreCase) == true)
+        if (IsJson(contentType))
         {
             try
             {

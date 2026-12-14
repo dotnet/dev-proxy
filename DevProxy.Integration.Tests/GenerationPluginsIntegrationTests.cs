@@ -364,6 +364,58 @@ public sealed class GenerationPluginsIntegrationTests
         }
     }
 
+    [Fact]
+    public async Task MockGenerator_NumbersRepeatedRequestsWhoseResponseHeadersDiffer()
+    {
+        var plugin = CreateMockGenerator();
+
+        RequestLog Redirect(string location, string date) => TestExchange
+            .Request("GET", "https://api.contoso.com/next")
+            .WithResponse(HttpStatusCode.Found, headers: [("Location", location), ("Date", date)])
+            .AsRequestLog(MessageType.InterceptedResponse);
+
+        var (dir, folder) = await GenerateMocksAsync(plugin, [
+            Redirect("https://api.contoso.com/a", "Mon, 01 Jan 2024 00:00:00 GMT"),
+            Redirect("https://api.contoso.com/b", "Mon, 01 Jan 2024 00:00:01 GMT"),
+            Redirect("https://api.contoso.com/b", "Mon, 01 Jan 2024 00:00:02 GMT")]);
+        try
+        {
+            var mocks = ReadMocks(folder);
+            Assert.Equal([1, 2, 3], mocks.Select(m => m.GetProperty("request").GetProperty("nth").GetInt32()));
+            Assert.Equal(
+                ["https://api.contoso.com/a", "https://api.contoso.com/b", "https://api.contoso.com/b"],
+                mocks.Select(m => m.GetProperty("response").GetProperty("headers").EnumerateArray()
+                    .Single(h => h.GetProperty("name").GetString() == "Location").GetProperty("value").GetString()));
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task MockGenerator_RedactsStructuredJsonAndKeepsLargeNumbers()
+    {
+        var plugin = CreateMockGenerator();
+
+        var (dir, folder) = await GenerateMocksAsync(plugin, [
+            TestExchange
+                .Request("GET", "https://api.contoso.com/session")
+                .WithResponse(HttpStatusCode.OK, headers: [("Content-Type", "application/vnd.api+json; charset=utf-8")], body: """{ "access_token": "canary-token", "value": 1e100 }""")
+                .AsRequestLog(MessageType.InterceptedResponse)]);
+        try
+        {
+            Assert.Empty(folder.GetFiles("*.bin"));
+            var body = Assert.Single(ReadMocks(folder)).GetProperty("response").GetProperty("body");
+            Assert.Equal("REDACTED", body.GetProperty("access_token").GetString());
+            Assert.Equal(1e100, body.GetProperty("value").GetDouble());
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
     private static IEnumerable<RequestLog> SessionWithSecrets() => [
         TestExchange
             .Request(
@@ -449,7 +501,9 @@ public sealed class GenerationPluginsIntegrationTests
             JsonExchange("POST", "https://api.contoso.com/items", """{ "id": 1 }""", """{"name":"alpha"}"""),
             JsonExchange("POST", "https://api.contoso.com/items", """{ "id": 2 }""", """{"name":"beta"}"""),
             JsonExchange("POST", "https://api.contoso.com/login", """{ "ok": true }""", """{"password":"p1"}"""),
-            JsonExchange("POST", "https://api.contoso.com/login", """{ "ok": false }""", """{"password":"p2"}""")]);
+            JsonExchange("POST", "https://api.contoso.com/login", """{ "ok": false }""", """{"password":"p2"}"""),
+            JsonExchange("POST", "https://api.contoso.com/search", """{ "hits": 1 }""", "q=a", "application/x-www-form-urlencoded"),
+            JsonExchange("POST", "https://api.contoso.com/search", """{ "hits": 2 }""", "q=ab", "application/x-www-form-urlencoded")]);
         try
         {
             var requests = ReadMocks(folder).Select(m => m.GetProperty("request")).ToArray();
@@ -457,10 +511,14 @@ public sealed class GenerationPluginsIntegrationTests
             Assert.Equal(["""{"name":"alpha"}""", """{"name":"beta"}"""], items.Select(r => r.GetProperty("bodyFragment").GetString()));
             Assert.All(items, r => Assert.False(r.TryGetProperty("nth", out _)));
 
-            // bodies with sensitive values aren't stored and replay in order instead
-            var login = requests.Where(r => r.GetProperty("url").GetString()!.EndsWith("/login", StringComparison.Ordinal)).ToArray();
-            Assert.All(login, r => Assert.False(r.TryGetProperty("bodyFragment", out _)));
-            Assert.Equal([1, 2], login.Select(r => r.GetProperty("nth").GetInt32()));
+            // bodies with sensitive values, and bodies that overlap, aren't told
+            // apart by fragment and replay in order instead
+            foreach (var path in new[] { "/login", "/search" })
+            {
+                var replayedInOrder = requests.Where(r => r.GetProperty("url").GetString()!.EndsWith(path, StringComparison.Ordinal)).ToArray();
+                Assert.All(replayedInOrder, r => Assert.False(r.TryGetProperty("bodyFragment", out _)));
+                Assert.Equal([1, 2], replayedInOrder.Select(r => r.GetProperty("nth").GetInt32()));
+            }
         }
         finally
         {
