@@ -470,6 +470,24 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
+    public async Task ResolvesIncludedPluginPathsWithRootEnv()
+    {
+        _ = WriteIncludedConfig("a/devproxyrc.json", """
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": "${DEVPROXY_TEST_PLUGIN_PATH}" }],
+              "urlsToWatch": ["https://api.contoso.com/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
+            { "include": ["a/devproxyrc.json"], "env": { "DEVPROXY_TEST_PLUGIN_PATH": {{RealPluginPath}} } }
+            """);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(result.GetProperty("errors").EnumerateArray());
+    }
+
+    [Fact]
     public async Task ReportsStackedUrlsAndWarnsAboutUrlsShadowedByAnotherFile()
     {
         _ = WriteIncludedConfig("a/devproxyrc.json", $$"""

@@ -770,6 +770,7 @@ sealed class ConfigCommand : Command
 
         var loaded = new List<(string Path, string Json, JsonDocument Document, IConfiguration? Configuration)>();
         var includes = new List<IncludedConfig>();
+        var environmentVariables = ConfigComposition.GetIncludeEnvironmentVariables(rootConfiguration, null);
         foreach (var includePath in includePaths)
         {
             var (json, document, readError) = await ReadConfigFileAsync(includePath, cancellationToken, includePath);
@@ -782,7 +783,7 @@ sealed class ConfigCommand : Command
             IConfiguration? configuration = null;
             try
             {
-                var include = ConfigComposition.LoadInclude(includePath, null);
+                var include = ConfigComposition.LoadInclude(includePath, environmentVariables);
                 includes.Add(include);
                 configuration = include.Configuration;
             }

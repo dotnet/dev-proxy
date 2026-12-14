@@ -125,8 +125,34 @@ static class ConfigComposition
     /// Loads all config files included by the root config file.
     /// </summary>
     /// <exception cref="InvalidOperationException">An include is invalid.</exception>
-    internal static List<IncludedConfig> LoadIncludes(IConfiguration configuration, string rootConfigFile, IReadOnlyDictionary<string, string>? environmentVariables) =>
-        [.. GetIncludePaths(configuration, rootConfigFile).Select(p => LoadInclude(p, environmentVariables))];
+    internal static List<IncludedConfig> LoadIncludes(IConfiguration configuration, string rootConfigFile, IReadOnlyDictionary<string, string>? environmentVariables)
+    {
+        var includeEnvironmentVariables = GetIncludeEnvironmentVariables(configuration, environmentVariables);
+        return [.. GetIncludePaths(configuration, rootConfigFile).Select(p => LoadInclude(p, includeEnvironmentVariables))];
+    }
+
+    /// <summary>
+    /// Returns the variables to resolve placeholders in included config files:
+    /// the <c>env</c> section of the root config file, overridden by the
+    /// variables passed with <c>--env</c>.
+    /// </summary>
+    internal static Dictionary<string, string> GetIncludeEnvironmentVariables(IConfiguration configuration, IReadOnlyDictionary<string, string>? environmentVariables)
+    {
+        var variables = new Dictionary<string, string>(
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        foreach (var variable in configuration.GetSection("env").GetChildren())
+        {
+            if (variable.Value is not null)
+            {
+                variables[variable.Key] = variable.Value;
+            }
+        }
+        foreach (var (name, value) in environmentVariables ?? new Dictionary<string, string>())
+        {
+            variables[name] = value;
+        }
+        return variables;
+    }
 
     /// <summary>
     /// Merges the global settings of the included config files. Settings that the

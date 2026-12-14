@@ -256,6 +256,17 @@ public sealed class ConfigCompositionTests : IDisposable
     }
 
     [Fact]
+    public void ResolvesPlaceholdersInIncludesWithRootEnv()
+    {
+        _ = WriteFile("a/devproxyrc.json", """{ "plugins": [], "logLevel": "${DEVPROXY_TEST_INCLUDE_LOG_LEVEL}" }""");
+        var rootConfigFile = WriteFile("devproxyrc.json", """{ "include": ["a/devproxyrc.json"], "env": { "DEVPROXY_TEST_INCLUDE_LOG_LEVEL": "debug" } }""");
+
+        var configuration = BuildConfiguration(rootConfigFile);
+
+        Assert.Equal("debug", configuration["logLevel"]);
+    }
+
+    [Fact]
     public void FailsWhenIncludedConfigsConflict()
     {
         var first = WriteFile("a/devproxyrc.json", """{ "plugins": [], "logLevel": "debug" }""");
