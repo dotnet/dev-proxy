@@ -24,7 +24,7 @@ internal sealed record ReflectedParameter(string Name, IReadOnlyList<string> Val
 /// Reflects request values in generated response bodies, so that mocked
 /// responses are consistent with the request.
 /// </summary>
-internal static class OpenApiRequestReflector
+internal static partial class OpenApiRequestReflector
 {
     private const int MaxDepth = 32;
     // bounds total work, e.g. for schemas that reference the same subschema
@@ -165,15 +165,35 @@ internal static class OpenApiRequestReflector
             }
         }
 
-        foreach (var (name, value) in requestBody ?? Enumerable.Empty<KeyValuePair<string, JsonNode?>>())
-        {
-            // check before cloning the response, which is costly for large responses
-            var propertySchemas = GetPropertySchemas([schema], lookup, name, context);
-            if (!IsReflectable(propertySchemas))
-            {
-                continue;
-            }
+        // check before cloning the response, which is costly for large responses
+        var bodyFields = (requestBody ?? [])
+            .Select(p => (Name: p.Key, Value: p.Value, Schemas: GetPropertySchemas([schema], lookup, p.Key, context)))
+            .Where(f => IsReflectable(f.Schemas))
+            .ToList();
 
+        // apply related fields together first, eg. a discriminator and the
+        // fields of its branch, which individually might leave the response invalid
+        var together = new List<(string Name, List<IOpenApiSchema> Schemas)>();
+        if (bodyFields.Count > 1 && TryApply(candidate =>
+        {
+            foreach (var (name, value, propertySchemas) in bodyFields)
+            {
+                var merged = Merge(value, candidate[name], propertySchemas, context, 0);
+                if (IsValid(merged, propertySchemas, context))
+                {
+                    candidate[name] = merged;
+                    together.Add((name, propertySchemas));
+                }
+            }
+            return together.Count > 0;
+        }))
+        {
+            applied.AddRange(together.Select(f => ("/" + EscapePointerSegment(f.Name), f.Schemas, true)));
+            bodyFields.Clear();
+        }
+
+        foreach (var (name, value, propertySchemas) in bodyFields)
+        {
             var pointer = "/" + EscapePointerSegment(name);
             if (TryApply(candidate =>
             {
@@ -227,7 +247,14 @@ internal static class OpenApiRequestReflector
                 }
 
                 parent[propertyName] = match.Value;
-                resolvedSchemas = propertySchemas;
+                // the value can select a different branch, eg. when it's a discriminator
+                if (!TryResolve(candidate, schema, pointer, context, out _, out _, out var appliedSchemas) ||
+                    appliedSchemas.Any(s => s.WriteOnly) ||
+                    !IsValid(match.Value, appliedSchemas, context))
+                {
+                    return false;
+                }
+                resolvedSchemas = appliedSchemas;
                 return true;
             }))
             {
@@ -260,6 +287,12 @@ internal static class OpenApiRequestReflector
                     declarations.Count == entry.Schemas.Count &&
                     declarations.Zip(entry.Schemas).All(p => ReferenceEquals(p.First, p.Second)))
                 {
+                    // descendants can be in a different branch too, eg. when a
+                    // parameter changed a nested discriminator
+                    _ = TryGetPointerValue(body, entry.Pointer, out var generatedValue);
+                    var parameterPointers = entry.FromBody ?
+                        applied.Where(a => !a.FromBody).Select(a => a.Pointer).ToHashSet(StringComparer.Ordinal) : [];
+                    changed |= RestoreUnreflectable(parent[propertyName], generatedValue, declarations, entry.Pointer, entry.FromBody, parameterPointers, context, 0);
                     continue;
                 }
 
@@ -283,6 +316,77 @@ internal static class OpenApiRequestReflector
 
         context.ConstraintResults.Clear();
         return !checkResponse || IsValid(working, [schema], context) ? working : (JsonObject)body.DeepClone();
+    }
+
+    // restores generated values of, or removes, request values in the node
+    // that are undeclared, write-only or, for body values, read-only in the
+    // branches that the node selects. Returns whether anything changed
+    private static bool RestoreUnreflectable(
+        JsonNode? node,
+        JsonNode? generated,
+        List<IOpenApiSchema> schemas,
+        string pointer,
+        bool fromBody,
+        HashSet<string> skippedPointers,
+        Context context,
+        int depth)
+    {
+        context.Charge();
+        if (depth > MaxDepth)
+        {
+            return false;
+        }
+
+        var changed = false;
+        switch (node)
+        {
+            case JsonObject obj:
+                var generatedObject = generated as JsonObject;
+                foreach (var (name, child) in obj.ToList())
+                {
+                    var childPointer = pointer + "/" + EscapePointerSegment(name);
+                    JsonNode? generatedChild = null;
+                    var hasGenerated = generatedObject is not null && generatedObject.TryGetPropertyValue(name, out generatedChild);
+                    // generated values and values that other entries own aren't request values of this entry
+                    if ((hasGenerated && JsonNode.DeepEquals(child, generatedChild)) || skippedPointers.Contains(childPointer))
+                    {
+                        continue;
+                    }
+
+                    var childSchemas = GetPropertySchemas(schemas, obj, name, context);
+                    if (childSchemas.Count == 0 || childSchemas.Any(s => s.WriteOnly || (fromBody && s.ReadOnly)))
+                    {
+                        if (hasGenerated)
+                        {
+                            obj[name] = generatedChild?.DeepClone();
+                        }
+                        else
+                        {
+                            _ = obj.Remove(name);
+                        }
+                        changed = true;
+                        continue;
+                    }
+                    changed |= RestoreUnreflectable(child, generatedChild, childSchemas, childPointer, fromBody, skippedPointers, context, depth + 1);
+                }
+                break;
+            case JsonArray array:
+                var itemSchemas = schemas
+                    .SelectMany(s => GetApplicableSchemas(s, array, context, 0, new HashSet<IOpenApiSchema>(ReferenceEqualityComparer.Instance)))
+                    .Select(s => s.Items)
+                    .OfType<IOpenApiSchema>()
+                    .ToList();
+                var generatedArray = generated as JsonArray;
+                for (var i = 0; i < array.Count; i++)
+                {
+                    var generatedItem = generatedArray is not null && i < generatedArray.Count ? generatedArray[i] : null;
+                    changed |= RestoreUnreflectable(array[i], generatedItem, itemSchemas, pointer + "/" + i.ToString(CultureInfo.InvariantCulture), fromBody, skippedPointers, context, depth + 1);
+                }
+                break;
+            default:
+                break;
+        }
+        return changed;
     }
 
     private static bool TryGetPointerValue(JsonObject body, string pointer, out JsonNode? value)
@@ -434,9 +538,13 @@ internal static class OpenApiRequestReflector
             }
         }
 
-        var alternative = OpenApiSchemaValidator.GetDiscriminatedBranch(instance, schema, context.DocumentUri) ??
-            SelectAlternative(schema.OneOf is { Count: > 0 } ? schema.OneOf : schema.AnyOf, instance, context);
-        if (alternative is not null)
+        // oneOf and anyOf both apply when a schema declares both
+        IOpenApiSchema?[] alternatives = [
+            OpenApiSchemaValidator.GetDiscriminatedBranch(instance, schema, context.DocumentUri) ??
+                SelectAlternative(schema.OneOf, instance, context),
+            SelectAlternative(schema.AnyOf, instance, context)
+        ];
+        foreach (var alternative in alternatives.OfType<IOpenApiSchema>())
         {
             foreach (var nested in GetApplicableSchemas(alternative, instance, context, depth + 1, visited))
             {
@@ -683,10 +791,14 @@ internal static class OpenApiRequestReflector
         {
             "uuid" => Guid.TryParse(text, out _),
             "date" => DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _),
-            "date-time" => DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out _),
+            "date-time" => Rfc3339DateTime().IsMatch(text) &&
+                DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out _),
             _ => true
         };
     }
+
+    [GeneratedRegex(@"^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$")]
+    private static partial Regex Rfc3339DateTime();
 
     private static bool TryParseBound(object? bound, out decimal? value)
     {

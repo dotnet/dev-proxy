@@ -972,6 +972,141 @@ public sealed class OpenApiMockResponsePluginTests
     }
 
     [Fact]
+    public async Task ParameterChangingNestedDiscriminator_RemovesWriteOnlyBodyValues()
+    {
+        var results = await SendAsync("""
+            /pets:
+              post:
+                parameters:
+                  - { name: kind, in: query, schema: { type: string } }
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { type: object, properties: { pet: { $ref: '#/components/schemas/Pet' } } }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { type: object, properties: { pet: { $ref: '#/components/schemas/Pet' } } }
+                        example: { pet: { kind: Cat } }
+            """, """
+            schemas:
+              Pet:
+                oneOf:
+                  - $ref: '#/components/schemas/Cat'
+                  - $ref: '#/components/schemas/Dog'
+                discriminator: { propertyName: kind }
+              Cat:
+                type: object
+                properties: { kind: { type: string }, password: { type: string } }
+              Dog:
+                type: object
+                properties: { kind: { type: string }, password: { type: string, writeOnly: true } }
+            """, "\"reflectRequestMappings\": { \"kind\": \"/pet/kind\" }", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/pets?kind=Dog", """{ "pet": { "password": "secret" } }"""));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "pet": { "kind": "Dog" } }"""), JsonNode.Parse(results[0].Body)), results[0].Body);
+    }
+
+    [Fact]
+    public async Task WriteOnlyPropertyInAnyOfAlongsideOneOf_IsNotReflected()
+    {
+        var results = await SendAsync("""
+            /users:
+              post:
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { $ref: '#/components/schemas/User' }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { $ref: '#/components/schemas/User' }
+                        example: { name: example }
+            """, """
+            schemas:
+              User:
+                oneOf:
+                  - type: object
+                    properties: { name: { type: string }, password: { type: string } }
+                anyOf:
+                  - type: object
+                    properties: { password: { type: string, writeOnly: true } }
+            """, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/users", """{ "name": "dev proxy", "password": "secret" }"""));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "name": "dev proxy" }"""), JsonNode.Parse(results[0].Body)), results[0].Body);
+    }
+
+    [Theory]
+    [InlineData("""{ "kind": "Dog", "value": 42 }""")]
+    [InlineData("""{ "value": 42, "kind": "Dog" }""")]
+    public async Task RelatedBodyFields_AreReflectedTogether(string requestBody)
+    {
+        var results = await SendAsync("""
+            /pets:
+              post:
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { $ref: '#/components/schemas/Pet' }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { $ref: '#/components/schemas/Pet' }
+                        example: { kind: Cat, value: sample }
+            """, """
+            schemas:
+              Pet:
+                oneOf:
+                  - $ref: '#/components/schemas/Cat'
+                  - $ref: '#/components/schemas/Dog'
+                discriminator: { propertyName: kind }
+              Cat:
+                type: object
+                required: [kind, value]
+                properties: { kind: { type: string, enum: [Cat] }, value: { type: string } }
+              Dog:
+                type: object
+                required: [kind, value]
+                properties: { kind: { type: string, enum: [Dog] }, value: { type: integer } }
+            """, "", new DisabledLanguageModelClient(), (HttpMethod.Post, "/pets", requestBody));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "kind": "Dog", "value": 42 }"""), JsonNode.Parse(results[0].Body)), results[0].Body);
+    }
+
+    [Theory]
+    [InlineData("2026-01-01", "2024-01-01T12:00:00Z")]
+    [InlineData("2026-01-01T08:00:00", "2024-01-01T12:00:00Z")]
+    [InlineData("2026-01-01T08:00:00.5+02:00", "2026-01-01T08:00:00.5+02:00")]
+    public async Task DateTimeValues_AreReflectedOnlyWhenRfc3339(string value, string expected)
+    {
+        var results = await SendAsync("""
+            /events:
+              post:
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { type: object, properties: { start: { type: string, format: date-time } } }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { type: object, properties: { start: { type: string, format: date-time } } }
+                        example: { start: '2024-01-01T12:00:00Z' }
+            """, null, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/events", $$"""{ "start": "{{value}}" }"""));
+
+        Assert.Equal(expected, JsonNode.Parse(results[0].Body)?["start"]?.GetValue<string>());
+    }
+
+    [Fact]
     public async Task RepeatedSchemaReferences_AreEvaluatedOnce()
     {
         var components = new System.Text.StringBuilder("schemas:\n");
