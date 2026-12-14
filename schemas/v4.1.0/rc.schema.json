@@ -192,11 +192,6 @@
       "type": "string",
       "description": "Folder where reporters write report files. Relative paths resolve against the folder of this configuration file. Default: the current working directory."
     },
-    "requiredVersion": {
-      "type": "string",
-      "minLength": 1,
-      "description": "Dev Proxy version required to use this configuration, so everyone on a team uses the same version. Use an exact version, like 4.1.0, or a range, like >=4.1.0 <5.0.0, ^4.1.0 or ~4.1.0. Use || to allow alternatives. Dev Proxy doesn't start and config validate reports an error when the installed version doesn't match."
-    },
     "showSkipMessages": {
       "type": "boolean",
       "description": "Show messages for skipped requests."
