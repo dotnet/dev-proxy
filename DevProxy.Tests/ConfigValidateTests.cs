@@ -470,6 +470,25 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
+    public async Task ValidatesIncludedPluginSettingsWithRootValidateSchemas()
+    {
+        WriteIncludedConfig("api/devproxyrc.json", $$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "latency" }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"],
+              "latency": { "$schema": "{{SectionSchemaUrl}}", "rate": "fast" }
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""{ "include": ["api/devproxyrc.json"], "validateSchemas": false }""");
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+    }
+
+    [Fact]
     public async Task ReportsConflictingIncludedSettingsUnlessRootSetsThem()
     {
         var first = WriteIncludedConfig("a/devproxyrc.json", $$"""

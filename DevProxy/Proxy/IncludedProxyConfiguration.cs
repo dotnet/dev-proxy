@@ -14,7 +14,8 @@ namespace DevProxy.Proxy;
 /// resolve relative paths and validate their settings against the file that
 /// defines them.
 /// </summary>
-sealed class IncludedProxyConfiguration(IProxyConfiguration proxyConfiguration, string configFile) : IProxyConfiguration
+sealed class IncludedProxyConfiguration(IProxyConfiguration proxyConfiguration, string configFile) :
+    IProxyConfiguration, IProcessTreeProxyConfiguration, IReportsProxyConfiguration
 {
     private readonly IProxyConfiguration _proxyConfiguration = proxyConfiguration;
 
@@ -39,4 +40,28 @@ sealed class IncludedProxyConfiguration(IProxyConfiguration proxyConfiguration, 
     public bool ValidateSchemas => _proxyConfiguration.ValidateSchemas;
     public IEnumerable<int> WatchPids { get => _proxyConfiguration.WatchPids; set => _proxyConfiguration.WatchPids = value; }
     public IEnumerable<string> WatchProcessNames { get => _proxyConfiguration.WatchProcessNames; set => _proxyConfiguration.WatchProcessNames = value; }
+
+    public bool WatchProcessTree
+    {
+        get => _proxyConfiguration is IProcessTreeProxyConfiguration processTree && processTree.WatchProcessTree;
+        set
+        {
+            if (_proxyConfiguration is IProcessTreeProxyConfiguration processTree)
+            {
+                processTree.WatchProcessTree = value;
+            }
+        }
+    }
+
+    public string? ReportsFolder
+    {
+        get => (_proxyConfiguration as IReportsProxyConfiguration)?.ReportsFolder;
+        set
+        {
+            if (_proxyConfiguration is IReportsProxyConfiguration reports)
+            {
+                reports.ReportsFolder = value;
+            }
+        }
+    }
 }

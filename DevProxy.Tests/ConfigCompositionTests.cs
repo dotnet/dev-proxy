@@ -4,6 +4,7 @@
 
 using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
+using DevProxy.Abstractions.Utils;
 using DevProxy.Commands;
 using DevProxy.Proxy;
 using Microsoft.Extensions.Configuration;
@@ -119,6 +120,49 @@ public sealed class ConfigCompositionTests : IDisposable
     }
 
     [Fact]
+    public void DoesNotLetExclusionsInOneIncludeHideUrlsOfAnother()
+    {
+        WriteFile("a/devproxyrc.json", $$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{PluginPath}} }
+              ],
+              "urlsToWatch": ["!https://api.stripe.com/*", "!https://api.example.com/auth/*", "https://*/*"]
+            }
+            """);
+        WriteFile("b/devproxyrc.json", $$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{PluginPath}} }
+              ],
+              "urlsToWatch": ["https://api.stripe.com/*"]
+            }
+            """);
+        var rootConfigFile = WriteFile("devproxyrc.json", """{ "include": ["a/devproxyrc.json", "b/devproxyrc.json"] }""");
+
+        using var provider = BuildPlugins(rootConfigFile);
+        var globalUrls = provider.GetRequiredService<ISet<UrlToWatch>>();
+
+        Assert.True(ProxyUtils.MatchesUrlToWatch(globalUrls, "https://api.stripe.com/v1/charges"));
+        Assert.False(ProxyUtils.MatchesUrlToWatch(globalUrls, "https://api.example.com/auth/token"));
+        var includeAUrls = (ISet<UrlToWatch>)typeof(BasePlugin)
+            .GetProperty("UrlsToWatch", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(provider.GetServices<IPlugin>().First())!;
+        Assert.False(ProxyUtils.MatchesUrlToWatch(includeAUrls, "https://api.stripe.com/v1/charges"));
+    }
+
+    [Fact]
+    public void ForwardsReportsFolderToIncludedPlugins()
+    {
+        var configuration = new ConfigurationBuilder().Build();
+        var proxyConfiguration = new ProxyConfiguration(configuration) { ReportsFolder = _tempDir };
+
+        var includedConfiguration = new IncludedProxyConfiguration(proxyConfiguration, Path.Combine(_tempDir, "a.json"));
+
+        Assert.Equal(_tempDir, Assert.IsAssignableFrom<IReportsProxyConfiguration>(includedConfiguration).ReportsFolder);
+    }
+
+    [Fact]
     public void MergesIncludedGlobalSettingsAndLetsRootOverrideThem()
     {
         WriteFile("a/devproxyrc.json", """
@@ -150,6 +194,29 @@ public sealed class ConfigCompositionTests : IDisposable
         Assert.Equal("8001", configuration["port"]);
         Assert.Equal(Path.Combine(_tempDir, "a", "reports"), configuration["reportsFolder"]);
         Assert.Equal(rootConfigFile, ProxyConfiguration.GetConfigFilePath(configuration));
+    }
+
+    [Fact]
+    public void KeepsNestedPluginSectionsOutOfGlobalSettings()
+    {
+        WriteFile("a/devproxyrc.json", """
+            {
+              "plugins": [{ "name": "LatencyPlugin", "pluginPath": "plugin.dll", "configSection": "settings:latency" }],
+              "settings": { "latency": { "minMs": 1 }, "shared": "value" }
+            }
+            """);
+        WriteFile("b/devproxyrc.json", """
+            {
+              "plugins": [{ "name": "LatencyPlugin", "pluginPath": "plugin.dll", "configSection": "settings:latency" }],
+              "settings": { "latency": { "minMs": 2 }, "shared": "value" }
+            }
+            """);
+        var rootConfigFile = WriteFile("devproxyrc.json", """{ "include": ["a/devproxyrc.json", "b/devproxyrc.json"] }""");
+
+        var configuration = BuildConfiguration(rootConfigFile);
+
+        Assert.Equal("value", configuration["settings:shared"]);
+        Assert.Null(configuration["settings:latency:minMs"]);
     }
 
     [Fact]

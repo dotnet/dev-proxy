@@ -149,7 +149,16 @@ static class ConfigComposition
                     continue;
                 }
 
-                var values = GetLeafValues(setting, include.FilePath);
+                // Plugin config sections can be nested in other settings, for
+                // example 'settings:latency'. They belong to the included file.
+                var values = GetLeafValues(setting, include.FilePath)
+                    .Where(kvp => !pluginSections.Any(section => IsInSection(kvp.Key, section)))
+                    .ToDictionary(StringComparer.OrdinalIgnoreCase);
+                if (values.Count == 0)
+                {
+                    continue;
+                }
+
                 if (settingSources.TryGetValue(setting.Key, out var existing))
                 {
                     if (!AreEqual(existing.Values, values))
@@ -222,6 +231,10 @@ static class ConfigComposition
         }
         return values;
     }
+
+    private static bool IsInSection(string key, string section) =>
+        key.Equals(section, StringComparison.OrdinalIgnoreCase) ||
+        key.StartsWith(section + ConfigurationPath.KeyDelimiter, StringComparison.OrdinalIgnoreCase);
 
     private static bool AreEqual(Dictionary<string, string> first, Dictionary<string, string> second) =>
         first.Count == second.Count &&

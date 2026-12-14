@@ -51,6 +51,7 @@ sealed class ConfigCommand : Command
     private readonly HttpClient _httpClient;
     private readonly DevProxyConfigOptions _configOptions;
     private const string ConfigTemplatesFolder = "config-templates";
+    private const string ValidateSchemasKey = "validateSchemas";
     private static readonly string[] configFilePatterns = ["*.json", "*.yaml", "*.yml"];
 
     public ConfigCommand(
@@ -628,14 +629,15 @@ sealed class ConfigCommand : Command
 
             var hasIncludes = TryGetPropertyIgnoreCase(configDoc!.RootElement, ConfigComposition.IncludeKey, out _);
             var hasEnabledPlugins = false;
+            bool? validateSchemas = null;
             if (hasIncludes && configuration is not null)
             {
-                hasEnabledPlugins = await ValidateIncludesAsync(
+                (hasEnabledPlugins, validateSchemas) = await ValidateIncludesAsync(
                     configuration, resolvedConfigFile, httpClient, logger, errors, warnings, pluginNames, urlPatterns, cancellationToken);
             }
 
             hasEnabledPlugins |= await ValidateConfigFileAsync(
-                configJson!, configDoc.RootElement, configuration, resolvedConfigFile, null, hasIncludes,
+                configJson!, configDoc.RootElement, configuration, resolvedConfigFile, null, hasIncludes, validateSchemas,
                 httpClient, logger, errors, warnings, pluginNames, urlPatterns, cancellationToken);
 
             if (!hasEnabledPlugins && !errors.Any(e => e.Path == "plugins" && e.Source is null))
@@ -703,8 +705,9 @@ sealed class ConfigCommand : Command
     /// way as the root config file and reports conflicting global settings.
     /// Messages about included files contain the path of the included file.
     /// </summary>
-    /// <returns>True if any included config file has enabled plugins.</returns>
-    private static async Task<bool> ValidateIncludesAsync(
+    /// <returns>Whether any included config file has enabled plugins, and whether
+    /// plugin settings are validated against their schemas.</returns>
+    private static async Task<(bool HasEnabledPlugins, bool ValidateSchemas)> ValidateIncludesAsync(
         IConfiguration rootConfiguration,
         string rootConfigFile,
         HttpClient httpClient,
@@ -723,10 +726,10 @@ sealed class ConfigCommand : Command
         catch (InvalidOperationException ex)
         {
             errors.Add(new(ConfigComposition.IncludeKey, ex.Message));
-            return false;
+            return (false, true);
         }
 
-        var hasEnabledPlugins = false;
+        var loaded = new List<(string Path, string Json, JsonDocument Document, IConfiguration? Configuration)>();
         var includes = new List<IncludedConfig>();
         foreach (var includePath in includePaths)
         {
@@ -737,38 +740,51 @@ sealed class ConfigCommand : Command
                 continue;
             }
 
-            using (document)
+            IConfiguration? configuration = null;
+            try
             {
-                IConfiguration? configuration = null;
-                try
-                {
-                    var include = ConfigComposition.LoadInclude(includePath, null);
-                    includes.Add(include);
-                    configuration = include.Configuration;
-                }
-                catch (InvalidOperationException ex)
-                {
-                    errors.Add(new(ConfigComposition.IncludeKey, ex.Message, includePath));
-                    continue;
-                }
-                catch (Exception ex) when (ex is FormatException or InvalidDataException or YamlException)
-                {
-                    errors.Add(new("configFile", $"Invalid configuration: {ex.Message}", includePath));
-                }
-
-                hasEnabledPlugins |= await ValidateConfigFileAsync(
-                    json!, document!.RootElement, configuration, includePath, includePath, false,
-                    httpClient, logger, errors, warnings, pluginNames, urlPatterns, cancellationToken);
+                var include = ConfigComposition.LoadInclude(includePath, null);
+                includes.Add(include);
+                configuration = include.Configuration;
             }
+            catch (InvalidOperationException ex)
+            {
+                errors.Add(new(ConfigComposition.IncludeKey, ex.Message, includePath));
+                document!.Dispose();
+                continue;
+            }
+            catch (Exception ex) when (ex is FormatException or InvalidDataException or YamlException)
+            {
+                errors.Add(new("configFile", $"Invalid configuration: {ex.Message}", includePath));
+            }
+
+            loaded.Add((includePath, json!, document!, configuration));
         }
 
-        _ = ConfigComposition.MergeGlobalSettings(rootConfiguration, includes, out var conflicts);
+        var globalSettings = ConfigComposition.MergeGlobalSettings(rootConfiguration, includes, out var conflicts);
         foreach (var conflict in conflicts)
         {
             errors.Add(new(conflict.Setting, conflict.Message));
         }
 
-        return hasEnabledPlugins;
+        // Plugins in included config files are validated with the setting
+        // that the proxy uses, which the root config file can override
+        var validateSchemasValue = rootConfiguration[ValidateSchemasKey] ??
+            globalSettings.GetValueOrDefault(ValidateSchemasKey);
+        var validateSchemas = !(bool.TryParse(validateSchemasValue, out var parsedValidateSchemas) && !parsedValidateSchemas);
+
+        var hasEnabledPlugins = false;
+        foreach (var (path, json, document, configuration) in loaded)
+        {
+            using (document)
+            {
+                hasEnabledPlugins |= await ValidateConfigFileAsync(
+                    json, document.RootElement, configuration, path, path, false, validateSchemas,
+                    httpClient, logger, errors, warnings, pluginNames, urlPatterns, cancellationToken);
+            }
+        }
+
+        return (hasEnabledPlugins, validateSchemas);
     }
 
     /// <summary>
@@ -777,6 +793,7 @@ sealed class ConfigCommand : Command
     /// </summary>
     /// <param name="source">Path of an included config file, or null for the root config file.</param>
     /// <param name="hasIncludes">Whether the config file includes other config files, which can define plugins and URLs to watch instead.</param>
+    /// <param name="validateSchemas">Whether to validate plugin settings against their schemas, or null to read it from the config file.</param>
     /// <returns>True if the config file has enabled plugins.</returns>
     private static async Task<bool> ValidateConfigFileAsync(
         string configJson,
@@ -785,6 +802,7 @@ sealed class ConfigCommand : Command
         string configFile,
         string? source,
         bool hasIncludes,
+        bool? validateSchemas,
         HttpClient httpClient,
         ILogger logger,
         List<ValidationMessage> allErrors,
@@ -862,7 +880,7 @@ sealed class ConfigCommand : Command
         if (pluginEntries is not null)
         {
             await ValidatePluginSettingsAsync(
-                rootElement, configuration, pluginEntries, urlPatterns.Count > 0, httpClient, logger, errors, warnings, cancellationToken);
+                rootElement, configuration, pluginEntries, urlPatterns.Count > 0, validateSchemas, httpClient, logger, errors, warnings, cancellationToken);
         }
 
         allErrors.AddRange(errors.Select(e => e with { Source = source }));
@@ -1008,15 +1026,16 @@ sealed class ConfigCommand : Command
         IConfiguration? configuration,
         List<PluginEntry> pluginEntries,
         bool hasGlobalUrls,
+        bool? validateSchemas,
         HttpClient httpClient,
         ILogger logger,
         List<ValidationMessage> errors,
         List<ValidationMessage> warnings,
         CancellationToken cancellationToken)
     {
-        var validateSchemas = configuration is not null
-            ? !(bool.TryParse(configuration["validateSchemas"], out var validateSchemasValue) && !validateSchemasValue)
-            : !TryGetPropertyIgnoreCase(rootElement, "validateSchemas", out var validateSchemasProp) || !IsFalse(validateSchemasProp);
+        var shouldValidateSchemas = validateSchemas ?? (configuration is not null
+            ? !(bool.TryParse(configuration[ValidateSchemasKey], out var validateSchemasValue) && !validateSchemasValue)
+            : !TryGetPropertyIgnoreCase(rootElement, ValidateSchemasKey, out var validateSchemasProp) || !IsFalse(validateSchemasProp));
 
         foreach (var (i, plugin, name, enabled, _, configSectionName, pluginError) in pluginEntries)
         {
@@ -1047,7 +1066,7 @@ sealed class ConfigCommand : Command
                 continue;
             }
 
-            if (!validateSchemas || !hasRawSection)
+            if (!shouldValidateSchemas || !hasRawSection)
             {
                 continue;
             }
