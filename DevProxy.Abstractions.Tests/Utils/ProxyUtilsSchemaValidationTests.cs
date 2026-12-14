@@ -11,7 +11,7 @@ namespace DevProxy.Abstractions.Tests.Utils;
 
 public sealed class ProxyUtilsSchemaValidationTests : IDisposable
 {
-    private const string CurrentVersion = "4.1.0";
+    private const string CurrentVersion = "4.2.0";
     private const string SchemaFile = "test.schema.json";
     private const string SchemaUrl = $"https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v{CurrentVersion}/{SchemaFile}";
     private const string RequireNameSchema = """{ "type": "object", "required": ["name"] }""";
@@ -29,11 +29,11 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
 
     [Theory]
     [InlineData(SchemaUrl, true)]
-    [InlineData("https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/V4.1.0/test.schema.json", true)]
+    [InlineData("https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/V4.2.0/test.schema.json", true)]
     [InlineData("https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/test.schema.json", false)]
-    [InlineData("https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.1.0/missing.schema.json", false)]
-    [InlineData("https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.1.0/../test.schema.json", false)]
-    [InlineData("https://example.com/schemas/v4.1.0/test.schema.json", false)]
+    [InlineData("https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/missing.schema.json", false)]
+    [InlineData("https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/../test.schema.json", false)]
+    [InlineData("https://example.com/schemas/v4.2.0/test.schema.json", false)]
     [InlineData("", false)]
     public void GetLocalSchemaPath_MapsOnlyCurrentVersionDevProxySchemas(string schemaUrl, bool expectLocal)
     {
