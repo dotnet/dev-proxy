@@ -65,6 +65,8 @@ public sealed class RetryAfterPlugin(
     {
         ArgumentNullException.ThrowIfNull(e);
 
+        PruneExpiredThrottlers();
+
         if (runRecorder is null ||
             !e.HasRequestUrlMatch(UrlsToWatch) ||
             string.Equals(e.ProxySession.Request.Method, "OPTIONS", StringComparison.OrdinalIgnoreCase) ||
@@ -90,18 +92,26 @@ public sealed class RetryAfterPlugin(
         return Task.CompletedTask;
     }
 
+    private void PruneExpiredThrottlers()
+    {
+        var now = DateTime.Now;
+        foreach (var throttler in _expectedThrottlers.Keys)
+        {
+            if (throttler.ResetTime < now)
+            {
+                _ = _expectedThrottlers.TryRemove(throttler, out _);
+            }
+        }
+    }
+
     private void RecordEarlyRetry(ProxyRequestArgs e)
     {
         var request = e.ProxySession.Request;
         // Only throttlers from earlier responses, because a plugin that
         // throttled this request already added its throttler
+        PruneExpiredThrottlers();
         foreach (var throttler in _expectedThrottlers.Keys)
         {
-            if (throttler.ResetTime < DateTime.Now)
-            {
-                _ = _expectedThrottlers.TryRemove(throttler, out _);
-                continue;
-            }
             if (throttler.ShouldThrottle(request, throttler.ThrottlingKey).ThrottleForSeconds > 0)
             {
                 Logger.LogRequest(

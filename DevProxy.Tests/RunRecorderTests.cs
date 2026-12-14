@@ -233,6 +233,14 @@ public sealed class RunRecorderTests
             new(4, "MarkdownReporter", typeof(MarkdownReporter))
         ]));
 
+    [Fact]
+    public void PluginOrderLint_RequestRewritingPluginBeforeRetryAfter_DoesNotWarn() =>
+        Assert.Empty(PluginOrderLint.GetWarnings(
+        [
+            new(0, "LanguageModelFailurePlugin", null),
+            new(1, "RetryAfterPlugin", typeof(RetryAfterPlugin))
+        ]));
+
     private static string JsonNamingPolicyCamelCase(string name) =>
         System.Text.Json.JsonNamingPolicy.CamelCase.ConvertName(name);
 }

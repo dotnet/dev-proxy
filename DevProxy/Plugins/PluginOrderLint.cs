@@ -24,7 +24,6 @@ static class PluginOrderLint
         "GenericRandomErrorPlugin",
         "GraphMockResponsePlugin",
         "GraphRandomErrorPlugin",
-        "LanguageModelFailurePlugin",
         "LanguageModelRateLimitingPlugin",
         "MockResponsePlugin",
         "OpenAIMockResponsePlugin",

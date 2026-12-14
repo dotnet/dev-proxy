@@ -109,13 +109,19 @@ internal static class StateManager
             var json = await File.ReadAllTextAsync(path, cancellationToken);
             DeleteFile(path);
             var stored = JsonSerializer.Deserialize<StoredRunSummary>(json, ProxyUtils.JsonSerializerOptions);
-            return stored?.ProcessStartTime == state.ProcessStartTime ? stored?.Summary : null;
+            return stored is not null && IsSameStartTime(stored.ProcessStartTime, state.ProcessStartTime) ? stored.Summary : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
             return null;
         }
     }
+
+    // Start times sampled at different moments can differ slightly, for example on Linux
+    private static bool IsSameStartTime(DateTimeOffset? stored, DateTimeOffset? recorded) =>
+        stored is { } s && recorded is { } r
+            ? (s - r).Duration() <= _startTimeTolerance
+            : stored is null && recorded is null;
 
     private sealed record StoredRunSummary(DateTimeOffset? ProcessStartTime, RunSummary Summary);
 
