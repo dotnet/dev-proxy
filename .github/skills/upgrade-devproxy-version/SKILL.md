@@ -39,18 +39,21 @@ cp -r ./schemas/v<current-version> ./schemas/v<new-version>
 
 ### Step 3: Update Version Strings
 
-Update version in all relevant files. There are two categories:
+Update version in all relevant files. There are five categories:
 
 **Category A: Assembly/Package Version** (format: `X.Y.Z`)
 Update `<Version>X.Y.Z</Version>` in:
 - `DevProxy/DevProxy.csproj`
 - `DevProxy.Abstractions/DevProxy.Abstractions.csproj`
 - `DevProxy.Plugins/DevProxy.Plugins.csproj`
+- `DevProxy.Proxy.Kestrel/DevProxy.Proxy.Kestrel.csproj`
 
 **Category B: Schema URLs** (format: `vX.Y.Z` in URL paths)
 Update `schemas/v<old>/` to `schemas/v<new>/` in:
 - `DevProxy/devproxyrc.json` - `$schema` URLs
 - `DevProxy/devproxy-errors.json` - `$schema` URL
+- `DevProxy/devproxyrc.yaml` - `yaml-language-server` schema comments
+- `DevProxy/devproxy-errors.yaml` - `yaml-language-server` schema comment
 - `DevProxy/config/m365.json` - all `$schema` URLs
 - `DevProxy/config/m365-mocks.json` - `$schema` URL
 - `DevProxy/config/microsoft-graph.json` - all `$schema` URLs
@@ -58,7 +61,12 @@ Update `schemas/v<old>/` to `schemas/v<new>/` in:
 - `DevProxy/config/spo-csom-types.json` - `$schema` URL
 - `DevProxy/config-templates/devproxyrc.json` - `$schema` URL
 - `DevProxy/config-templates/devproxyrc.yaml` - `$schema` URL
-- `DevProxy.Plugins/Mocking/MockResponsePlugin.cs` - hardcoded schema URL
+- `DevProxy.Plugins/Mocking/MockResponsePlugin.cs` - default schema URL
+- `DevProxy.Plugins/Mocking/MockStdioResponsePlugin.cs` - default schema URL
+- `DevProxy.Plugins/Mocking/WebSocketMockResponsePlugin.cs` - default schema URL
+- `tests/clients/devproxy/devproxyrc.json` - `$schema` URLs
+- `tests/clients/devproxy/mocks.json` - `$schema` URL
+- `DevProxy.Abstractions.Tests/Utils/ProxyUtilsSchemaValidationTests.cs` - `CurrentVersion` and schema URLs in test data
 
 **Category C: Installer Files** (format: `X.Y.Z` or `X.Y.Z-beta.N`)
 Update version in:
@@ -104,7 +112,8 @@ Different files use different version formats:
 6. **Update** Category C files (installer definitions)
 7. **Update** Category D files (PowerShell version strings)
 8. **Update** Category E files (Dockerfiles)
-9. **Report** summary of changes made
+9. **Search** for leftover references to the old version outside `schemas/`, lock files and changelogs, and update the ones that refer to the Dev Proxy version
+10. **Report** summary of changes made
 
 ## Automation Script
 
@@ -119,7 +128,7 @@ Example:
 .github/skills/upgrade-devproxy-version/scripts/upgrade-version.sh 2.1.0 .
 ```
 
-The script handles all categories automatically, including detecting the current version and applying appropriate beta suffixes where needed.
+The script handles all categories automatically, including detecting the current version and applying appropriate beta suffixes where needed. At the end, it lists leftover references to the old version (excluding `schemas/`, `bin`/`obj`, lock files and changelogs) for manual review. It doesn't fail on them: some, like examples in comments, are expected.
 
 ## Important Notes
 
@@ -158,7 +167,7 @@ cp -r ./schemas/v2.0.0 ./schemas/v2.1.0
 ```
 
 Files to update:
-- 3 csproj files: `2.0.0` → `2.1.0`
+- 4 csproj files: `2.0.0` → `2.1.0`
 - ~20 schema URLs: `v2.0.0` → `v2.1.0`
 - 2 installer files: version defines
 - 2 PowerShell scripts: version strings
@@ -168,7 +177,7 @@ Files to update:
 
 After upgrade, verify:
 
-1. All three csproj files show new `<Version>`
+1. All four csproj files show new `<Version>`
 2. Schema folder `./schemas/v{new}/` exists
 3. All JSON config files reference new schema version
 4. `dotnet build` succeeds
