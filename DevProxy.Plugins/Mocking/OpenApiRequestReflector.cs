@@ -4,15 +4,20 @@
 
 using DevProxy.Plugins.Utils;
 using Microsoft.OpenApi;
+using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace DevProxy.Plugins.Mocking;
 
 /// <summary>
 /// A path or query parameter from the request.
 /// </summary>
-/// <param name="Values">Decoded raw values of the parameter.</param>
-internal sealed record ReflectedParameter(string Name, IReadOnlyList<string> Values, ParameterStyle Style, bool Explode);
+/// <param name="Values">Raw values of the parameter. When <paramref name="Decode"/>
+/// is set, they're still encoded, so that arrays are split before decoding items.</param>
+/// <param name="Decode">Function that decodes values, or null if they aren't encoded.</param>
+internal sealed record ReflectedParameter(string Name, IReadOnlyList<string> Values, ParameterStyle Style, bool Explode, Func<string, string>? Decode = null);
 
 /// <summary>
 /// Reflects request values in generated response bodies, so that mocked
@@ -20,14 +25,20 @@ internal sealed record ReflectedParameter(string Name, IReadOnlyList<string> Val
 /// </summary>
 internal static class OpenApiRequestReflector
 {
+    private const int MaxDepth = 32;
+
+    private sealed record Context(bool StrictNullableEnums, Uri? DocumentUri);
+
     /// <summary>
     /// Sets properties of the response body to matching request values. First
     /// copies top-level request body fields to response properties with the same
-    /// name, except read-only and write-only properties. Then sets response
+    /// name. Object values are merged into the existing response value, except
+    /// read-only and write-only properties at any level. Then sets response
     /// properties to the values of path and query parameters with the same name,
     /// or at the JSON pointer mapped to the parameter's name in <paramref name="mappings"/>.
     /// Values are converted to the type of the response property and only set
-    /// when they're valid for its schema.
+    /// when they're valid for all of its declarations, including value
+    /// constraints like bounds, lengths and patterns.
     /// </summary>
     /// <returns><c>true</c> when the body changed.</returns>
     public static bool Reflect(
@@ -43,18 +54,24 @@ internal static class OpenApiRequestReflector
         ArgumentNullException.ThrowIfNull(schema);
         ArgumentNullException.ThrowIfNull(parameters);
 
+        var context = new Context(strictNullableEnums, documentUri);
         var changed = false;
 
         foreach (var (name, value) in requestBody ?? Enumerable.Empty<KeyValuePair<string, JsonNode?>>())
         {
-            var propertySchema = OpenApiSchemaSampleGenerator.FindPropertySchema(schema, name);
-            if (propertySchema is null || propertySchema.ReadOnly || propertySchema.WriteOnly ||
-                !IsValid(value, propertySchema, strictNullableEnums, documentUri))
+            var propertySchemas = GetPropertySchemas([schema], body, name, context);
+            if (propertySchemas.Count == 0 || propertySchemas.Any(s => s.ReadOnly || s.WriteOnly))
             {
                 continue;
             }
 
-            body[name] = value?.DeepClone();
+            var merged = Merge(value, body[name], propertySchemas, context, 0);
+            if (!IsValid(merged, propertySchemas, context))
+            {
+                continue;
+            }
+
+            body[name] = merged;
             changed = true;
         }
 
@@ -67,16 +84,17 @@ internal static class OpenApiRequestReflector
 
             var pointer = mappings is not null && mappings.TryGetValue(parameter.Name, out var mapped) ?
                 mapped : "/" + EscapePointerSegment(parameter.Name);
-            if (!TryResolve(body, schema, pointer, out var parent, out var propertyName, out var propertySchema) ||
-                propertySchema.WriteOnly)
+            if (!TryResolve(body, schema, pointer, context, out var parent, out var propertyName, out var propertySchemas) ||
+                propertySchemas.Any(s => s.WriteOnly))
             {
                 continue;
             }
 
+            // a value must be valid for all declarations, so converting it using any of them is enough
             var candidates = OpenApiSchemaValidator.GetParameterValueCandidates(
-                parameter.Values, propertySchema, parameter.Name, parameter.Style, parameter.Explode,
-                direction: SchemaValidationDirection.Response, strictNullableEnums: strictNullableEnums);
-            var value = candidates.FirstOrDefault(c => IsValid(c, propertySchema, strictNullableEnums, documentUri));
+                parameter.Values, propertySchemas[0], parameter.Name, parameter.Style, parameter.Explode,
+                parameter.Decode, SchemaValidationDirection.Response, strictNullableEnums);
+            var value = candidates.FirstOrDefault(c => IsValid(c, propertySchemas, context));
             if (value is null)
             {
                 continue;
@@ -89,24 +107,281 @@ internal static class OpenApiRequestReflector
         return changed;
     }
 
-    private static bool IsValid(JsonNode? value, IOpenApiSchema schema, bool strictNullableEnums, Uri? documentUri) =>
-        OpenApiSchemaValidator.Validate(value, schema, SchemaValidationDirection.Response,
-            strictNullableEnums: strictNullableEnums, documentUri: documentUri).Count == 0;
+    // merges a request value into the existing response value, leaving out
+    // read-only and write-only properties and properties that aren't declared
+    private static JsonNode? Merge(JsonNode? value, JsonNode? existing, List<IOpenApiSchema> schemas, Context context, int depth)
+    {
+        if (depth > MaxDepth)
+        {
+            return value?.DeepClone();
+        }
+
+        switch (value)
+        {
+            case JsonObject obj:
+                var result = existing is JsonObject existingObject ? (JsonObject)existingObject.DeepClone() : [];
+                foreach (var (name, child) in obj)
+                {
+                    var childSchemas = GetPropertySchemas(schemas, existing, name, context);
+                    // read-only properties keep their generated values
+                    if (childSchemas.Count == 0 || childSchemas.Any(s => s.ReadOnly || s.WriteOnly))
+                    {
+                        continue;
+                    }
+                    result[name] = Merge(child, result[name], childSchemas, context, depth + 1);
+                }
+                return result;
+            case JsonArray array:
+                var itemSchemas = schemas
+                    .SelectMany(s => GetApplicableSchemas(s, existing, context, 0))
+                    .Select(s => s.Items)
+                    .OfType<IOpenApiSchema>()
+                    .ToList();
+                return new JsonArray([.. array.Select(item => Merge(item, null, itemSchemas, context, depth + 1))]);
+            default:
+                return value?.DeepClone();
+        }
+    }
+
+    // gets all declarations of the property in the applicable schemas, which a
+    // value must satisfy together. Dynamic properties are declared by additionalProperties
+    private static List<IOpenApiSchema> GetPropertySchemas(IEnumerable<IOpenApiSchema> schemas, JsonNode? instance, string name, Context context)
+    {
+        var applicable = schemas.SelectMany(s => GetApplicableSchemas(s, instance, context, 0)).ToList();
+        var declared = applicable
+            .Select(s => s.Properties is not null && s.Properties.TryGetValue(name, out var p) ? p : null)
+            .OfType<IOpenApiSchema>()
+            .ToList();
+        if (declared.Count > 0)
+        {
+            return declared;
+        }
+        return [.. applicable.Select(s => s.AdditionalProperties).OfType<IOpenApiSchema>()];
+    }
+
+    // the schema and its allOf subschemas, and of oneOf/anyOf alternatives, the
+    // one that the instance matches, so that properties are looked up in the
+    // alternative that the response body was generated from
+    private static IEnumerable<IOpenApiSchema> GetApplicableSchemas(IOpenApiSchema schema, JsonNode? instance, Context context, int depth)
+    {
+        yield return schema;
+        if (depth > MaxDepth)
+        {
+            yield break;
+        }
+
+        foreach (var subSchema in schema.AllOf ?? [])
+        {
+            if (subSchema is null)
+            {
+                continue;
+            }
+            foreach (var nested in GetApplicableSchemas(subSchema, instance, context, depth + 1))
+            {
+                yield return nested;
+            }
+        }
+
+        var alternative = SelectAlternative(schema.OneOf is { Count: > 0 } ? schema.OneOf : schema.AnyOf, instance, context);
+        if (alternative is not null)
+        {
+            foreach (var nested in GetApplicableSchemas(alternative, instance, context, depth + 1))
+            {
+                yield return nested;
+            }
+        }
+    }
+
+    private static IOpenApiSchema? SelectAlternative(IList<IOpenApiSchema>? alternatives, JsonNode? instance, Context context)
+    {
+        var candidates = alternatives?.Where(a => a is not null).ToList();
+        if (candidates is not { Count: > 0 })
+        {
+            return null;
+        }
+        if (instance is null)
+        {
+            return candidates[0];
+        }
+
+        var matching = candidates.Where(a => IsValid(instance, [a], context)).ToList();
+        if (instance is JsonObject obj)
+        {
+            // prefer the alternative that declares all properties of the instance,
+            // because alternatives that don't forbid additional properties match too
+            var declaring = matching.FirstOrDefault(a =>
+            {
+                var names = OpenApiSchemaValidator.GetPropertyNames(a).ToHashSet(StringComparer.Ordinal);
+                return obj.All(p => names.Contains(p.Key));
+            });
+            if (declaring is not null)
+            {
+                return declaring;
+            }
+        }
+        return matching.FirstOrDefault() ?? candidates[0];
+    }
+
+    private static bool IsValid(JsonNode? value, List<IOpenApiSchema> schemas, Context context) =>
+        schemas.All(schema =>
+            OpenApiSchemaValidator.Validate(value, schema, SchemaValidationDirection.Response,
+                strictNullableEnums: context.StrictNullableEnums, documentUri: context.DocumentUri).Count == 0 &&
+            SatisfiesConstraints(value, schema, context, 0));
+
+    // OpenApiSchemaValidator ignores value constraints, so check them separately
+    // to avoid replacing valid generated values with invalid ones
+    private static bool SatisfiesConstraints(JsonNode? value, IOpenApiSchema schema, Context context, int depth)
+    {
+        if (depth > MaxDepth)
+        {
+            return true;
+        }
+
+        if (!SatisfiesOwnConstraints(value, schema, context, depth))
+        {
+            return false;
+        }
+
+        if ((schema.AllOf ?? []).Any(s => s is not null && !SatisfiesConstraints(value, s, context, depth + 1)))
+        {
+            return false;
+        }
+
+        foreach (var alternatives in new[] { schema.OneOf, schema.AnyOf })
+        {
+            if (alternatives is { Count: > 0 } && !alternatives.Any(a => a is not null &&
+                OpenApiSchemaValidator.Validate(value, a, SchemaValidationDirection.Response,
+                    strictNullableEnums: context.StrictNullableEnums, documentUri: context.DocumentUri).Count == 0 &&
+                SatisfiesConstraints(value, a, context, depth + 1)))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool SatisfiesOwnConstraints(JsonNode? value, IOpenApiSchema schema, Context context, int depth)
+    {
+        switch (value)
+        {
+            case JsonObject obj:
+                if ((schema.MinProperties is int minProperties && obj.Count < minProperties) ||
+                    (schema.MaxProperties is int maxProperties && obj.Count > maxProperties))
+                {
+                    return false;
+                }
+                foreach (var (name, child) in obj)
+                {
+                    var childSchema = schema.Properties is not null && schema.Properties.TryGetValue(name, out var p) ?
+                        p : schema.AdditionalProperties;
+                    if (childSchema is not null && !SatisfiesConstraints(child, childSchema, context, depth + 1))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            case JsonArray array:
+                if ((schema.MinItems is int minItems && array.Count < minItems) ||
+                    (schema.MaxItems is int maxItems && array.Count > maxItems))
+                {
+                    return false;
+                }
+                if (schema.UniqueItems == true &&
+                    array.Select((item, i) => array.Skip(i + 1).Any(other => JsonNode.DeepEquals(item, other))).Any(duplicate => duplicate))
+                {
+                    return false;
+                }
+                return schema.Items is null || array.All(item => SatisfiesConstraints(item, schema.Items, context, depth + 1));
+            case JsonValue jsonValue when jsonValue.GetValueKind() == JsonValueKind.Number:
+                return SatisfiesNumberConstraints(jsonValue.ToJsonString(), schema);
+            case JsonValue jsonValue when jsonValue.GetValueKind() == JsonValueKind.String:
+                return SatisfiesStringConstraints(jsonValue.GetValue<string>(), schema);
+            default:
+                return true;
+        }
+    }
+
+    private static bool SatisfiesNumberConstraints(string text, IOpenApiSchema schema)
+    {
+        if (!decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
+        {
+            return true;
+        }
+
+        if ((TryParseDecimal(schema.Minimum, out var minimum) && number < minimum) ||
+            (TryParseDecimal(schema.ExclusiveMinimum, out var exclusiveMinimum) && number <= exclusiveMinimum) ||
+            (TryParseDecimal(schema.Maximum, out var maximum) && number > maximum) ||
+            (TryParseDecimal(schema.ExclusiveMaximum, out var exclusiveMaximum) && number >= exclusiveMaximum) ||
+            (schema.MultipleOf is decimal multipleOf && multipleOf > 0 && number % multipleOf != 0))
+        {
+            return false;
+        }
+
+        return schema.Format?.ToLowerInvariant() switch
+        {
+            "int32" => number is >= int.MinValue and <= int.MaxValue,
+            "int64" => number is >= long.MinValue and <= long.MaxValue,
+            _ => true
+        };
+    }
+
+    private static bool SatisfiesStringConstraints(string text, IOpenApiSchema schema)
+    {
+        // JSON Schema counts code points, not UTF-16 code units
+        var length = text.EnumerateRunes().Count();
+        if ((schema.MinLength is int minLength && length < minLength) ||
+            (schema.MaxLength is int maxLength && length > maxLength))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(schema.Pattern))
+        {
+            try
+            {
+                if (!Regex.IsMatch(text, schema.Pattern, RegexOptions.None, TimeSpan.FromSeconds(1)))
+                {
+                    return false;
+                }
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                return false;
+            }
+            catch (ArgumentException)
+            {
+                // patterns that .NET can't parse aren't checked
+            }
+        }
+
+        return schema.Format?.ToLowerInvariant() switch
+        {
+            "uuid" => Guid.TryParse(text, out _),
+            "date" => DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _),
+            "date-time" => DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out _),
+            _ => true
+        };
+    }
+
+    private static bool TryParseDecimal(object? bound, out decimal value) =>
+        decimal.TryParse(bound?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out value);
 
     // resolves the JSON pointer to the object that contains the property and
-    // to the property's schema. Doesn't create missing parent objects, because
-    // they might need other required properties
+    // to the property's declarations. Doesn't create missing parent objects,
+    // because they might need other required properties
     private static bool TryResolve(
         JsonObject body,
         IOpenApiSchema schema,
         string pointer,
+        Context context,
         out JsonObject parent,
         out string propertyName,
-        out IOpenApiSchema propertySchema)
+        out List<IOpenApiSchema> propertySchemas)
     {
         parent = body;
         propertyName = string.Empty;
-        propertySchema = schema;
+        propertySchemas = [schema];
 
         if (!pointer.StartsWith('/', StringComparison.Ordinal))
         {
@@ -116,12 +391,11 @@ internal static class OpenApiRequestReflector
         var segments = pointer[1..].Split('/').Select(UnescapePointerSegment).ToArray();
         for (var i = 0; i < segments.Length; i++)
         {
-            var segmentSchema = OpenApiSchemaSampleGenerator.FindPropertySchema(propertySchema, segments[i]);
-            if (segmentSchema is null)
+            propertySchemas = GetPropertySchemas(propertySchemas, parent, segments[i], context);
+            if (propertySchemas.Count == 0)
             {
                 return false;
             }
-            propertySchema = segmentSchema;
 
             if (i < segments.Length - 1)
             {

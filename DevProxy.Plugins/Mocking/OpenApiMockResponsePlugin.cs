@@ -9,6 +9,7 @@ using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Proxy.Http;
 using DevProxy.Abstractions.Utils;
 using DevProxy.Plugins.Behavior;
+using DevProxy.Plugins.Reporting;
 using DevProxy.Plugins.Utils;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -21,7 +22,6 @@ using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
-using System.Web;
 
 namespace DevProxy.Plugins.Mocking;
 
@@ -368,10 +368,10 @@ public sealed partial class OpenApiMockResponsePlugin(
         foreach (var (name, value) in pathValues)
         {
             var definition = definitions.FirstOrDefault(p => p.In == ParameterLocation.Path && p.Name == name);
-            parameters.Add(new(name, [value], definition?.Style ?? ParameterStyle.Simple, definition?.Explode ?? false));
+            parameters.Add(new(name, [value], definition?.Style ?? ParameterStyle.Simple, definition?.Explode ?? false, Uri.UnescapeDataString));
         }
 
-        var query = HttpUtility.ParseQueryString(requestUri.Query);
+        var query = OpenApiValidationPlugin.ParseQueryString(requestUri.Query);
         foreach (var definition in definitions.Where(p => p.In == ParameterLocation.Query))
         {
             var style = definition.Style ?? ParameterStyle.Form;
@@ -379,10 +379,9 @@ public sealed partial class OpenApiMockResponsePlugin(
             {
                 continue;
             }
-            var values = query.GetValues(definition.Name);
-            if (values is { Length: > 0 })
+            if (query.TryGetValue(definition.Name!, out var values))
             {
-                parameters.Add(new(definition.Name!, values, style, definition.Explode));
+                parameters.Add(new(definition.Name!, values, style, definition.Explode, OpenApiValidationPlugin.Unescape));
             }
         }
 
@@ -410,7 +409,8 @@ public sealed partial class OpenApiMockResponsePlugin(
             return [];
         }
 
-        return [.. names.Select((name, i) => (name, Uri.UnescapeDataString(match.Groups[i + 1].Value)))];
+        // values are decoded after splitting arrays, so that encoded delimiters are kept in items
+        return [.. names.Select((name, i) => (name, match.Groups[i + 1].Value))];
     }
 
     [GeneratedRegex(@"\\\{([^}]+)\}")]

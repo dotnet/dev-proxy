@@ -865,7 +865,7 @@ public sealed class OpenApiValidationPlugin(
         return parameters;
     }
 
-    private static Dictionary<string, List<string>> ParseQueryString(string query)
+    internal static Dictionary<string, List<string>> ParseQueryString(string query)
     {
         var result = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         if (string.IsNullOrEmpty(query))
@@ -891,7 +891,7 @@ public sealed class OpenApiValidationPlugin(
         return result;
     }
 
-    private static string Unescape(string value) =>
+    internal static string Unescape(string value) =>
         Uri.UnescapeDataString(value.Replace('+', ' '));
 
     private static bool IsCorsPreflight(IHttpRequest request) =>

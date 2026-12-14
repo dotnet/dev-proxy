@@ -645,13 +645,6 @@ internal static class OpenApiSchemaSampleGenerator
         }
     }
 
-    /// <summary>
-    /// Finds the schema of the property, including properties defined in allOf
-    /// and in the first oneOf/anyOf alternative, which generated samples use.
-    /// </summary>
-    public static IOpenApiSchema? FindPropertySchema(IOpenApiSchema schema, string name) =>
-        FindPropertySchema(schema, name, 0, new GenerationContext());
-
     private static IOpenApiSchema? FindPropertySchema(IOpenApiSchema schema, string name, int depth, GenerationContext context)
     {
         foreach (var candidate in FlattenAllOf(schema, depth, context))
