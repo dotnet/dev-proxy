@@ -1219,6 +1219,37 @@ public sealed class OpenApiMockResponsePluginTests
     }
 
     [Fact]
+    public async Task FlagsComposedThroughAllOf_AreHonored()
+    {
+        var results = await SendAsync("""
+            /users:
+              post:
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { $ref: '#/components/schemas/User' }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { $ref: '#/components/schemas/User' }
+                        example: { id: 1, name: Jane }
+            """, """
+            schemas:
+              User:
+                type: object
+                properties:
+                  id: { allOf: [{ type: integer, readOnly: true }] }
+                  name: { type: string }
+                  password: { allOf: [{ type: string, writeOnly: true }] }
+            """, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/users", """{ "id": 2, "name": "John", "password": "secret" }"""));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "id": 1, "name": "John" }"""), JsonNode.Parse(results[0].Body)), results[0].Body);
+    }
+
+    [Fact]
     public async Task RepeatedSchemaReferences_AreEvaluatedOnce()
     {
         var components = new System.Text.StringBuilder("schemas:\n");

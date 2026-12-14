@@ -532,11 +532,42 @@ internal static partial class OpenApiRequestReflector
             .Select(s => s.Properties is not null && s.Properties.TryGetValue(name, out var p) ? p : null)
             .OfType<IOpenApiSchema>()
             .ToList();
-        if (declared.Count > 0)
+        if (declared.Count == 0)
         {
-            return declared;
+            declared = [.. applicable.Select(s => s.AdditionalProperties).OfType<IOpenApiSchema>()];
         }
-        return [.. applicable.Select(s => s.AdditionalProperties).OfType<IOpenApiSchema>()];
+
+        // includes the declarations' allOf subschemas, which apply regardless of
+        // the value, so that readOnly and writeOnly flags composed there are honored
+        var visited = new HashSet<IOpenApiSchema>(ReferenceEqualityComparer.Instance);
+        return [.. declared.SelectMany(s => GetAllOfSchemas(s, context, 0, visited))];
+    }
+
+    private static IEnumerable<IOpenApiSchema> GetAllOfSchemas(IOpenApiSchema schema, Context context, int depth, HashSet<IOpenApiSchema> visited)
+    {
+        context.Charge();
+        if (!visited.Add(ResolveTarget(schema)))
+        {
+            yield break;
+        }
+
+        yield return schema;
+        if (depth > MaxDepth)
+        {
+            yield break;
+        }
+
+        foreach (var subSchema in schema.AllOf ?? [])
+        {
+            if (subSchema is null)
+            {
+                continue;
+            }
+            foreach (var nested in GetAllOfSchemas(subSchema, context, depth + 1, visited))
+            {
+                yield return nested;
+            }
+        }
     }
 
     // the schema and its allOf subschemas, and of oneOf/anyOf alternatives, the
