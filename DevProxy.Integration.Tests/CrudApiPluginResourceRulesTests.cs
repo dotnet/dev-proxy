@@ -159,6 +159,25 @@ public sealed class CrudApiPluginResourceRulesTests
     }
 
     [Fact]
+    public async Task LocationHeader_MapsParametersThroughGetOneQuery()
+    {
+        await using var api = await CrudApi.StartAsync("""
+            "generated": { "id": "@sequence" },
+            "locationHeader": true,
+            "actions": [
+              { "action": "getOne", "url": "/customers/{customer-id}?source=https://contoso.com", "query": "$.[?(@.id == {customer-id})]" },
+              { "action": "create", "url": "/customers" }
+            ]
+            """, """[ { "id": 1, "name": "alpha" } ]""");
+
+        using var created = await api.Client.PostAsync(new Uri(api.Url("/repos/customers")), Json("""{ "name": "beta" }"""));
+        Assert.Equal(api.Url("/repos/customers/2?source=https://contoso.com"), created.Headers.Location?.OriginalString);
+
+        using var read = await api.Client.GetAsync(created.Headers.Location);
+        Assert.Equal("beta", (string?)(await ReadObjectAsync(read))["name"]);
+    }
+
+    [Fact]
     public async Task CreateWithoutRequiredProperty_ReturnsConfiguredErrorAndDoesNotStoreItem()
     {
         await using var api = await CrudApi.StartAsync(GitHubRules + GitHubActions, GitHubData);

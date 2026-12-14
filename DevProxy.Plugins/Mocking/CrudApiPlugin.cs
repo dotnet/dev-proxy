@@ -892,6 +892,8 @@ public sealed class CrudApiPlugin(
     /// <summary>
     /// Builds the absolute URL of an item from the first getOne action, filling
     /// URL parameters from the request's route parameters and the item's properties.
+    /// A parameter maps to the property that the getOne query compares it with
+    /// (for example <c>@.id == {customer-id}</c>) or to the property with the same name.
     /// </summary>
     private string? GetItemUrl(JObject item, IDictionary<string, string> parameters)
     {
@@ -902,15 +904,19 @@ public sealed class CrudApiPlugin(
             return null;
         }
 
+        var propertiesByParameter = Regex.Matches(getOne.Query, @"@\.([A-Za-z_$][\w$-]*)\s*==\s*'?{([^}]+)}")
+            .GroupBy(m => m.Groups[2].Value, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First().Groups[1].Value, StringComparer.Ordinal);
+
         var unresolved = false;
-        var path = Regex.Replace(getOne.Url, "{([^}]+)}", m =>
+        var url = Regex.Replace(getOne.Url, "{([^}]+)}", m =>
         {
             var name = m.Groups[1].Value;
             if (parameters.TryGetValue(name.Replace('-', '_'), out var value))
             {
                 return Uri.EscapeDataString(value);
             }
-            if (item[name] is JValue { Value: not null } itemValue)
+            if (item[propertiesByParameter.GetValueOrDefault(name, name)] is JValue { Value: not null } itemValue)
             {
                 return Uri.EscapeDataString(Convert.ToString(itemValue.Value, CultureInfo.InvariantCulture) ?? string.Empty);
             }
@@ -924,22 +930,33 @@ public sealed class CrudApiPlugin(
             return null;
         }
 
-        return (Configuration.BaseUrl + path).Replace("//", "/", 8);
+        var queryIndex = url.IndexOf('?', StringComparison.Ordinal);
+        var path = queryIndex >= 0 ? url[..queryIndex] : url;
+        var queryString = queryIndex >= 0 ? url[queryIndex..] : string.Empty;
+        return (Configuration.BaseUrl + path).Replace("//", "/", 8) + queryString;
     }
 
     private void Delete(ProxyRequestArgs e, CrudApiAction action, IDictionary<string, string> parameters)
     {
         try
         {
-            if (!TryResolveQuery(action.Query, parameters, out var query) ||
-                SelectTokenSafe(query) is not JToken item)
+            JToken? item = null;
+            lock (_dataLock)
+            {
+                if (TryResolveQuery(action.Query, parameters, out var query))
+                {
+                    item = SelectTokenSafe(query);
+                    item?.Remove();
+                }
+            }
+
+            if (item is null)
             {
                 SendNotFoundResponse(e.ProxySession);
                 Logger.LogRequest($"404 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
                 return;
             }
 
-            item.Remove();
             SendEmptyResponse(HttpStatusCode.NoContent, e.ProxySession);
             Logger.LogRequest($"204 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
         }
