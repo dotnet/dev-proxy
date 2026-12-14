@@ -365,10 +365,7 @@ static async Task StoreRunSummaryAsync(RunSummary summary)
 {
     try
     {
-        PrivateFiles.EnsureDirectory(StateManager.GetConfigFolder());
-        await PrivateFiles.WriteAllTextAsync(
-            StateManager.GetRunSummaryFilePath(Environment.ProcessId),
-            JsonSerializer.Serialize(summary, ProxyUtils.JsonSerializerOptions));
+        await StateManager.StoreRunSummaryAsync(summary);
     }
     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
     {
@@ -459,6 +456,9 @@ do
     {
         // Reset the restart flag before each run
         ConfigFileWatcher.Reset();
+        // Throttling state doesn't survive a restart, so Dev Proxy can't
+        // verify expectations from the previous run anymore
+        runRecorder.DiscardPendingChecks();
         systemProxySession.BeginRun();
         // RunProxyAsync only returns after the host has fully stopped, so it's safe
         // to start a new instance. On a restart, the system proxy stays registered

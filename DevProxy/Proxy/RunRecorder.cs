@@ -175,6 +175,17 @@ public sealed class RunRecorder : IRunRecorder
         _ => 0
     };
 
+    /// <summary>
+    /// Drops expectations that weren't resolved yet, without counting them as
+    /// passed or failed, for example because the state needed to verify them
+    /// was lost on restart.
+    /// </summary>
+    public void DiscardPendingChecks()
+    {
+        ResolvePendingChecks();
+        _pendingChecks.Clear();
+    }
+
     private void ResolvePendingChecks()
     {
         var now = DateTime.Now;

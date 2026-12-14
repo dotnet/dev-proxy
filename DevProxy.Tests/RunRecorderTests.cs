@@ -2,13 +2,18 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
+using DevProxy.Abstractions.Plugins;
+using DevProxy.Abstractions.Proxy;
+using DevProxy.Abstractions.Proxy.Http;
 using DevProxy.Commands;
 using DevProxy.Plugins;
 using DevProxy.Plugins.Behavior;
 using DevProxy.Plugins.Reporters;
 using DevProxy.Plugins.Reporting;
 using DevProxy.Proxy;
+using Microsoft.Extensions.Logging.Abstractions;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using Xunit;
 
 namespace DevProxy.Tests;
@@ -100,6 +105,63 @@ public sealed class RunRecorderTests
         Assert.Equal(1, summary.Violations);
     }
 
+    [Fact]
+    public void DiscardPendingChecks_DropsUnresolvedExpectationsOnly()
+    {
+        var recorder = new RunRecorder();
+        recorder.RecordWatchedRequest();
+        recorder.ExpectCheck("RetryAfterPlugin", new object(), () => DateTime.Now.AddSeconds(-1));
+        var deadline = DateTime.Now.AddMinutes(1);
+        recorder.ExpectCheck("RetryAfterPlugin", new object(), () => deadline);
+
+        recorder.DiscardPendingChecks();
+        deadline = DateTime.Now.AddSeconds(-1);
+
+        Assert.Equal(1, recorder.GetSummary().Checks);
+    }
+
+    [Fact]
+    public async Task RetryAfterPlugin_EarlyRetryAnsweredByEarlierPlugin_RecordsViolation()
+    {
+        var recorder = new RunRecorder();
+        var plugin = new RetryAfterPlugin(
+            NullLogger<RetryAfterPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            recorder);
+        var throttler = new ThrottlerInfo("key", (_, _) => new(60, "Retry-After"), DateTime.Now.AddMinutes(1));
+        var globalData = new Dictionary<string, object>
+        {
+            [RetryAfterPlugin.ThrottledRequestsKey] = new List<ThrottlerInfo> { throttler }
+        };
+        var session = CreateSession("https://api.contoso.com/items");
+
+        // The throttled response registers the expectation
+        await plugin.BeforeResponseAsync(new(session, new ResponseState()) { GlobalData = globalData }, CancellationToken.None);
+        // A rate limiter earlier in the pipeline answers the early retry
+        await plugin.BeforeRequestAsync(new(session, new ResponseState { HasBeenSet = true }) { GlobalData = globalData }, CancellationToken.None);
+        throttler.ResetTime = DateTime.Now.AddSeconds(-1);
+
+        var summary = recorder.GetSummary();
+
+        Assert.Equal(1, summary.Checks);
+        Assert.Equal(1, summary.Violations);
+    }
+
+    private static IProxySession CreateSession(string url)
+    {
+        var request = FakeInterface<IHttpRequest>.Create(new()
+        {
+            [nameof(IHttpRequest.RequestUri)] = new Uri(url),
+            [nameof(IHttpRequest.Url)] = url,
+            [nameof(IHttpRequest.Method)] = "GET",
+        });
+        return FakeInterface<IProxySession>.Create(new()
+        {
+            [nameof(IProxySession.Request)] = request,
+            [nameof(IProxySession.SessionId)] = "1",
+        });
+    }
+
     [Theory]
     [InlineData("violations", FailOn.None, 0)]
     [InlineData("violations", FailOn.Violations, 3)]
@@ -173,4 +235,26 @@ public sealed class RunRecorderTests
 
     private static string JsonNamingPolicyCamelCase(string name) =>
         System.Text.Json.JsonNamingPolicy.CamelCase.ConvertName(name);
+}
+
+#pragma warning disable CA1852 // DispatchProxy requires an unsealed type
+internal class FakeInterface<T> : DispatchProxy where T : class
+#pragma warning restore CA1852
+{
+    private Dictionary<string, object?> _values = [];
+
+    public static T Create(Dictionary<string, object?> values)
+    {
+        var proxy = DispatchProxy.Create<T, FakeInterface<T>>();
+        ((FakeInterface<T>)(object)proxy)._values = values;
+        return proxy;
+    }
+
+    protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) =>
+        targetMethod?.Name.StartsWith("get_", StringComparison.Ordinal) == true &&
+        _values.TryGetValue(targetMethod.Name[4..], out var value)
+            ? value
+            : targetMethod?.ReturnType.IsValueType == true && targetMethod.ReturnType != typeof(void)
+                ? Activator.CreateInstance(targetMethod.ReturnType)
+                : null;
 }

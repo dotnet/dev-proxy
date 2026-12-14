@@ -10,8 +10,8 @@ using DevProxy.Abstractions.Utils;
 using DevProxy.Plugins.Models;
 using DevProxy.Plugins.Utils;
 using Microsoft.Extensions.Logging;
-using System.Collections.Concurrent;
 using System.Globalization;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -24,6 +24,9 @@ public sealed class RetryAfterPlugin(
     IRunRecorder? runRecorder = null) : BasePlugin(logger, urlsToWatch)
 {
     public static readonly string ThrottledRequestsKey = "ThrottledRequests";
+
+    // Throttlers whose Retry-After period this plugin expects the client to honor
+    private readonly ConcurrentDictionary<ThrottlerInfo, byte> _expectedThrottlers = new();
 
     public override string Name => nameof(RetryAfterPlugin);
 
@@ -38,14 +41,17 @@ public sealed class RetryAfterPlugin(
             Logger.LogRequest("URL not matched", MessageType.Skipped, new LoggingContext(e.ProxySession));
             return Task.CompletedTask;
         }
-        if (e.ResponseState.HasBeenSet)
-        {
-            Logger.LogRequest("Response already set", MessageType.Skipped, new LoggingContext(e.ProxySession));
-            return Task.CompletedTask;
-        }
         if (string.Equals(e.ProxySession.Request.Method, "OPTIONS", StringComparison.OrdinalIgnoreCase))
         {
             Logger.LogRequest("Skipping OPTIONS request", MessageType.Skipped, new LoggingContext(e.ProxySession));
+            return Task.CompletedTask;
+        }
+        if (e.ResponseState.HasBeenSet)
+        {
+            // A plugin earlier in the pipeline already answered the request,
+            // but the client still didn't wait for the Retry-After period
+            RecordEarlyRetry(e);
+            Logger.LogRequest("Response already set", MessageType.Skipped, new LoggingContext(e.ProxySession));
             return Task.CompletedTask;
         }
 
@@ -77,10 +83,36 @@ public sealed class RetryAfterPlugin(
                 throttler.ShouldThrottle(e.ProxySession.Request, throttler.ThrottlingKey).ThrottleForSeconds > 0)
             {
                 runRecorder.ExpectCheck(Name, throttler, () => throttler.ResetTime);
+                _ = _expectedThrottlers.TryAdd(throttler, 0);
             }
         }
 
         return Task.CompletedTask;
+    }
+
+    private void RecordEarlyRetry(ProxyRequestArgs e)
+    {
+        var request = e.ProxySession.Request;
+        // Only throttlers from earlier responses, because a plugin that
+        // throttled this request already added its throttler
+        foreach (var throttler in _expectedThrottlers.Keys)
+        {
+            if (throttler.ResetTime < DateTime.Now)
+            {
+                _ = _expectedThrottlers.TryRemove(throttler, out _);
+                continue;
+            }
+            if (throttler.ShouldThrottle(request, throttler.ThrottlingKey).ThrottleForSeconds > 0)
+            {
+                Logger.LogRequest(
+                    $"Calling {request.Url} before waiting for the Retry-After period. Throttling on {throttler.ThrottlingKey}.",
+                    MessageType.Violation,
+                    new LoggingContext(e.ProxySession));
+                runRecorder?.RecordViolation(Name, throttler);
+                _ = _expectedThrottlers.TryRemove(throttler, out _);
+                return;
+            }
+        }
     }
 
     private void ThrottleIfNecessary(ProxyRequestArgs e)

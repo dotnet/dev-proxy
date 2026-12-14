@@ -2,6 +2,8 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
+using DevProxy.Abstractions.Utils;
+using DevProxy.Proxy;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -76,12 +78,28 @@ internal static class StateManager
     }
 
     /// <summary>
-    /// Reads and deletes the final run summary that the instance with the
-    /// given PID stored when it exited. Returns <c>null</c> when there's none.
+    /// Stores the final run summary of the current process.
     /// </summary>
-    public static async Task<string?> TakeRunSummaryAsync(int pid, CancellationToken cancellationToken = default)
+    public static Task StoreRunSummaryAsync(RunSummary summary, CancellationToken cancellationToken = default)
     {
-        var path = GetRunSummaryFilePath(pid);
+        PrivateFiles.EnsureDirectory(GetConfigFolder());
+        var stored = new StoredRunSummary(GetCurrentProcessStartTime(), summary);
+        return PrivateFiles.WriteAllTextAsync(
+            GetRunSummaryFilePath(Environment.ProcessId),
+            JsonSerializer.Serialize(stored, ProxyUtils.JsonSerializerOptions),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Reads and deletes the final run summary that the instance described by
+    /// <paramref name="state"/> stored when it exited. Returns <c>null</c> when
+    /// there's none or when it belongs to another process that had the same PID.
+    /// </summary>
+    public static async Task<RunSummary?> TakeRunSummaryAsync(ProxyInstanceState state, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+
+        var path = GetRunSummaryFilePath(state.Pid);
         try
         {
             if (!File.Exists(path))
@@ -90,13 +108,16 @@ internal static class StateManager
             }
             var json = await File.ReadAllTextAsync(path, cancellationToken);
             DeleteFile(path);
-            return json;
+            var stored = JsonSerializer.Deserialize<StoredRunSummary>(json, ProxyUtils.JsonSerializerOptions);
+            return stored?.ProcessStartTime == state.ProcessStartTime ? stored?.Summary : null;
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
             return null;
         }
     }
+
+    private sealed record StoredRunSummary(DateTimeOffset? ProcessStartTime, RunSummary Summary);
 
     /// <summary>
     /// Deletes the final run summary stored for the given PID, if any.
