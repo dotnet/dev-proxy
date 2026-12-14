@@ -54,6 +54,10 @@ if ($Architecture) {
     Write-Host "✅ Running natively on $Architecture"
 }
 
+function Get-ProxyProcess {
+    Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }
+}
+
 $work = Join-Path ([System.IO.Path]::GetTempPath()) "devproxy-smoke-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $work | Out-Null
 # Keep the generated root certificate out of the user's profile.
@@ -63,6 +67,7 @@ $env:DEV_PROXY_CERT_PATH = Join-Path $work 'rootCert.pfx'
 $inheritedApiToken = $env:DEV_PROXY_API_TOKEN
 Remove-Item Env:DEV_PROXY_API_TOKEN -ErrorAction SilentlyContinue
 $proxyPid = $null
+$preexistingPids = $null
 $logFile = $null
 $succeeded = $false
 
@@ -122,11 +127,15 @@ try {
         validateSchemas        = $false
     } | ConvertTo-Json -Depth 10 | Set-Content $configFile
 
+    # On a startup timeout --detach reports no PID but leaves the daemon running,
+    # so remember which instances of this executable already existed.
+    $preexistingPids = @(Get-ProxyProcess | ForEach-Object Id)
     $started = & $exe --config-file $configFile --detach --output json `
         --as-system-proxy false --install-cert false --no-first-run --port 0 --api-port 0
     $startExitCode = $LASTEXITCODE
     $instance = $started |
         ForEach-Object { try { $_ | ConvertFrom-Json } catch { $null } } |
+        Where-Object { $_ -is [System.Management.Automation.PSCustomObject] } |
         ForEach-Object { $_.PSObject.Properties['data'] ? $_.data : $_ } |
         Where-Object { $_ -and ($_.PSObject.Properties['ProxyUrl'] -or $_.PSObject.Properties['proxyUrl']) } |
         Select-Object -First 1
@@ -154,6 +163,12 @@ finally {
         if ($LASTEXITCODE -ne 0) {
             # --force verifies the recorded process identity, so a reused PID isn't killed.
             & $exe stop --force --pid $proxyPid | Out-Host
+        }
+    }
+    elseif ($null -ne $preexistingPids) {
+        Get-ProxyProcess | Where-Object Id -NotIn $preexistingPids | ForEach-Object {
+            Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+            $_.WaitForExit(10000) | Out-Null
         }
     }
     if (-not $succeeded -and $logFile -and (Test-Path $logFile)) {
