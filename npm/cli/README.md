@@ -17,6 +17,8 @@ npm i -D @devproxy/cli
 npx devproxy
 ```
 
+Run `npx devproxy` only in a project that has `@devproxy/cli` installed. Elsewhere, npx downloads the unrelated `devproxy` package from npm, so use `npx @devproxy/cli` instead.
+
 Pinning Dev Proxy as a dev dependency keeps its version in your `package.json` and lockfile, so everyone on the project, your CI pipeline and your coding agents use the same version.
 
 ## Supported platforms
@@ -32,7 +34,7 @@ npm installs only the package for your platform, through optional dependencies. 
 Dev Proxy stores its certificate and state in your user profile, not in `node_modules`. Depending on its configuration, Dev Proxy can trust its root certificate and register itself as the system proxy. To run it without changing machine-wide settings, pass:
 
 ```bash
-npx devproxy --as-system-proxy false --install-cert false
+npx @devproxy/cli --as-system-proxy false --install-cert false
 ```
 
 ## Learn more

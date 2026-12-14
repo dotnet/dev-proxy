@@ -12,7 +12,7 @@ The release workflow (`.github/workflows/create-release.yml`) stages the package
 
 ```bash
 # Shim unit tests
-cd npm/cli && npm test
+npm --prefix npm/cli test
 
 # Stage packages from release zips (dev-proxy-<rid>-v<version>.zip) and smoke-test them
 node npm/scripts/stage-packages.mjs --version 4.2.0 --artifacts <folder with zips> --out npm-dist --only osx-arm64

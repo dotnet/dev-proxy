@@ -21,7 +21,7 @@ npm i -D @devproxy/cli
 npx devproxy --version
 ```
 
-With npm, use `npx devproxy` (or `npx @devproxy/cli`) wherever this skill uses `devproxy`. Don't install with `--omit=optional`; npm installs the binary for your platform as an optional dependency.
+With npm, use `npx @devproxy/cli` wherever this skill uses `devproxy`. Use `npx devproxy` only in a project that has `@devproxy/cli` installed; elsewhere npx downloads and runs the unrelated `devproxy` package from npm. Don't install with `--omit=optional`; npm installs the binary for your platform as an optional dependency.
 
 ### macOS (Homebrew — Recommended)
 
