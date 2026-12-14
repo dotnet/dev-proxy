@@ -34,6 +34,11 @@ SolidCompression=yes
 WizardStyle=modern
 OutputDir=.
 ChangesEnvironment=yes
+; MyAppArchitecture is passed on the command line for architecture-specific installers (e.g. /DMyAppArchitecture=arm64)
+#ifdef MyAppArchitecture
+ArchitecturesAllowed={#MyAppArchitecture}
+ArchitecturesInstallIn64BitMode={#MyAppArchitecture}
+#endif
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
