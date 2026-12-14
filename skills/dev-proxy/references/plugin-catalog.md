@@ -176,6 +176,8 @@ Logs OpenAI API usage metrics to CSV. No configuration properties.
 
 ## Reporting Plugins
 
+Reporting plugins run when recording stops. To record from a script or CI, see [Recording Workflow](analyze-api-usage.md#recording-workflow) and [General CI/CD Pattern](ci-cd-integration.md#general-cicd-pattern).
+
 ### ExecutionSummaryPlugin
 
 | Property | Default | Description |
