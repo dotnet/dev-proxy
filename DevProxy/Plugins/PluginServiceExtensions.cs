@@ -168,10 +168,7 @@ static class PluginServiceExtensions
 
         if (!options.Discover && DevProxyCommand.IsRootCommand)
         {
-            foreach (var (index, message) in PluginOrderLint.GetWarnings(enabledPlugins))
-            {
-                logger.LogWarning("plugins[{Index}]: {Message}", index, message);
-            }
+            PluginOrderLint.LogWarnings(logger, enabledPlugins);
         }
 
         _ = services.AddSingleton<ISet<UrlToWatch>>(globallyWatchedUrls.ToHashSet());

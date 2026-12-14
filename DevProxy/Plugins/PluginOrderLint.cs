@@ -2,39 +2,36 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
+using Microsoft.Extensions.Logging;
+
 namespace DevProxy.Plugins;
 
 /// <summary>
-/// Finds plugin orders that keep plugins from verifying or reporting on a run.
+/// Finds plugin orders that keep first-party plugins from verifying or
+/// reporting on a run. Used both at startup and by <c>config validate</c>.
 /// </summary>
 static class PluginOrderLint
 {
     internal readonly record struct PluginInfo(int Index, string Name, Type? Type);
 
+    // Returns a warning when the plugin at the given position of the enabled
+    // plugins is out of order, otherwise null
+    private delegate string? Rule(IReadOnlyList<PluginInfo> plugins, int position);
+
     private const string RetryAfterPluginName = "RetryAfterPlugin";
     private const string BaseReporterTypeName = "DevProxy.Plugins.Reporters.BaseReporter";
     private const string BaseReportingPluginTypeName = "DevProxy.Abstractions.Plugins.BaseReportingPlugin";
 
-    // Built-in plugins that respond to requests before they reach the server
-    private static readonly HashSet<string> _respondingPlugins = new(StringComparer.Ordinal)
-    {
-        "AuthPlugin",
-        "CrudApiPlugin",
-        "EntraMockResponsePlugin",
-        "GenericRandomErrorPlugin",
-        "GraphMockResponsePlugin",
-        "GraphRandomErrorPlugin",
-        "LanguageModelRateLimitingPlugin",
-        "MockResponsePlugin",
-        "OpenAIMockResponsePlugin",
-        "OpenApiMockResponsePlugin",
-        "RateLimitingPlugin"
-    };
+    private static readonly Rule[] _rules =
+    [
+        RetryAfterPluginFirst,
+        ReportersAfterReportingPlugins
+    ];
 
     /// <summary>
     /// Returns a warning for each enabled plugin whose position keeps it, or
-    /// another plugin, from doing its job. <paramref name="plugins"/> must be
-    /// in configuration order.
+    /// another plugin, from doing its job. <paramref name="plugins"/> must
+    /// contain the enabled plugins in configuration order.
     /// </summary>
     internal static IEnumerable<(int Index, string Message)> GetWarnings(IReadOnlyList<PluginInfo> plugins)
     {
@@ -42,26 +39,45 @@ static class PluginOrderLint
 
         for (var i = 0; i < plugins.Count; i++)
         {
-            var plugin = plugins[i];
-
-            if (plugin.Name == RetryAfterPluginName)
+            foreach (var rule in _rules)
             {
-                var responder = plugins.Take(i).FirstOrDefault(p => _respondingPlugins.Contains(p.Name));
-                if (responder.Name is not null)
+                if (rule(plugins, i) is { } message)
                 {
-                    yield return (plugin.Index, $"{RetryAfterPluginName} comes after {responder.Name}. {RetryAfterPluginName} skips requests that a plugin before it already responded to, so it can't check if your app waits for the Retry-After period. Move {RetryAfterPluginName} before {responder.Name}.");
-                }
-            }
-
-            if (IsSubclassOf(plugin.Type, BaseReporterTypeName))
-            {
-                var producer = plugins.Skip(i + 1).FirstOrDefault(p => IsSubclassOf(p.Type, BaseReportingPluginTypeName));
-                if (producer.Name is not null)
-                {
-                    yield return (plugin.Index, $"{plugin.Name} comes before {producer.Name}. Reporters only write reports from plugins before them, so the report from {producer.Name} will be missing. Move reporters to the end of the plugins list.");
+                    yield return (plugins[i].Index, message);
                 }
             }
         }
+    }
+
+    internal static void LogWarnings(ILogger logger, IReadOnlyList<PluginInfo> plugins)
+    {
+        ArgumentNullException.ThrowIfNull(logger);
+
+        foreach (var (index, message) in GetWarnings(plugins))
+        {
+            logger.LogWarning("plugins[{Index}]: {Message}", index, message);
+        }
+    }
+
+    // RetryAfterPlugin checks for early retries when a request arrives. A
+    // plugin before it can delay a request, and if the client cancels the
+    // request meanwhile, or the plugin fails, RetryAfterPlugin never checks it.
+    private static string? RetryAfterPluginFirst(IReadOnlyList<PluginInfo> plugins, int position) =>
+        position > 0 && plugins[position].Name == RetryAfterPluginName
+            ? $"{RetryAfterPluginName} comes after {plugins[0].Name}. Plugins before {RetryAfterPluginName} can delay, answer or fail requests before it checks them, so an early retry can go unnoticed and the run verdict can report a false pass. Move {RetryAfterPluginName} to the top of the plugins list."
+            : null;
+
+    private static string? ReportersAfterReportingPlugins(IReadOnlyList<PluginInfo> plugins, int position)
+    {
+        var plugin = plugins[position];
+        if (!IsSubclassOf(plugin.Type, BaseReporterTypeName))
+        {
+            return null;
+        }
+        var producer = plugins.Skip(position + 1).FirstOrDefault(p => IsSubclassOf(p.Type, BaseReportingPluginTypeName));
+        return producer.Name is not null
+            ? $"{plugin.Name} comes before {producer.Name}. Reporters only write reports from plugins before them, so the report from {producer.Name} will be missing. Move reporters to the end of the plugins list."
+            : null;
     }
 
     // Compare by name because plugins load in their own load context

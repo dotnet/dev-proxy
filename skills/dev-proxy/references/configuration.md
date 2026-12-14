@@ -192,7 +192,9 @@ With `--output json`, the summary is a JSONL record:
 
 `devproxy stop` includes the summary of each instance it stops in its output and exits with the summary's exit code. `GET /proxy/summary` returns the summary while Dev Proxy runs.
 
-`devproxy config validate` and startup warn about plugin orders that keep plugins from checking or reporting, such as `RetryAfterPlugin` after a plugin that responds to requests, or a reporter before a plugin that produces a report.
+Put `RetryAfterPlugin` first in the plugins list. It checks for early retries when a request arrives, so a plugin before it, such as `LatencyPlugin`, can delay a request that the client then cancels, or fail it, before `RetryAfterPlugin` sees it. The early retry goes unnoticed and the verdict can report a false pass.
+
+`devproxy config validate` and startup warn about plugin orders that keep plugins from checking or reporting: `RetryAfterPlugin` that isn't the first enabled plugin, or a reporter before a plugin that produces a report.
 
 ## API Authentication and Binding
 

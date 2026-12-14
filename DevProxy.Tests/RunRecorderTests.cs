@@ -11,6 +11,7 @@ using DevProxy.Plugins.Behavior;
 using DevProxy.Plugins.Reporters;
 using DevProxy.Plugins.Reporting;
 using DevProxy.Proxy;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Globalization;
 using System.Reflection;
@@ -459,17 +460,37 @@ public sealed class RunRecorderTests
         Assert.Equal(expected, properties);
     }
 
-    [Fact]
-    public void PluginOrderLint_RetryAfterAfterRespondingPlugin_Warns()
+    [Theory]
+    [InlineData("GenericRandomErrorPlugin")]
+    [InlineData("LatencyPlugin")]
+    [InlineData("LanguageModelFailurePlugin")]
+    public void PluginOrderLint_RetryAfterNotFirst_Warns(string firstPlugin)
     {
         var warning = Assert.Single(PluginOrderLint.GetWarnings(
         [
-            new(0, "GenericRandomErrorPlugin", null),
-            new(1, "RetryAfterPlugin", typeof(RetryAfterPlugin))
+            new(0, firstPlugin, null),
+            new(2, "RetryAfterPlugin", typeof(RetryAfterPlugin))
         ]));
 
-        Assert.Equal(1, warning.Index);
-        Assert.Contains("GenericRandomErrorPlugin", warning.Message, StringComparison.Ordinal);
+        Assert.Equal(2, warning.Index);
+        Assert.Contains(firstPlugin, warning.Message, StringComparison.Ordinal);
+        Assert.Contains("false pass", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PluginOrderLint_LogWarnings_LogsEachWarningWithItsIndex()
+    {
+        var logger = new CapturingLogger();
+
+        PluginOrderLint.LogWarnings(logger,
+        [
+            new(0, "LatencyPlugin", null),
+            new(1, "RetryAfterPlugin", typeof(RetryAfterPlugin))
+        ]);
+
+        var (level, message) = Assert.Single(logger.Entries);
+        Assert.Equal(LogLevel.Warning, level);
+        Assert.StartsWith("plugins[1]: RetryAfterPlugin comes after LatencyPlugin.", message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -497,12 +518,24 @@ public sealed class RunRecorderTests
         ]));
 
     [Fact]
-    public void PluginOrderLint_RequestRewritingPluginBeforeRetryAfter_DoesNotWarn() =>
+    public void PluginOrderLint_DisabledPluginBeforeRetryAfter_DoesNotWarn() =>
         Assert.Empty(PluginOrderLint.GetWarnings(
         [
-            new(0, "LanguageModelFailurePlugin", null),
-            new(1, "RetryAfterPlugin", typeof(RetryAfterPlugin))
+            new(1, "RetryAfterPlugin", typeof(RetryAfterPlugin)),
+            new(2, "GenericRandomErrorPlugin", null)
         ]));
+
+    private sealed class CapturingLogger : ILogger
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Entries.Add((logLevel, formatter(state, exception)));
+    }
 
     private static string JsonNamingPolicyCamelCase(string name) =>
         System.Text.Json.JsonNamingPolicy.CamelCase.ConvertName(name);
