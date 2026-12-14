@@ -31,9 +31,9 @@ Identify the user's scenario and load the corresponding reference file for detai
 
 ### Mock API Responses
 
-Return predefined responses, simulate CRUD APIs, mock MCP servers, or simulate authentication.
+Return predefined responses, simulate CRUD APIs, mock MCP servers, simulate authentication, or simulate an OAuth 2.0 / OpenID Connect provider.
 
-**Plugins:** `MockResponsePlugin`, `CrudApiPlugin`, `GraphMockResponsePlugin`, `MockStdioResponsePlugin`, `AuthPlugin`
+**Plugins:** `MockResponsePlugin`, `CrudApiPlugin`, `GraphMockResponsePlugin`, `MockStdioResponsePlugin`, `AuthPlugin`, `OAuthProviderMockPlugin`
 
 STOP — Read [references/mock-api-responses.md](references/mock-api-responses.md) for mock file structure, matching rules, dynamic responses, CRUD API definitions, STDIO mocks, and auth simulation.
 
@@ -109,7 +109,7 @@ A quick reference. All configuration details are in [references/configuration.md
 
 1. `RetryAfterPlugin` first (when simulating throttling)
 2. `LatencyPlugin` before mock/error plugins
-3. `AuthPlugin` before mock plugins
+3. `OAuthProviderMockPlugin` before `AuthPlugin`, `AuthPlugin` before mock plugins
 4. Response-simulating plugins (mocks, errors)
 5. Reporting plugins
 6. Reporters last (`MarkdownReporter`, `JsonReporter`, `PlainTextReporter`)

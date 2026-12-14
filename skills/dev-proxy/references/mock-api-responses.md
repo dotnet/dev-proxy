@@ -11,6 +11,7 @@ Dev Proxy provides multiple plugins for mocking API responses — from simple pr
 | Microsoft Graph responses | `GraphMockResponsePlugin` | Graph-specific mocking with batch support |
 | MCP server / STDIO responses | `MockStdioResponsePlugin` | Mock AI agent tools communicating via stdin/stdout |
 | Simulate auth requirements | `AuthPlugin` | Test API key or OAuth2 flows |
+| Simulate an OAuth 2.0 / OpenID Connect provider | `OAuthProviderMockPlugin` | Sign in and get tokens without a real identity provider |
 
 ## MockResponsePlugin
 
@@ -412,6 +413,121 @@ Parameter locations: `header`, `query`, `cookie`. Multiple parameters checked �
 ```
 
 Leave properties empty to skip validation for that claim.
+
+## OAuthProviderMockPlugin
+
+Simulates an OAuth 2.0 / OpenID Connect provider so apps can sign in and get tokens without a real tenant, network access, or secrets. Serves discovery (`/.well-known/openid-configuration`), JWKS, authorize, token, userinfo and revocation endpoints. Supports the client credentials, authorization code with PKCE (`S256` and `plain`) and refresh token grants. The authorize endpoint signs in immediately and redirects back with a code (no login UI).
+
+Tokens are JWTs signed with an RSA key (RS256). Only the public key is published in JWKS, so standard client libraries validate tokens with signature validation on. Without `signingKeyFile`, Dev Proxy generates a new key on each start.
+
+Add all provider endpoints to `urlsToWatch`; the plugin warns about endpoints it can't intercept.
+
+### Generic provider
+
+```json
+{
+  "plugins": [
+    {
+      "name": "OAuthProviderMockPlugin",
+      "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
+      "configSection": "oauthProvider"
+    }
+  ],
+  "urlsToWatch": ["https://login.contoso.com/*"],
+  "oauthProvider": {
+    "issuer": "https://login.contoso.com",
+    "audience": "api://contoso-api",
+    "claims": { "roles": "admin" },
+    "users": [
+      { "sub": "alice", "name": "Alice", "email": "alice@contoso.com" },
+      { "sub": "bob", "name": "Bob", "email": "bob@contoso.com" }
+    ]
+  }
+}
+```
+
+Point your app's authority / issuer at `https://login.contoso.com`. Endpoints: `/authorize`, `/token`, `/userinfo`, `/.well-known/jwks.json`, `/revoke`. The first user signs in unless the authorization request has a `login_hint` matching a user's `sub`, `email` or `preferred_username`. Without `users`, Dev Proxy signs in a default `dev-proxy-user`.
+
+### Presets
+
+`preset` sets endpoint paths and provider quirks on top of one implementation. Override any endpoint with `authorizationEndpoint`, `tokenEndpoint`, `userinfoEndpoint`, `jwksUri` or `revocationEndpoint` (relative to the issuer, or absolute).
+
+| Preset | Issuer | Endpoints |
+|--------|--------|-----------|
+| `generic` (default) | required | `/authorize`, `/token`, `/userinfo`, `/.well-known/jwks.json`, `/revoke` |
+| `auth0` | required, e.g. `https://contoso.auth0.com` | `/authorize`, `/oauth/token`, `/userinfo`, `/.well-known/jwks.json`, `/oauth/revoke` |
+| `okta` | required, e.g. `https://contoso.okta.com/oauth2/default` | `/v1/authorize`, `/v1/token`, `/v1/userinfo`, `/v1/keys`, `/v1/revoke` |
+| `google` | `https://accounts.google.com` | Google's real endpoint URLs on `accounts.google.com`, `oauth2.googleapis.com`, `openidconnect.googleapis.com` and `www.googleapis.com` |
+| `github` | `https://github.com` | `https://github.com/login/oauth/authorize`, `https://github.com/login/oauth/access_token`, `https://api.github.com/user`. Token responses are form-encoded unless the request has `Accept: application/json` |
+
+Example with the Auth0 preset:
+
+```json
+{
+  "urlsToWatch": ["https://contoso.auth0.com/*"],
+  "oauthProvider": {
+    "preset": "auth0",
+    "issuer": "https://contoso.auth0.com/",
+    "audience": "https://api.contoso.com",
+    "clients": [
+      { "clientId": "spa-client", "redirectUris": ["http://localhost:3000/callback"] },
+      { "clientId": "daemon", "clientSecret": "daemon-secret" }
+    ]
+  }
+}
+```
+
+Without `clients`, any client ID and secret is accepted. With `clients`, unknown clients and wrong secrets get `invalid_client`, and unregistered redirect URIs are rejected.
+
+### Config
+
+| Property | Default | Description |
+|----------|---------|-------------|
+| `preset` | `generic` | `generic`, `auth0`, `okta`, `google` or `github` |
+| `issuer` | from preset | Issuer URL. Required for `generic`, `auth0` and `okta` |
+| `audience` | request `audience`/`resource` or client ID | `aud` claim of access tokens |
+| `claims` | — | Extra access token claims |
+| `clients` | — (accept any) | `clientId`, `clientSecret` (omit for public clients), `redirectUris` |
+| `users` | `dev-proxy-user` | Claims for each user; each must have `sub` |
+| `accessTokenLifetimeSeconds` | `3600` | Access token lifetime |
+| `signingKeyFile` | — (new key each start) | PEM RSA private key, created if missing. Relative to the config file. Don't commit it |
+| `issueExpiredTokens` | `false` | Issue access tokens that are already expired |
+| `rejectRefreshTokens` | `false` | Fail every refresh with `invalid_grant` |
+
+### Validate the tokens with AuthPlugin
+
+Place `OAuthProviderMockPlugin` **before** `AuthPlugin` and set `metadataUrl` to the simulated discovery URL. AuthPlugin uses the simulated provider's keys directly, without fetching metadata over the network:
+
+```json
+{
+  "plugins": [
+    { "name": "OAuthProviderMockPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "oauthProvider" },
+    { "name": "AuthPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "auth" },
+    { "name": "MockResponsePlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "mocks" }
+  ],
+  "urlsToWatch": ["https://login.contoso.com/*", "https://api.contoso.com/*"],
+  "oauthProvider": { "issuer": "https://login.contoso.com", "audience": "api://contoso-api" },
+  "auth": {
+    "type": "oauth2",
+    "oauth2": {
+      "metadataUrl": "https://login.contoso.com/.well-known/openid-configuration",
+      "issuer": "https://login.contoso.com",
+      "allowedAudiences": ["api://contoso-api"],
+      "validateLifetime": true
+    }
+  }
+}
+```
+
+Because `OAuthProviderMockPlugin` answers provider requests first, AuthPlugin doesn't require tokens on the provider's endpoints.
+
+### Failure modes
+
+- **Expired tokens:** `"issueExpiredTokens": true`
+- **Refresh failures:** `"rejectRefreshTokens": true` returns `invalid_grant`
+- **Slow token endpoint:** add `LatencyPlugin` before `OAuthProviderMockPlugin`, with plugin-level `urlsToWatch` limited to the token endpoint
+- **Provider outage:** add `GenericRandomErrorPlugin` scoped to the provider's endpoints
 
 ## GraphMockResponsePlugin
 
