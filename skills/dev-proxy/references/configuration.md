@@ -46,6 +46,28 @@ A configuration file follows a specific property order: `$schema`, then `plugins
 - File paths in Dev Proxy configuration files are relative to the file where they are defined, unless they start with `~/` (or `~\` on Windows), which expands to the user's home directory.
 - Configuration hot-reloads on file save (v2.1.0+) — no restart needed. Works for both the main config and plugin-specific files.
 
+## Composing Configs
+
+To simulate several APIs in one project, keep a config per API and compose them in the root config with `include`:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.1.0/rc.schema.json",
+  "include": [
+    "./github/devproxyrc.json",
+    "./stripe/devproxyrc.json"
+  ],
+  "logLevel": "information"
+}
+```
+
+- Each included config keeps its own `plugins`, `urlsToWatch`, and plugin config sections. Its plugins only watch the URLs from that file (or their own plugin-level `urlsToWatch`), so the same plugin can have different settings per API.
+- Relative paths (plugin paths, mock and error files, and so on) resolve relative to the included file.
+- Plugins from included configs run first, in include order, followed by the root config's plugins. `--urls-to-watch` replaces only the root config's URLs.
+- Global settings like `logLevel` or `port` merge from included configs. The root config overrides them. If two included configs set a global setting to different values, Dev Proxy reports a conflict naming both files; set the value in the root config to resolve it.
+- The root config doesn't need its own `plugins`. Included configs can't include other configs.
+- Dev Proxy watches included configs and reloads when they change. `devproxy config validate` validates each included config and reports the file an error comes from.
+
 ## Environment Variable Placeholders
 
 Reference environment variables in config files and plugin data files (mocks, CRUD API definitions and data, error responses, OpenAPI specs used by MinimalPermissions plugins, and so on) with `${VAR_NAME}`. `${env:VAR_NAME}` works too and also accepts names with characters like `(`, `-`, or `.`, for example `${env:ProgramFiles(x86)}`. Dev Proxy resolves placeholders when it loads the file.

@@ -8,13 +8,15 @@ namespace DevProxy.Proxy;
 
 sealed class ConfigFileWatcher(
     IProxyConfiguration proxyConfiguration,
+    IConfigurationRoot configuration,
     IHostApplicationLifetime hostApplicationLifetime,
     ILogger<ConfigFileWatcher> logger) : IHostedService, IDisposable
 {
     private readonly IProxyConfiguration _proxyConfiguration = proxyConfiguration;
+    private readonly IConfigurationRoot _configuration = configuration;
     private readonly IHostApplicationLifetime _hostApplicationLifetime = hostApplicationLifetime;
     private readonly ILogger<ConfigFileWatcher> _logger = logger;
-    private FileSystemWatcher? _watcher;
+    private readonly List<FileSystemWatcher> _watchers = [];
     private DateTime _lastReloadTime = DateTime.MinValue;
     private static readonly TimeSpan _debounceInterval = TimeSpan.FromMilliseconds(500);
 
@@ -43,24 +45,23 @@ sealed class ConfigFileWatcher(
             return Task.CompletedTask;
         }
 
-        var directory = Path.GetDirectoryName(configFilePath);
-        var fileName = Path.GetFileName(configFilePath);
+        WatchFile(configFilePath);
 
-        if (string.IsNullOrEmpty(directory))
+        // Changes to included config files also require a restart
+        if (ConfigComposition.HasIncludes(_configuration))
         {
-            _logger.LogWarning("Could not determine configuration file directory, hot reload disabled");
-            return Task.CompletedTask;
+            try
+            {
+                foreach (var includedFile in ConfigComposition.GetIncludePaths(_configuration, configFilePath))
+                {
+                    WatchFile(includedFile);
+                }
+            }
+            catch (InvalidOperationException ex)
+            {
+                _logger.LogWarning("Unable to watch included configuration files: {Error}", ex.Message);
+            }
         }
-
-        _watcher = new FileSystemWatcher(directory, fileName)
-        {
-            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size,
-            EnableRaisingEvents = true
-        };
-
-        _watcher.Changed += OnConfigFileChanged;
-
-        _logger.LogDebug("Watching configuration file for changes: {ConfigFile}", configFilePath);
 
         return Task.CompletedTask;
     }
@@ -88,16 +89,36 @@ sealed class ConfigFileWatcher(
         }
     }
 
-    private void DisposeWatcher()
+    private void WatchFile(string filePath)
     {
-        var watcher = _watcher;
-        if (watcher is null)
+        var directory = Path.GetDirectoryName(filePath);
+        var fileName = Path.GetFileName(filePath);
+
+        if (string.IsNullOrEmpty(directory))
         {
+            _logger.LogWarning("Could not determine the directory of configuration file {ConfigFile}, hot reload disabled for it", filePath);
             return;
         }
 
-        _watcher = null;
-        watcher.Dispose();
+        var watcher = new FileSystemWatcher(directory, fileName)
+        {
+            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size,
+            EnableRaisingEvents = true
+        };
+
+        watcher.Changed += OnConfigFileChanged;
+        _watchers.Add(watcher);
+
+        _logger.LogDebug("Watching configuration file for changes: {ConfigFile}", filePath);
+    }
+
+    private void DisposeWatcher()
+    {
+        foreach (var watcher in _watchers)
+        {
+            watcher.Dispose();
+        }
+        _watchers.Clear();
     }
 
     public Task StopAsync(CancellationToken cancellationToken)

@@ -1,0 +1,229 @@
+// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the MIT license.
+// See the LICENSE file in the project root for more information.
+
+using DevProxy.Abstractions.Utils;
+using Microsoft.Extensions.Configuration.Memory;
+
+namespace DevProxy.Proxy;
+
+/// <summary>
+/// A config file included by the root config file through its <c>include</c> property.
+/// </summary>
+sealed record IncludedConfig(string FilePath, IConfigurationRoot Configuration);
+
+/// <summary>
+/// Two included config files that set the same global setting to different values.
+/// </summary>
+sealed record IncludedSettingConflict(string Setting, string FirstSource, string SecondSource)
+{
+    public string Message =>
+        $"Setting '{Setting}' has different values in included config files '{FirstSource}' and '{SecondSource}'. Set '{Setting}' in the root config file to choose the value to use.";
+}
+
+/// <summary>
+/// Composes the root config file with the config files it includes.
+/// Each included config keeps its own plugins, URLs to watch and plugin
+/// config sections. Global settings from included configs are merged and
+/// settings defined in the root config file take precedence.
+/// </summary>
+static class ConfigComposition
+{
+    internal const string IncludeKey = "include";
+
+    private static readonly HashSet<string> _nonGlobalKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "$schema",
+        "plugins",
+        "urlsToWatch",
+        IncludeKey
+    };
+
+    // Global settings that contain paths relative to the config file that defines them
+    private static readonly HashSet<string> _pathSettings = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "reportsFolder"
+    };
+
+    internal static bool HasIncludes(IConfiguration configuration) =>
+        configuration.GetSection(IncludeKey).Exists();
+
+    /// <summary>
+    /// Returns the full paths of the config files included by the root config file.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The include list is invalid.</exception>
+    internal static List<string> GetIncludePaths(IConfiguration configuration, string rootConfigFile)
+    {
+        var section = configuration.GetSection(IncludeKey);
+        if (!section.Exists())
+        {
+            return [];
+        }
+
+        if (section.Value is not null)
+        {
+            throw new InvalidOperationException($"The '{IncludeKey}' property in '{rootConfigFile}' must be an array of config file paths.");
+        }
+
+        var comparer = OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+        var rootFullPath = Path.GetFullPath(rootConfigFile);
+        var seen = new HashSet<string>(comparer);
+        var paths = new List<string>();
+        foreach (var entry in section.GetChildren())
+        {
+            var value = entry.Value;
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                throw new InvalidOperationException($"The '{IncludeKey}' property in '{rootConfigFile}' contains an empty path.");
+            }
+
+            var fullPath = ProxyUtils.GetFullPath(value.Replace('\\', Path.DirectorySeparatorChar), rootFullPath);
+            if (comparer.Equals(fullPath, rootFullPath))
+            {
+                throw new InvalidOperationException($"Config file '{rootConfigFile}' can't include itself.");
+            }
+            if (!seen.Add(fullPath))
+            {
+                throw new InvalidOperationException($"Config file '{fullPath}' is included more than once in '{rootConfigFile}'.");
+            }
+            if (!File.Exists(fullPath))
+            {
+                throw new InvalidOperationException($"Included config file '{value}' not found. Resolved path: '{fullPath}'.");
+            }
+
+            paths.Add(fullPath);
+        }
+
+        return paths;
+    }
+
+    /// <summary>
+    /// Loads a config file included by the root config file.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The included config file includes other config files.</exception>
+    internal static IncludedConfig LoadInclude(string filePath, IReadOnlyDictionary<string, string>? environmentVariables)
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddConfigFile(filePath, optional: false, reloadOnChange: false, environmentVariables: environmentVariables)
+            .Build();
+
+        if (HasIncludes(configuration))
+        {
+            throw new InvalidOperationException($"Included config file '{filePath}' can't include other config files. Add all includes to the root config file.");
+        }
+
+        return new(filePath, configuration);
+    }
+
+    /// <summary>
+    /// Loads all config files included by the root config file.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">An include is invalid.</exception>
+    internal static List<IncludedConfig> LoadIncludes(IConfiguration configuration, string rootConfigFile, IReadOnlyDictionary<string, string>? environmentVariables) =>
+        [.. GetIncludePaths(configuration, rootConfigFile).Select(p => LoadInclude(p, environmentVariables))];
+
+    /// <summary>
+    /// Merges the global settings of the included config files. Settings that the
+    /// root config file defines are skipped because the root config wins. Settings
+    /// that different included configs define with different values are reported
+    /// as conflicts.
+    /// </summary>
+    internal static Dictionary<string, string?> MergeGlobalSettings(
+        IConfiguration rootConfiguration,
+        IEnumerable<IncludedConfig> includes,
+        out List<IncludedSettingConflict> conflicts)
+    {
+        conflicts = [];
+        var merged = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        var settingSources = new Dictionary<string, (string Source, Dictionary<string, string> Values)>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var include in includes)
+        {
+            var pluginSections = GetPluginConfigSections(include.Configuration);
+            foreach (var setting in include.Configuration.GetChildren())
+            {
+                if (_nonGlobalKeys.Contains(setting.Key) ||
+                    pluginSections.Contains(setting.Key) ||
+                    rootConfiguration.GetSection(setting.Key).Exists())
+                {
+                    continue;
+                }
+
+                var values = GetLeafValues(setting, include.FilePath);
+                if (settingSources.TryGetValue(setting.Key, out var existing))
+                {
+                    if (!AreEqual(existing.Values, values))
+                    {
+                        conflicts.Add(new(setting.Key, existing.Source, include.FilePath));
+                    }
+                    continue;
+                }
+
+                settingSources[setting.Key] = (include.FilePath, values);
+                foreach (var (key, value) in values)
+                {
+                    merged[key] = value;
+                }
+            }
+        }
+
+        return merged;
+    }
+
+    /// <summary>
+    /// Adds global settings from the config files included by the root config
+    /// file to the configuration with a lower priority than the root config file.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The includes are invalid or conflict.</exception>
+    internal static void AddIncludedGlobalSettings(ConfigurationManager configuration, string rootConfigFile, IReadOnlyDictionary<string, string>? environmentVariables)
+    {
+        if (!HasIncludes(configuration))
+        {
+            return;
+        }
+
+        var includes = LoadIncludes(configuration, rootConfigFile, environmentVariables);
+        var settings = MergeGlobalSettings(configuration, includes, out var conflicts);
+        if (conflicts.Count > 0)
+        {
+            throw new InvalidOperationException(string.Join(Environment.NewLine, conflicts.Select(c => c.Message)));
+        }
+
+        if (settings.Count > 0)
+        {
+            configuration.Sources.Insert(0, new MemoryConfigurationSource { InitialData = settings });
+        }
+    }
+
+    internal static HashSet<string> GetPluginConfigSections(IConfiguration configuration) =>
+        configuration.GetSection("plugins").GetChildren()
+            .Select(p => p["configSection"])
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private static Dictionary<string, string> GetLeafValues(IConfigurationSection setting, string configFile)
+    {
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (setting.Value is not null)
+        {
+            values[setting.Path] = _pathSettings.Contains(setting.Key)
+                ? ProxyUtils.GetFullPath(setting.Value, configFile)
+                : setting.Value;
+            return values;
+        }
+
+        foreach (var (key, value) in setting.AsEnumerable())
+        {
+            if (value is not null)
+            {
+                values[key] = value;
+            }
+        }
+        return values;
+    }
+
+    private static bool AreEqual(Dictionary<string, string> first, Dictionary<string, string> second) =>
+        first.Count == second.Count &&
+        first.All(kvp => second.TryGetValue(kvp.Key, out var value) && string.Equals(kvp.Value, value, StringComparison.Ordinal));
+}

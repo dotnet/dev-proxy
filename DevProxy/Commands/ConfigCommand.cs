@@ -7,6 +7,7 @@ using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Utils;
 using DevProxy.Logging;
 using DevProxy.Plugins;
+using DevProxy.Proxy;
 using System.CommandLine;
 using System.CommandLine.Parsing;
 using System.Diagnostics;
@@ -603,13 +604,63 @@ sealed class ConfigCommand : Command
             return 2;
         }
 
+        var (configJson, configDoc, readError) = await ReadConfigFileAsync(resolvedConfigFile, cancellationToken);
+        if (readError is not null)
+        {
+            errors.Add(readError);
+            WriteResults(isJsonOutput, resolvedConfigFile, errors, warnings, pluginNames, urlPatterns, logger);
+            return 2;
+        }
+
+        using (configDoc)
+        {
+            // The configuration with resolved environment placeholders, which
+            // is what the proxy uses at startup. Null if it can't be loaded.
+            IConfiguration? configuration = null;
+            try
+            {
+                configuration = new ConfigurationBuilder().AddConfigFile(resolvedConfigFile).Build();
+            }
+            catch (Exception ex) when (ex is FormatException or InvalidDataException or YamlException)
+            {
+                errors.Add(new("configFile", $"Invalid configuration: {ex.Message}"));
+            }
+
+            var hasIncludes = TryGetPropertyIgnoreCase(configDoc!.RootElement, ConfigComposition.IncludeKey, out _);
+            var hasEnabledPlugins = false;
+            if (hasIncludes && configuration is not null)
+            {
+                hasEnabledPlugins = await ValidateIncludesAsync(
+                    configuration, resolvedConfigFile, httpClient, logger, errors, warnings, pluginNames, urlPatterns, cancellationToken);
+            }
+
+            hasEnabledPlugins |= await ValidateConfigFileAsync(
+                configJson!, configDoc.RootElement, configuration, resolvedConfigFile, null, hasIncludes,
+                httpClient, logger, errors, warnings, pluginNames, urlPatterns, cancellationToken);
+
+            if (!hasEnabledPlugins && !errors.Any(e => e.Path == "plugins" && e.Source is null))
+            {
+                errors.Add(new("plugins", "No enabled plugins found"));
+            }
+        }
+
+        var isConfigValid = errors.Count == 0;
+        WriteResults(isJsonOutput, resolvedConfigFile, errors, warnings, pluginNames, urlPatterns, logger);
+        return isConfigValid ? 0 : 2;
+    }
+
+    private static async Task<(string? Json, JsonDocument? Document, ValidationMessage? Error)> ReadConfigFileAsync(
+        string configFile,
+        CancellationToken cancellationToken,
+        string? source = null)
+    {
         string configJson;
         JsonDocument configDoc;
         try
         {
-            var configText = await File.ReadAllTextAsync(resolvedConfigFile, cancellationToken);
+            var configText = await File.ReadAllTextAsync(configFile, cancellationToken);
 
-            if (ProxyYaml.IsYamlFile(resolvedConfigFile))
+            if (ProxyYaml.IsYamlFile(configFile))
             {
                 if (!ProxyYaml.TryConvertYamlToJson(configText, out var converted, out var yamlError))
                 {
@@ -626,114 +677,199 @@ sealed class ConfigCommand : Command
         }
         catch (JsonException ex)
         {
-            errors.Add(new("configFile", $"Invalid configuration: {ex.Message}"));
-            WriteResults(isJsonOutput, resolvedConfigFile, errors, warnings, pluginNames, urlPatterns, logger);
-            return 2;
+            return (null, null, new("configFile", $"Invalid configuration: {ex.Message}", source));
         }
         catch (YamlException ex)
         {
-            errors.Add(new("configFile", $"Invalid YAML: {ex.Message}"));
-            WriteResults(isJsonOutput, resolvedConfigFile, errors, warnings, pluginNames, urlPatterns, logger);
-            return 2;
+            return (null, null, new("configFile", $"Invalid YAML: {ex.Message}", source));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            errors.Add(new("configFile", $"Could not read configuration file: {ex.Message}"));
-            WriteResults(isJsonOutput, resolvedConfigFile, errors, warnings, pluginNames, urlPatterns, logger);
-            return 2;
+            return (null, null, new("configFile", $"Could not read configuration file: {ex.Message}", source));
         }
 
-        using (configDoc)
+        if (configDoc.RootElement.ValueKind != JsonValueKind.Object)
         {
-            if (configDoc.RootElement.ValueKind != JsonValueKind.Object)
+            var kind = configDoc.RootElement.ValueKind;
+            configDoc.Dispose();
+            return (null, null, new("configFile", $"Expected the configuration to be an object but got {kind}", source));
+        }
+
+        return (configJson, configDoc, null);
+    }
+
+    /// <summary>
+    /// Validates the config files included by the root config file the same
+    /// way as the root config file and reports conflicting global settings.
+    /// Messages about included files contain the path of the included file.
+    /// </summary>
+    /// <returns>True if any included config file has enabled plugins.</returns>
+    private static async Task<bool> ValidateIncludesAsync(
+        IConfiguration rootConfiguration,
+        string rootConfigFile,
+        HttpClient httpClient,
+        ILogger logger,
+        List<ValidationMessage> errors,
+        List<ValidationMessage> warnings,
+        List<string> pluginNames,
+        List<string> urlPatterns,
+        CancellationToken cancellationToken)
+    {
+        List<string> includePaths;
+        try
+        {
+            includePaths = ConfigComposition.GetIncludePaths(rootConfiguration, rootConfigFile);
+        }
+        catch (InvalidOperationException ex)
+        {
+            errors.Add(new(ConfigComposition.IncludeKey, ex.Message));
+            return false;
+        }
+
+        var hasEnabledPlugins = false;
+        var includes = new List<IncludedConfig>();
+        foreach (var includePath in includePaths)
+        {
+            var (json, document, readError) = await ReadConfigFileAsync(includePath, cancellationToken, includePath);
+            if (readError is not null)
             {
-                errors.Add(new("configFile", $"Expected the configuration to be an object but got {configDoc.RootElement.ValueKind}"));
-                WriteResults(isJsonOutput, resolvedConfigFile, errors, warnings, pluginNames, urlPatterns, logger);
-                return 2;
+                errors.Add(readError);
+                continue;
             }
 
-            // The configuration with resolved environment placeholders, which
-            // is what the proxy uses at startup. Null if it can't be loaded.
-            IConfiguration? configuration = null;
-            try
+            using (document)
             {
-                configuration = new ConfigurationBuilder().AddConfigFile(resolvedConfigFile).Build();
-            }
-            catch (Exception ex) when (ex is FormatException or InvalidDataException or YamlException)
-            {
-                errors.Add(new("configFile", $"Invalid configuration: {ex.Message}"));
-            }
-
-            string? schemaUrl = null;
-            if (TryGetPropertyIgnoreCase(configDoc.RootElement, "$schema", out var schemaProp))
-            {
-                if (schemaProp.ValueKind == JsonValueKind.String)
+                IConfiguration? configuration = null;
+                try
                 {
-                    schemaUrl = configuration?["$schema"] ?? schemaProp.GetString();
+                    var include = ConfigComposition.LoadInclude(includePath, null);
+                    includes.Add(include);
+                    configuration = include.Configuration;
                 }
-                else if (schemaProp.ValueKind != JsonValueKind.Null)
+                catch (InvalidOperationException ex)
                 {
-                    errors.Add(new("$schema", $"Expected a string but got {schemaProp.ValueKind}"));
+                    errors.Add(new(ConfigComposition.IncludeKey, ex.Message, includePath));
+                    continue;
                 }
-            }
-
-            if (!string.IsNullOrWhiteSpace(schemaUrl))
-            {
-                var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync(
-                    configJson, schemaUrl, httpClient, logger, cancellationToken);
-                if (result.Status == SchemaValidationStatus.SchemaUnavailable)
+                catch (Exception ex) when (ex is FormatException or InvalidDataException or YamlException)
                 {
-                    warnings.Add(new("$schema", $"Could not retrieve schema, skipping schema validation: {string.Join(", ", result.Errors)}"));
-                }
-                else if (result.Status == SchemaValidationStatus.Invalid)
-                {
-                    foreach (var error in result.Errors)
-                    {
-                        errors.Add(new("schema", error));
-                    }
+                    errors.Add(new("configFile", $"Invalid configuration: {ex.Message}", includePath));
                 }
 
-                ValidateSchemaVersion(schemaUrl, warnings);
-            }
-            else if (schemaProp.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null or JsonValueKind.String)
-            {
-                warnings.Add(new("$schema", "No schema URL found, skipping schema validation"));
-            }
-
-            var configFileDirectory = Path.GetDirectoryName(resolvedConfigFile) ?? ".";
-
-            List<PluginEntry>? pluginEntries = null;
-            if (TryGetPropertyIgnoreCase(configDoc.RootElement, "plugins", out var pluginsElement) &&
-                pluginsElement.ValueKind == JsonValueKind.Array)
-            {
-                pluginEntries = GetPluginEntries(pluginsElement, configuration);
-                ValidatePlugins(pluginEntries, configFileDirectory, errors, pluginNames);
-            }
-            else
-            {
-                errors.Add(new("plugins", "No plugins configured"));
-            }
-
-            if (TryGetPropertyIgnoreCase(configDoc.RootElement, "urlsToWatch", out var urlsElement) &&
-                urlsElement.ValueKind == JsonValueKind.Array)
-            {
-                ValidateUrls(urlsElement, errors, warnings, urlPatterns);
-            }
-            else
-            {
-                warnings.Add(new("urlsToWatch", "No URLs to watch configured"));
-            }
-
-            if (pluginEntries is not null)
-            {
-                await ValidatePluginSettingsAsync(
-                    configDoc.RootElement, configuration, pluginEntries, urlPatterns.Count > 0, httpClient, logger, errors, warnings, cancellationToken);
+                hasEnabledPlugins |= await ValidateConfigFileAsync(
+                    json!, document!.RootElement, configuration, includePath, includePath, false,
+                    httpClient, logger, errors, warnings, pluginNames, urlPatterns, cancellationToken);
             }
         }
 
-        var isConfigValid = errors.Count == 0;
-        WriteResults(isJsonOutput, resolvedConfigFile, errors, warnings, pluginNames, urlPatterns, logger);
-        return isConfigValid ? 0 : 2;
+        _ = ConfigComposition.MergeGlobalSettings(rootConfiguration, includes, out var conflicts);
+        foreach (var conflict in conflicts)
+        {
+            errors.Add(new(conflict.Setting, conflict.Message));
+        }
+
+        return hasEnabledPlugins;
+    }
+
+    /// <summary>
+    /// Validates a single config file: its schema, plugins, URLs to watch and
+    /// plugin settings.
+    /// </summary>
+    /// <param name="source">Path of an included config file, or null for the root config file.</param>
+    /// <param name="hasIncludes">Whether the config file includes other config files, which can define plugins and URLs to watch instead.</param>
+    /// <returns>True if the config file has enabled plugins.</returns>
+    private static async Task<bool> ValidateConfigFileAsync(
+        string configJson,
+        JsonElement rootElement,
+        IConfiguration? configuration,
+        string configFile,
+        string? source,
+        bool hasIncludes,
+        HttpClient httpClient,
+        ILogger logger,
+        List<ValidationMessage> allErrors,
+        List<ValidationMessage> allWarnings,
+        List<string> allPluginNames,
+        List<string> allUrlPatterns,
+        CancellationToken cancellationToken)
+    {
+        var errors = new List<ValidationMessage>();
+        var warnings = new List<ValidationMessage>();
+        var pluginNames = new List<string>();
+        var urlPatterns = new List<string>();
+
+        string? schemaUrl = null;
+        if (TryGetPropertyIgnoreCase(rootElement, "$schema", out var schemaProp))
+        {
+            if (schemaProp.ValueKind == JsonValueKind.String)
+            {
+                schemaUrl = configuration?["$schema"] ?? schemaProp.GetString();
+            }
+            else if (schemaProp.ValueKind != JsonValueKind.Null)
+            {
+                errors.Add(new("$schema", $"Expected a string but got {schemaProp.ValueKind}"));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(schemaUrl))
+        {
+            var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync(
+                configJson, schemaUrl, httpClient, logger, cancellationToken);
+            if (result.Status == SchemaValidationStatus.SchemaUnavailable)
+            {
+                warnings.Add(new("$schema", $"Could not retrieve schema, skipping schema validation: {string.Join(", ", result.Errors)}"));
+            }
+            else if (result.Status == SchemaValidationStatus.Invalid)
+            {
+                foreach (var error in result.Errors)
+                {
+                    errors.Add(new("schema", error));
+                }
+            }
+
+            ValidateSchemaVersion(schemaUrl, warnings);
+        }
+        else if (schemaProp.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null or JsonValueKind.String)
+        {
+            warnings.Add(new("$schema", "No schema URL found, skipping schema validation"));
+        }
+
+        var configFileDirectory = Path.GetDirectoryName(configFile) ?? ".";
+
+        var hasEnabledPlugins = false;
+        List<PluginEntry>? pluginEntries = null;
+        if (TryGetPropertyIgnoreCase(rootElement, "plugins", out var pluginsElement) &&
+            pluginsElement.ValueKind == JsonValueKind.Array)
+        {
+            pluginEntries = GetPluginEntries(pluginsElement, configuration);
+            hasEnabledPlugins = ValidatePlugins(pluginEntries, configFileDirectory, errors, pluginNames);
+        }
+        else if (!hasIncludes)
+        {
+            errors.Add(new("plugins", "No plugins configured"));
+        }
+
+        if (TryGetPropertyIgnoreCase(rootElement, "urlsToWatch", out var urlsElement) &&
+            urlsElement.ValueKind == JsonValueKind.Array)
+        {
+            ValidateUrls(urlsElement, errors, warnings, urlPatterns);
+        }
+        else if (!hasIncludes || pluginEntries?.Count > 0)
+        {
+            warnings.Add(new("urlsToWatch", "No URLs to watch configured"));
+        }
+
+        if (pluginEntries is not null)
+        {
+            await ValidatePluginSettingsAsync(
+                rootElement, configuration, pluginEntries, urlPatterns.Count > 0, httpClient, logger, errors, warnings, cancellationToken);
+        }
+
+        allErrors.AddRange(errors.Select(e => e with { Source = source }));
+        allWarnings.AddRange(warnings.Select(w => w with { Source = source }));
+        allPluginNames.AddRange(pluginNames);
+        allUrlPatterns.AddRange(urlPatterns);
+        return hasEnabledPlugins;
     }
 
     private static void ValidateSchemaVersion(string schemaUrl, List<ValidationMessage> warnings)
@@ -791,7 +927,7 @@ sealed class ConfigCommand : Command
         return entries;
     }
 
-    private static void ValidatePlugins(
+    private static bool ValidatePlugins(
         List<PluginEntry> pluginEntries,
         string configFileDirectory,
         List<ValidationMessage> errors,
@@ -859,10 +995,7 @@ sealed class ConfigCommand : Command
             }
         }
 
-        if (!hasEnabledPlugins)
-        {
-            errors.Add(new("plugins", "No enabled plugins found"));
-        }
+        return hasEnabledPlugins;
     }
 
     /// <summary>
@@ -1107,8 +1240,8 @@ sealed class ConfigCommand : Command
             configFile,
             plugins = pluginNames,
             urlsToWatch = urlPatterns,
-            errors = errors.Select(e => new { path = e.Path, message = e.Message }),
-            warnings = warnings.Select(w => new { path = w.Path, message = w.Message })
+            errors = errors.Select(e => new { path = e.Path, message = e.Message, source = e.Source }),
+            warnings = warnings.Select(w => new { path = w.Path, message = w.Message, source = w.Source })
         };
 
         var json = JsonSerializer.Serialize(result, ProxyUtils.JsonSerializerOptions);
@@ -1151,7 +1284,14 @@ sealed class ConfigCommand : Command
             logger.LogInformation("");
             foreach (var error in errors)
             {
-                logger.LogError("  - {Path}: {Message}", error.Path, error.Message);
+                if (error.Source is null)
+                {
+                    logger.LogError("  - {Path}: {Message}", error.Path, error.Message);
+                }
+                else
+                {
+                    logger.LogError("  - {Source}: {Path}: {Message}", error.Source, error.Path, error.Message);
+                }
             }
         }
 
@@ -1160,12 +1300,21 @@ sealed class ConfigCommand : Command
             logger.LogInformation("");
             foreach (var warning in warnings)
             {
-                logger.LogWarning("  - {Path}: {Message}", warning.Path, warning.Message);
+                if (warning.Source is null)
+                {
+                    logger.LogWarning("  - {Path}: {Message}", warning.Path, warning.Message);
+                }
+                else
+                {
+                    logger.LogWarning("  - {Source}: {Path}: {Message}", warning.Source, warning.Path, warning.Message);
+                }
             }
         }
     }
 
-    private sealed record ValidationMessage(string Path, string Message);
+    // Source is the path of the included config file that the message is
+    // about, or null for messages about the root config file
+    private sealed record ValidationMessage(string Path, string Message, string? Source = null);
 
     private sealed record PluginEntry(
         int Index,

@@ -415,6 +415,115 @@ public sealed class ConfigValidateTests : IDisposable
         Assert.NotEmpty(parseResult.Errors);
     }
 
+    [Fact]
+    public async Task AcceptsComposedConfiguration()
+    {
+        WriteIncludedConfig("github/devproxyrc.json", $$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "latency" }
+              ],
+              "urlsToWatch": ["https://api.github.com/*"],
+              "latency": { "$schema": "{{SectionSchemaUrl}}", "rate": 1 }
+            }
+            """);
+        WriteIncludedConfig("stripe/devproxyrc.json", $$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "latency" }
+              ],
+              "urlsToWatch": ["https://api.stripe.com/*"],
+              "latency": { "$schema": "{{SectionSchemaUrl}}", "rate": 2 }
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""
+            {
+              "include": ["github/devproxyrc.json", "stripe/devproxyrc.json"]
+            }
+            """);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+        Assert.DoesNotContain(GetPaths(result, "warnings"), p => !p.EndsWith("$schema", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ReportsIncludedConfigErrorsWithTheirSource()
+    {
+        var includedConfig = WriteIncludedConfig("api/devproxyrc.json", $$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "latency" }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"],
+              "latency": { "$schema": "{{SectionSchemaUrl}}", "rate": "fast" }
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""{ "include": ["api/devproxyrc.json"] }""");
+
+        Assert.Equal(2, exitCode);
+        var error = Assert.Single(result.GetProperty("errors").EnumerateArray());
+        Assert.StartsWith("latency", error.GetProperty("path").GetString(), StringComparison.Ordinal);
+        Assert.Equal(includedConfig, error.GetProperty("source").GetString());
+    }
+
+    [Fact]
+    public async Task ReportsConflictingIncludedSettingsUnlessRootSetsThem()
+    {
+        var first = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://a.example.com/*"],
+              "logLevel": "debug"
+            }
+            """);
+        var second = WriteIncludedConfig("b/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://b.example.com/*"],
+              "logLevel": "error"
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""{ "include": ["a/devproxyrc.json", "b/devproxyrc.json"] }""");
+
+        Assert.Equal(2, exitCode);
+        var error = Assert.Single(result.GetProperty("errors").EnumerateArray());
+        Assert.Equal("logLevel", error.GetProperty("path").GetString());
+        Assert.Contains(first, error.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Contains(second, error.GetProperty("message").GetString(), StringComparison.Ordinal);
+
+        (exitCode, result) = await ValidateWithExitCodeAsync("""
+            { "include": ["a/devproxyrc.json", "b/devproxyrc.json"], "logLevel": "information" }
+            """);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+    }
+
+    [Theory]
+    [InlineData("""{ "include": ["missing.json"] }""")]
+    [InlineData("""{ "include": ["nested/devproxyrc.json"] }""")]
+    public async Task ReportsInvalidIncludes(string config)
+    {
+        WriteIncludedConfig("nested/devproxyrc.json", """{ "include": ["../other.json"], "plugins": [] }""");
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync(config);
+
+        Assert.Equal(2, exitCode);
+        Assert.Contains(GetPaths(result, "errors"), p => p.StartsWith("include", StringComparison.Ordinal));
+    }
+
+    private string WriteIncludedConfig(string relativePath, string config)
+    {
+        var path = Path.Combine(_tempDir, relativePath);
+        _ = Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, config);
+        return path;
+    }
+
     private async Task<JsonElement> ValidateAsync(string config, string fileName = "devproxyrc.json") =>
         (await ValidateWithExitCodeAsync(config, fileName)).Result;
 
