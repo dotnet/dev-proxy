@@ -272,15 +272,24 @@ jobs:
       name: gh_releases
     permissions:
       contents: read
+      # Publishes through npm trusted publishing (OIDC), without an npm token.
       id-token: write
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # No registry-url: it writes an .npmrc with a placeholder token, and
+      # trusted publishing needs none.
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.x
-          registry-url: https://registry.npmjs.org
+      - name: Ensure npm supports trusted publishing
+        run: |
+          # Trusted publishing needs npm 11.5.1 or later.
+          if ! node -e "const [a, b, c] = process.argv[1].split('.').map(Number); process.exit(a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1))) ? 0 : 1)" "$(npm --version)"; then
+            npm install -g npm@^11.5.1
+          fi
+          npm --version
       - name: Download release binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -291,8 +300,6 @@ jobs:
       - name: Smoke test packed packages
         run: node npm/scripts/smoke-test.mjs --packages npm-dist --version "${GITHUB_REF_NAME#v}"
       - name: Publish to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           version="${GITHUB_REF_NAME#v}"
           case "$version" in

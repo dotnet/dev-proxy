@@ -6,7 +6,7 @@ Dev Proxy is published to npm as `@devproxy/cli`, so it runs with `npx @devproxy
 - Each platform package (`@devproxy/cli-<os>-<cpu>`) contains a release zip's content: the single-file binary, `plugins/`, `config-templates/` and the other app-folder files, so `~appFolder` resolves to the platform package. The wrapper lists them as `optionalDependencies` and npm installs only the one matching `os` and `cpu`. Nothing is downloaded in an install script.
 - `platforms.json` maps release runtime identifiers to npm `os` and `cpu` values.
 
-The release workflow (`.github/workflows/create-release.yml`) stages the packages from the release zips, smoke-tests them and publishes the platform packages before the wrapper.
+The release workflow (`.github/workflows/create-release.yml`) stages the packages from the release zips, smoke-tests them and publishes the platform packages before the wrapper. It publishes through [npm trusted publishing](https://docs.npmjs.com/trusted-publishers) (OIDC), so it needs no npm token. Each of the packages needs a trusted publisher on npmjs.com for this repository, the `create-release.yml` workflow and the `gh_releases` environment, allowed to run `npm publish`.
 
 ## Test locally
 
