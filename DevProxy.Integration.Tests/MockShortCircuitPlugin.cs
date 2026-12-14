@@ -27,21 +27,32 @@ internal sealed class MockShortCircuitPlugin(ISet<UrlToWatch> urlsToWatch)
 
     public DateTime? LastRequestReceivedAt { get; private set; }
 
-    public override Task BeforeRequestAsync(
+    public TimeSpan Delay { get; init; }
+
+    public List<(DateTime ReceivedAt, DateTime RespondedAt)> Requests { get; } = [];
+
+    public override async Task BeforeRequestAsync(
         ProxyRequestArgs e, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(e);
         if (!e.ShouldExecute(UrlsToWatch))
         {
-            return Task.CompletedTask;
+            return;
         }
 
         LastRequestReceivedAt = e.RequestReceivedAt;
+        if (Delay > TimeSpan.Zero)
+        {
+            await Task.Delay(Delay, cancellationToken);
+        }
+        lock (Requests)
+        {
+            Requests.Add((e.RequestReceivedAt, DateTime.Now));
+        }
         e.ProxySession.Respond(
             MockBody,
             (HttpStatusCode)MockStatus,
             [new HttpHeader("X-Mocked", "true")]);
         e.ResponseState.HasBeenSet = true;
-        return Task.CompletedTask;
     }
 }

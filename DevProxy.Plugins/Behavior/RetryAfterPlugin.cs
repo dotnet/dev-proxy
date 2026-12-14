@@ -59,8 +59,10 @@ public sealed class RetryAfterPlugin(
             return Task.CompletedTask;
         }
         e.SessionData[_requestUrlKey] = e.ProxySession.Request.Url;
+        // Includes removed throttlers, so that this request's response
+        // doesn't register them again
         e.SessionData[_knownThrottlersKey] = new HashSet<ThrottlerInfo>(
-            GetThrottlers(e.GlobalData), ReferenceEqualityComparer.Instance);
+            GetThrottlers(e.GlobalData).Concat(GetRemovedThrottlers()), ReferenceEqualityComparer.Instance);
 
         // Whether the client sent the request during a Retry-After period it
         // was told about. Decided by when the request arrived, because a

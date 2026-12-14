@@ -455,6 +455,40 @@ public sealed class RunRecorderTests
     }
 
     [Fact]
+    public async Task RetryAfterPlugin_RemovedThrottler_NotRegisteredAgainByLaterResponse()
+    {
+        // Another plugin, such as GenericRandomErrorPlugin, returns
+        // Retry-After on a later response after the throttler was removed
+        var recorder = new RunRecorder();
+        var plugin = new RetryAfterPlugin(
+            NullLogger<RetryAfterPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            recorder);
+        var throttler = new ThrottlerInfo("key", (_, _) => new(0, "Retry-After"), DateTime.Now.AddSeconds(-1))
+        {
+            MatchesRequest = (_, _) => true
+        };
+        var throttledRequests = new List<ThrottlerInfo> { throttler };
+        var globalData = new Dictionary<string, object>
+        {
+            [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
+        };
+
+        await plugin.BeforeRequestAsync(new(CreateSession("https://api.contoso.com/other"), new ResponseState()) { GlobalData = globalData, SessionData = [] }, CancellationToken.None);
+        Assert.Empty(throttledRequests);
+        var session = CreateSession("https://api.contoso.com/items", retryAfter: "60");
+        var sessionData = new Dictionary<string, object>();
+        await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await plugin.BeforeRequestAsync(new(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] }, CancellationToken.None);
+
+        var summary = recorder.GetSummary();
+
+        Assert.Equal(0, summary.Checks);
+        Assert.Equal(0, summary.Violations);
+    }
+
+    [Fact]
     public void BeginRequestChecks_RequestReceivedBeforeDeadline_KeepsExpectationPendingUntilChecked()
     {
         var recorder = new RunRecorder();

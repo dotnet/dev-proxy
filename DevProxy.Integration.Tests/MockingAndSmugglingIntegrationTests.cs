@@ -128,6 +128,33 @@ public sealed class MockingAndSmugglingIntegrationTests
         Assert.True(mock.LastRequestReceivedAt < bodySentAt, $"RequestReceivedAt {mock.LastRequestReceivedAt:o} isn't before the body was sent at {bodySentAt:o}");
     }
 
+    [Fact]
+    public async Task RequestReceivedAt_PipelinedRequest_IsWhenItWasReadNotWhenItWasProcessed()
+    {
+        const string watchedHost = "127.0.0.1:59999";
+        var urlsToWatch = KestrelProxyHarness.BuildUrlsToWatch(watchedHost);
+        var mock = new MockShortCircuitPlugin(urlsToWatch) { Delay = TimeSpan.FromMilliseconds(500) };
+        await using var proxy = await KestrelProxyHarness.StartAsync(watchedHost, [mock]);
+        var request =
+            $"GET http://{watchedHost}/items HTTP/1.1\r\n" +
+            $"Host: {watchedHost}\r\n" +
+            "\r\n";
+
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, proxy.Port);
+        var stream = tcp.GetStream();
+        // Both requests in one write, before either response
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(request + request));
+        await stream.FlushAsync();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (mock.Requests.Count < 2)
+        {
+            await Task.Delay(50, cts.Token);
+        }
+
+        Assert.True(mock.Requests[1].ReceivedAt < mock.Requests[0].RespondedAt, $"Second request received at {mock.Requests[1].ReceivedAt:o}, after the first was answered at {mock.Requests[0].RespondedAt:o}");
+    }
+
     private static async Task<string> ReadStatusLineAsync(NetworkStream stream)
     {
         var buffer = new byte[1024];

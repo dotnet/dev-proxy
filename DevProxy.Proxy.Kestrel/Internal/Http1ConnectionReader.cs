@@ -49,7 +49,18 @@ internal sealed class Http1ConnectionReader(Stream stream)
     private int _start;
     private int _end;
 
+    // When the oldest pending bytes were read off the stream
+    private DateTime _pendingReceivedAt;
+
     private int PendingLength => _end - _start;
+
+    /// <summary>
+    /// When the first bytes of the head that <see cref="ReadHeadAsync"/> last
+    /// returned were read off the stream. For a pipelined request, this is
+    /// when it was read together with an earlier request, not when the proxy
+    /// started processing it.
+    /// </summary>
+    public DateTime HeadReceivedAt { get; private set; }
 
     private ReadOnlySpan<byte> Pending => _buffer.AsSpan(_start, PendingLength);
 
@@ -59,6 +70,8 @@ internal sealed class Http1ConnectionReader(Stream stream)
     /// </summary>
     public async Task<ParsedRequestHead?> ReadHeadAsync(CancellationToken ct)
     {
+        DateTime? receivedAt = PendingLength > 0 ? _pendingReceivedAt : null;
+        var lastReadAt = _pendingReceivedAt;
         var accumulator = new List<byte>(PendingLength);
         accumulator.AddRange(Pending);
         Consume(PendingLength);
@@ -71,6 +84,8 @@ internal sealed class Http1ConnectionReader(Stream stream)
             {
                 var headerText = Encoding.ASCII.GetString(accumulator.ToArray(), 0, terminator);
                 SetPending(Slice(accumulator, terminator + 4));
+                _pendingReceivedAt = lastReadAt;
+                HeadReceivedAt = receivedAt ?? lastReadAt;
                 return Http1RequestReader.ParseHead(headerText);
             }
 
@@ -85,6 +100,8 @@ internal sealed class Http1ConnectionReader(Stream stream)
                 // EOF: a clean close between requests, or a truncated header block.
                 return null;
             }
+            lastReadAt = DateTime.Now;
+            receivedAt ??= lastReadAt;
             accumulator.AddRange(buffer.AsSpan(0, read));
         }
     }
@@ -277,7 +294,12 @@ internal sealed class Http1ConnectionReader(Stream stream)
 
         // Bounded so ReadLineAsync checks MaxChunkLineBytes at the same granularity
         // as before; bulk chunk data bypasses this path.
+        var hadPending = PendingLength > 0;
         var read = await stream.ReadAsync(_buffer.AsMemory(_end, ReadChunkBytes), ct).ConfigureAwait(false);
+        if (!hadPending && read > 0)
+        {
+            _pendingReceivedAt = DateTime.Now;
+        }
         _end += read;
         return read;
     }
