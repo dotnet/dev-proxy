@@ -126,7 +126,6 @@ public sealed class RateLimitingPlugin(
             var request = e.ProxySession.Request;
 
             Logger.LogRequest($"Exceeded resource limit when calling {request.Url}. Request will be throttled", MessageType.Chaos, new LoggingContext(e.ProxySession));
-            runRecorder?.RecordFault(Name);
             if (Configuration.WhenLimitExceeded == RateLimitResponseWhenLimitExceeded.Throttle)
             {
                 if (!e.GlobalData.TryGetValue(RetryAfterPlugin.ThrottledRequestsKey, out var value))
@@ -146,6 +145,7 @@ public sealed class RateLimitingPlugin(
                 });
                 ThrottleResponse(e);
                 state.HasBeenSet = true;
+                runRecorder?.RecordFault(Name);
             }
             else
             {
@@ -195,6 +195,7 @@ public sealed class RateLimitingPlugin(
                     string body = ProxyUtils.SerializeBody(Configuration.CustomResponse.Body);
                     e.ProxySession.Respond(body, responseCode, headers);
                     state.HasBeenSet = true;
+                    runRecorder?.RecordFault(Name);
                 }
                 else
                 {
