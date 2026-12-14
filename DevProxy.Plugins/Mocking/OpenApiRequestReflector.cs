@@ -130,10 +130,19 @@ internal static class OpenApiRequestReflector
         // eg. an inaccurate example, only the changed value is checked
         var checkResponse = IsValid(working, [schema], context);
 
+        var responseSize = CountNodes(working);
+
         bool TryApply(Func<JsonObject, bool> apply)
         {
+            context.Charge(responseSize);
             var candidate = (JsonObject)working.DeepClone();
-            if (!apply(candidate) || (checkResponse && !IsValid(candidate, [schema], context)))
+            if (!apply(candidate))
+            {
+                return false;
+            }
+            // cached results of the candidate's nodes are stale after the change
+            context.ConstraintResults.Clear();
+            if (checkResponse && !IsValid(candidate, [schema], context))
             {
                 return false;
             }
@@ -141,12 +150,21 @@ internal static class OpenApiRequestReflector
             return true;
         }
 
+        static bool IsReflectable(List<IOpenApiSchema> propertySchemas) =>
+            propertySchemas.Count > 0 && !propertySchemas.Any(s => s.ReadOnly || s.WriteOnly);
+
         foreach (var (name, value) in requestBody ?? Enumerable.Empty<KeyValuePair<string, JsonNode?>>())
         {
+            // check before cloning the response, which is costly for large responses
+            if (!IsReflectable(GetPropertySchemas([schema], working, name, context)))
+            {
+                continue;
+            }
+
             _ = TryApply(candidate =>
             {
                 var propertySchemas = GetPropertySchemas([schema], candidate, name, context);
-                if (propertySchemas.Count == 0 || propertySchemas.Any(s => s.ReadOnly || s.WriteOnly))
+                if (!IsReflectable(propertySchemas))
                 {
                     return false;
                 }
@@ -171,6 +189,11 @@ internal static class OpenApiRequestReflector
 
             var pointer = mappings is not null && mappings.TryGetValue(parameter.Name, out var mapped) ?
                 mapped : "/" + EscapePointerSegment(parameter.Name);
+            if (!TryResolve(working, schema, pointer, context, out _, out _, out var declarations) ||
+                declarations.Any(s => s.WriteOnly))
+            {
+                continue;
+            }
             _ = TryApply(candidate =>
             {
                 if (!TryResolve(candidate, schema, pointer, context, out var parent, out var propertyName, out var propertySchemas) ||
@@ -328,8 +351,10 @@ internal static class OpenApiRequestReflector
     private static bool MatchesStructure(JsonNode? value, IOpenApiSchema schema, Context context)
     {
         context.Charge();
+        // overlapping oneOf branches might be told apart only by value constraints,
+        // so SatisfiesConstraints checks that exactly one branch matches
         return OpenApiSchemaValidator.Validate(value, schema, SchemaValidationDirection.Response,
-            strictNullableEnums: context.StrictNullableEnums, documentUri: context.DocumentUri).Count == 0;
+            strictNullableEnums: context.StrictNullableEnums, documentUri: context.DocumentUri, oneOfAsAnyOf: true).Count == 0;
     }
 
     // OpenApiSchemaValidator ignores value constraints, so check them separately
@@ -365,13 +390,19 @@ internal static class OpenApiRequestReflector
             return false;
         }
 
-        foreach (var alternatives in new[] { schema.OneOf, schema.AnyOf })
+        bool Matches(IOpenApiSchema a) => a is not null &&
+            MatchesStructure(value, a, context) && SatisfiesConstraints(value, a, context, depth + 1);
+
+        if (schema.AnyOf is { Count: > 0 } && !schema.AnyOf.Any(Matches))
         {
-            if (alternatives is { Count: > 0 } && !alternatives.Any(a => a is not null &&
-                MatchesStructure(value, a, context) && SatisfiesConstraints(value, a, context, depth + 1)))
-            {
-                return false;
-            }
+            return false;
+        }
+        // discriminated oneOf branches are selected by the structural validator
+        if (schema.OneOf is { Count: > 0 } &&
+            (schema.Discriminator?.PropertyName is { Length: > 0 } && value is JsonObject ?
+                !schema.OneOf.Any(Matches) : schema.OneOf.Where(Matches).Take(2).Count() != 1))
+        {
+            return false;
         }
 
         return true;
@@ -450,6 +481,13 @@ internal static class OpenApiRequestReflector
         return false;
     }
 
+    private static int CountNodes(JsonNode? node) => node switch
+    {
+        JsonObject obj => 1 + obj.Sum(p => CountNodes(p.Value)),
+        JsonArray array => 1 + array.Sum(CountNodes),
+        _ => 1
+    };
+
     private static IOpenApiSchema ResolveTarget(IOpenApiSchema schema) =>
         schema is OpenApiSchemaReference reference ? (IOpenApiSchema?)reference.Target ?? schema : schema;
 
@@ -457,7 +495,11 @@ internal static class OpenApiRequestReflector
     {
         if (!decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
         {
-            return true;
+            // out of decimal range: constraints can't be checked, so the value is
+            // accepted only if there aren't any
+            return schema.Minimum is null && schema.ExclusiveMinimum is null &&
+                schema.Maximum is null && schema.ExclusiveMaximum is null &&
+                schema.MultipleOf is null && schema.Format?.ToLowerInvariant() is not ("int32" or "int64" or "float" or "double");
         }
 
         if ((TryParseDecimal(schema.Minimum, out var minimum) && number < minimum) ||

@@ -39,6 +39,7 @@ internal static partial class OpenApiSchemaValidator
         public bool BudgetExceeded { get; set; }
         public bool StrictNullableEnums { get; init; }
         public Uri? DocumentUri { get; init; }
+        public bool OneOfAsAnyOf { get; init; }
         public Dictionary<(IOpenApiSchema Schema, string Path, int Depth), List<SchemaValidationError>> Memo { get; set; } = [];
     }
 
@@ -48,10 +49,11 @@ internal static partial class OpenApiSchemaValidator
         SchemaValidationDirection direction,
         string path = "$",
         bool strictNullableEnums = false,
-        Uri? documentUri = null)
+        Uri? documentUri = null,
+        bool oneOfAsAnyOf = false)
     {
         var errors = new List<SchemaValidationError>();
-        var state = new ValidationState { StrictNullableEnums = strictNullableEnums, DocumentUri = documentUri };
+        var state = new ValidationState { StrictNullableEnums = strictNullableEnums, DocumentUri = documentUri, OneOfAsAnyOf = oneOfAsAnyOf };
         ValidateCore(value, schema, direction, path, errors, state, 0);
         if (state.BudgetExceeded)
         {
@@ -66,10 +68,11 @@ internal static partial class OpenApiSchemaValidator
         SchemaValidationDirection direction,
         string path = "$",
         bool strictNullableEnums = false,
-        Uri? documentUri = null)
+        Uri? documentUri = null,
+        bool oneOfAsAnyOf = false)
     {
         using var doc = JsonDocument.Parse(value?.ToJsonString() ?? "null");
-        return Validate(doc.RootElement.Clone(), schema, direction, path, strictNullableEnums, documentUri);
+        return Validate(doc.RootElement.Clone(), schema, direction, path, strictNullableEnums, documentUri, oneOfAsAnyOf);
     }
 
     /// <summary>
@@ -557,7 +560,7 @@ internal static partial class OpenApiSchemaValidator
             {
                 errors.Add(new(path, "Value doesn't match any of the schemas in 'oneOf'"));
             }
-            else if (matches > 1)
+            else if (matches > 1 && !state.OneOfAsAnyOf)
             {
                 errors.Add(new(path, $"Value matches {matches} schemas in 'oneOf' but must match exactly one"));
             }

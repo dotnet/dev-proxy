@@ -749,6 +749,77 @@ public sealed class OpenApiMockResponsePluginTests
     }
 
     [Fact]
+    public async Task ValueInvalidatingEnclosingAnyOfBranch_IsNotReflected()
+    {
+        var results = await SendAsync("""
+            /items/{id}:
+              get:
+                parameters:
+                  - { name: id, in: path, required: true, schema: { type: integer } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          anyOf:
+                            - { type: object, maxProperties: 1, properties: { id: { type: integer }, title: { type: string } } }
+                        example: { title: sample }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items/42", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "title": "sample" }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
+    public async Task NumberOutOfDecimalRange_IsNotReflectedWhenConstrained()
+    {
+        var results = await SendAsync("""
+            /items/{id}:
+              get:
+                parameters:
+                  - { name: id, in: path, required: true, schema: { type: string } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            id: { type: integer, format: int64, maximum: 100 }
+                        example: { id: 5 }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items/1000000000000000000000000000000", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "id": 5 }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
+    public async Task ValueMatchingOneOfBranchByConstraints_IsReflected()
+    {
+        var results = await SendAsync("""
+            /items/{id}:
+              get:
+                parameters:
+                  - { name: id, in: path, required: true, schema: { type: integer } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            id:
+                              oneOf:
+                                - { type: integer, minimum: 1, maximum: 10 }
+                                - { type: integer, minimum: 100, maximum: 110 }
+                        example: { id: 5 }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items/105", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "id": 105 }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
     public async Task RepeatedSchemaReferences_AreEvaluatedOnce()
     {
         var components = new System.Text.StringBuilder("schemas:\n");
