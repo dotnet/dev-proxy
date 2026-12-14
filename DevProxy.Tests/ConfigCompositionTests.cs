@@ -119,15 +119,17 @@ public sealed class ConfigCompositionTests : IDisposable
         Assert.True(Watches(plugins[1], "https://root.example.com/items"));
     }
 
-    [Fact]
-    public void DoesNotLetExclusionsInOneIncludeHideUrlsOfAnother()
+    [Theory]
+    [InlineData("""{ "include": ["a/devproxyrc.json", "b/devproxyrc.json"] }""", false)]
+    [InlineData("""{ "include": ["a/devproxyrc.json", "b/devproxyrc.json"], "urlsToWatch": ["https://api.stripe.com/*"] }""", true)]
+    public void StacksUrlsToWatchWithRootFirstThenIncludesInOrder(string rootConfig, bool interceptsStripe)
     {
         WriteFile("a/devproxyrc.json", $$"""
             {
               "plugins": [
                 { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{PluginPath}} }
               ],
-              "urlsToWatch": ["!https://api.stripe.com/*", "!https://api.example.com/auth/*", "https://*/*"]
+              "urlsToWatch": ["!https://api.stripe.com/*", "https://api.contoso.com/*"]
             }
             """);
         WriteFile("b/devproxyrc.json", $$"""
@@ -138,17 +140,15 @@ public sealed class ConfigCompositionTests : IDisposable
               "urlsToWatch": ["https://api.stripe.com/*"]
             }
             """);
-        var rootConfigFile = WriteFile("devproxyrc.json", """{ "include": ["a/devproxyrc.json", "b/devproxyrc.json"] }""");
+        var rootConfigFile = WriteFile("devproxyrc.json", rootConfig);
 
         using var provider = BuildPlugins(rootConfigFile);
         var globalUrls = provider.GetRequiredService<ISet<UrlToWatch>>();
 
-        Assert.True(ProxyUtils.MatchesUrlToWatch(globalUrls, "https://api.stripe.com/v1/charges"));
-        Assert.False(ProxyUtils.MatchesUrlToWatch(globalUrls, "https://api.example.com/auth/token"));
-        var includeAUrls = (ISet<UrlToWatch>)typeof(BasePlugin)
-            .GetProperty("UrlsToWatch", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .GetValue(provider.GetServices<IPlugin>().First())!;
-        Assert.False(ProxyUtils.MatchesUrlToWatch(includeAUrls, "https://api.stripe.com/v1/charges"));
+        Assert.Equal(interceptsStripe, ProxyUtils.MatchesUrlToWatch(globalUrls, "https://api.stripe.com/v1/charges"));
+        Assert.True(ProxyUtils.MatchesUrlToWatch(globalUrls, "https://api.contoso.com/items"));
+        // plugins still use the URLs of their own config file
+        Assert.True(Watches(provider.GetServices<IPlugin>().Last(), "https://api.stripe.com/v1/charges"));
     }
 
     [Fact]

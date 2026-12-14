@@ -186,37 +186,15 @@ static class PluginServiceExtensions
         return services;
     }
 
-    // Each config file is a separate scope, so an exclusion in one config file
-    // mustn't stop the proxy from intercepting URLs that another config file
-    // watches. Such exclusions only apply to the plugins of their own config file.
-    private static HashSet<UrlToWatch> GetGloballyWatchedUrls(List<PluginSource> pluginSources)
-    {
-        var globallyWatchedUrls = new HashSet<UrlToWatch>();
-        foreach (var source in pluginSources)
-        {
-            var otherScopesUrls = pluginSources
-                .Where(s => !ReferenceEquals(s, source))
-                .SelectMany(s => s.WatchedUrls)
-                .Where(u => !u.Exclude)
-                .ToHashSet();
-            foreach (var url in source.WatchedUrls)
-            {
-                if (url.Exclude && otherScopesUrls.Any(u => Overlap(u, url)))
-                {
-                    continue;
-                }
-
-                _ = globallyWatchedUrls.Add(url);
-            }
-        }
-        return globallyWatchedUrls;
-    }
-
-    // Two URL patterns overlap when one of them matches the other, for example
-    // 'https://*/*' and 'https://api.contoso.com/*'
-    private static bool Overlap(UrlToWatch url1, UrlToWatch url2) =>
-        url1.Url.IsMatch(ProxyUtils.RegexToPattern(url2.Url)) ||
-        url2.Url.IsMatch(ProxyUtils.RegexToPattern(url1.Url));
+    // The proxy intercepts traffic based on one stacked list of URLs, in which
+    // the first matching entry wins: the root config's URLs first, followed by
+    // the URLs of each included config file, in the order of the includes.
+    // Exclusions apply to all config files, so users resolve conflicts between
+    // included config files by adding URLs to the root config file.
+    private static HashSet<UrlToWatch> GetGloballyWatchedUrls(List<PluginSource> pluginSources) =>
+        [.. pluginSources
+            .OrderBy(s => s.ConfigFile is null ? 0 : 1)
+            .SelectMany(s => s.WatchedUrls)];
 
     private static bool IsBuiltInPluginsPath(string pluginLocation)
     {

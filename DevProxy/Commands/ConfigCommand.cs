@@ -594,6 +594,7 @@ sealed class ConfigCommand : Command
         var warnings = new List<ValidationMessage>();
         var pluginNames = new List<string>();
         var urlPatterns = new List<string>();
+        List<(string Pattern, string? Source)>? stackedUrls = null;
 
         var resolvedConfigFile = ResolveConfigFile(configFilePath);
         if (resolvedConfigFile is null)
@@ -630,15 +631,23 @@ sealed class ConfigCommand : Command
             var hasIncludes = TryGetPropertyIgnoreCase(configDoc!.RootElement, ConfigComposition.IncludeKey, out _);
             var hasEnabledPlugins = false;
             bool? validateSchemas = null;
+            var includedUrlPatterns = new List<(string Pattern, string Source)>();
             if (hasIncludes && configuration is not null)
             {
                 (hasEnabledPlugins, validateSchemas) = await ValidateIncludesAsync(
-                    configuration, resolvedConfigFile, httpClient, logger, errors, warnings, pluginNames, urlPatterns, cancellationToken);
+                    configuration, resolvedConfigFile, httpClient, logger, errors, warnings, pluginNames, includedUrlPatterns, cancellationToken);
             }
 
             hasEnabledPlugins |= await ValidateConfigFileAsync(
                 configJson!, configDoc.RootElement, configuration, resolvedConfigFile, null, hasIncludes, validateSchemas,
                 httpClient, logger, errors, warnings, pluginNames, urlPatterns, cancellationToken);
+
+            if (hasIncludes)
+            {
+                stackedUrls = [.. urlPatterns.Select(p => (p, (string?)null)), .. includedUrlPatterns.Select(u => (u.Pattern, (string?)u.Source))];
+                WarnAboutShadowedUrls(stackedUrls, warnings);
+                urlPatterns = [.. stackedUrls.Select(u => u.Pattern)];
+            }
 
             if (!hasEnabledPlugins && !errors.Any(e => e.Path == "plugins" && e.Source is null))
             {
@@ -647,8 +656,38 @@ sealed class ConfigCommand : Command
         }
 
         var isConfigValid = errors.Count == 0;
-        WriteResults(isJsonOutput, resolvedConfigFile, errors, warnings, pluginNames, urlPatterns, logger);
+        WriteResults(isJsonOutput, resolvedConfigFile, errors, warnings, pluginNames, urlPatterns, logger, stackedUrls);
         return isConfigValid ? 0 : 2;
+    }
+
+    /// <summary>
+    /// Warns about URLs from a config file that the proxy never intercepts,
+    /// because an exclusion from another config file earlier in the stacked
+    /// list of URLs to watch matches all of them.
+    /// </summary>
+    private static void WarnAboutShadowedUrls(List<(string Pattern, string? Source)> stackedUrls, List<ValidationMessage> warnings)
+    {
+        for (var i = 0; i < stackedUrls.Count; i++)
+        {
+            var (pattern, source) = stackedUrls[i];
+            if (pattern.StartsWith('!', StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var exclusion = stackedUrls
+                .Take(i)
+                .Where(u => u.Pattern.StartsWith('!', StringComparison.Ordinal) && u.Source != source)
+                .Select(u => (u.Pattern, u.Source))
+                .FirstOrDefault(u => new Regex(ProxyUtils.PatternToRegex(u.Pattern[1..]), RegexOptions.IgnoreCase).IsMatch(pattern));
+            if (exclusion.Pattern is not null)
+            {
+                warnings.Add(new(
+                    "urlsToWatch",
+                    $"URL '{pattern}' is never intercepted, because the exclusion '{exclusion.Pattern}' from {exclusion.Source ?? "the root config file"} comes first. Add '{pattern}' to the root config file to watch it.",
+                    source));
+            }
+        }
     }
 
     private static async Task<(string? Json, JsonDocument? Document, ValidationMessage? Error)> ReadConfigFileAsync(
@@ -715,7 +754,7 @@ sealed class ConfigCommand : Command
         List<ValidationMessage> errors,
         List<ValidationMessage> warnings,
         List<string> pluginNames,
-        List<string> urlPatterns,
+        List<(string Pattern, string Source)> includedUrlPatterns,
         CancellationToken cancellationToken)
     {
         List<string> includePaths;
@@ -778,9 +817,11 @@ sealed class ConfigCommand : Command
         {
             using (document)
             {
+                var urlPatterns = new List<string>();
                 hasEnabledPlugins |= await ValidateConfigFileAsync(
                     json, document.RootElement, configuration, path, path, false, validateSchemas,
                     httpClient, logger, errors, warnings, pluginNames, urlPatterns, cancellationToken);
+                includedUrlPatterns.AddRange(urlPatterns.Select(p => (p, path)));
             }
         }
 
@@ -1230,7 +1271,8 @@ sealed class ConfigCommand : Command
         List<ValidationMessage> warnings,
         List<string> pluginNames,
         List<string> urlPatterns,
-        ILogger logger)
+        ILogger logger,
+        List<(string Pattern, string? Source)>? stackedUrls = null)
     {
         var isValid = errors.Count == 0;
 
@@ -1240,7 +1282,7 @@ sealed class ConfigCommand : Command
         }
         else
         {
-            WriteTextResults(configFile, errors, warnings, pluginNames, urlPatterns, isValid, logger);
+            WriteTextResults(configFile, errors, warnings, pluginNames, urlPatterns, stackedUrls, isValid, logger);
         }
     }
 
@@ -1273,6 +1315,7 @@ sealed class ConfigCommand : Command
         List<ValidationMessage> warnings,
         List<string> pluginNames,
         List<string> urlPatterns,
+        List<(string Pattern, string? Source)>? stackedUrls,
         bool isValid,
         ILogger logger)
     {
@@ -1296,6 +1339,12 @@ sealed class ConfigCommand : Command
         if (urlPatterns.Count > 0)
         {
             logger.LogInformation("  URLs to watch: {Count} pattern{Plural}", urlPatterns.Count, urlPatterns.Count != 1 ? "s" : "");
+            // With included config files, show the stacked list that the proxy
+            // uses to decide which requests to intercept. The first match wins.
+            foreach (var (pattern, source) in stackedUrls ?? [])
+            {
+                logger.LogInformation("    {Pattern} ({Source})", pattern, source ?? "root");
+            }
         }
 
         if (errors.Count > 0)

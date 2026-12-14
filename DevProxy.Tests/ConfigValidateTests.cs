@@ -470,6 +470,35 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
+    public async Task ReportsStackedUrlsAndWarnsAboutUrlsShadowedByAnotherFile()
+    {
+        _ = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["!https://api.stripe.com/*", "https://api.contoso.com/*"]
+            }
+            """);
+        var second = WriteIncludedConfig("b/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://api.stripe.com/v1/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""
+            { "include": ["a/devproxyrc.json", "b/devproxyrc.json"], "urlsToWatch": ["https://api.fabrikam.com/*"] }
+            """);
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal(
+            ["https://api.fabrikam.com/*", "!https://api.stripe.com/*", "https://api.contoso.com/*", "https://api.stripe.com/v1/*"],
+            result.GetProperty("urlsToWatch").EnumerateArray().Select(u => u.GetString()));
+        var warning = Assert.Single(result.GetProperty("warnings").EnumerateArray(), w => w.GetProperty("path").GetString() == "urlsToWatch");
+        Assert.Equal(second, warning.GetProperty("source").GetString());
+        Assert.Contains("!https://api.stripe.com/*", warning.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ValidatesIncludedPluginSettingsWithRootValidateSchemas()
     {
         WriteIncludedConfig("api/devproxyrc.json", $$"""
