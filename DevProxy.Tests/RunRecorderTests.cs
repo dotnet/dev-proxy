@@ -383,6 +383,78 @@ public sealed class RunRecorderTests
     }
 
     [Fact]
+    public async Task RetryAfterPlugin_SecondEarlyRetryDuringSamePeriod_RecordsViolation()
+    {
+        // Two retries sent during the same Retry-After period, the second
+        // before the client received the response to the first
+        var recorder = new RunRecorder();
+        var plugin = new RetryAfterPlugin(
+            NullLogger<RetryAfterPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            recorder);
+        var throttler = new ThrottlerInfo("key", (_, _) => new(60, "Retry-After"), DateTime.Now.AddMinutes(1))
+        {
+            MatchesRequest = (_, _) => true
+        };
+        var throttledRequests = new List<ThrottlerInfo>();
+        var globalData = new Dictionary<string, object>
+        {
+            [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
+        };
+        var session = CreateSession("https://api.contoso.com/items", retryAfter: "60");
+        var sessionData = new Dictionary<string, object>();
+
+        await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        throttledRequests.Add(throttler);
+        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        var firstRetry = new ProxyRequestArgs(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] };
+        var secondRetry = new ProxyRequestArgs(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] };
+        await plugin.BeforeRequestAsync(firstRetry, CancellationToken.None);
+        await plugin.BeforeRequestAsync(secondRetry, CancellationToken.None);
+
+        var summary = recorder.GetSummary();
+
+        Assert.Equal(2, summary.Checks);
+        Assert.Equal(2, summary.Violations);
+    }
+
+    [Fact]
+    public async Task RetryAfterPlugin_ThrottlerRemovedBeforeDelayedResponseWasDelivered_RegistersPeriod()
+    {
+        // A later plugin throttles the request and latency delays the
+        // response past the throttler's reset. Meanwhile, another request
+        // removes the expired throttler.
+        var recorder = new RunRecorder();
+        var plugin = new RetryAfterPlugin(
+            NullLogger<RetryAfterPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            recorder);
+        var throttler = new ThrottlerInfo("key", (_, _) => new(0, "Retry-After"), DateTime.Now.AddSeconds(-1))
+        {
+            MatchesRequest = (_, _) => true
+        };
+        var throttledRequests = new List<ThrottlerInfo>();
+        var globalData = new Dictionary<string, object>
+        {
+            [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
+        };
+        var session = CreateSession("https://api.contoso.com/items", retryAfter: "60");
+        var sessionData = new Dictionary<string, object>();
+
+        await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        throttledRequests.Add(throttler);
+        await plugin.BeforeRequestAsync(new(CreateSession("https://api.contoso.com/other"), new ResponseState()) { GlobalData = globalData, SessionData = [] }, CancellationToken.None);
+        Assert.Empty(throttledRequests);
+        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await plugin.BeforeRequestAsync(new(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] }, CancellationToken.None);
+
+        var summary = recorder.GetSummary();
+
+        Assert.Equal(1, summary.Checks);
+        Assert.Equal(1, summary.Violations);
+    }
+
+    [Fact]
     public void BeginRequestChecks_RequestReceivedBeforeDeadline_KeepsExpectationPendingUntilChecked()
     {
         var recorder = new RunRecorder();

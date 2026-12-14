@@ -77,6 +77,15 @@ internal sealed class PluginPipeline
     /// </summary>
     public bool IsProxiedHost(string host) => _hosts.IsWatched(host);
 
+    /// <summary>
+    /// Keeps expectations pending until plugins checked the request that
+    /// arrived at <paramref name="requestReceivedAt"/>. Call it before
+    /// buffering the request body, so that a request that arrived before a
+    /// deadline can still violate the expectation while its body uploads.
+    /// </summary>
+    public IDisposable? BeginRequestChecks(Uri requestUri, DateTime requestReceivedAt) =>
+        IsProxiedHost(requestUri.Host) ? _runRecorder?.BeginRequestChecks(requestReceivedAt) : null;
+
     public async Task<RequestPhase> RunRequestAsync(CanonicalProxySession session, CancellationToken ct)
     {
         var request = session.Request;
@@ -91,6 +100,7 @@ internal sealed class PluginPipeline
         {
             SessionData = sessionData,
             GlobalData = _globalData,
+            RequestReceivedAt = session.RequestReceivedAt,
         };
 
         if (!args.HasRequestUrlMatch(_urlsToWatch))
@@ -100,8 +110,6 @@ internal sealed class PluginPipeline
         }
 
         _runRecorder?.RecordWatchedRequest();
-        // Keeps expectations pending until plugins checked this request
-        using var requestChecks = _runRecorder?.BeginRequestChecks(args.RequestReceivedAt);
         var loggingContext = new LoggingContext(session);
 
         // Open the requestId scope for the whole request phase so that plugin logs

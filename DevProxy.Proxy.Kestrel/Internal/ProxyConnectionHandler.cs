@@ -289,6 +289,28 @@ internal sealed class ProxyConnectionHandler(
             return false;
         }
 
+        var requestReceivedAt = DateTime.Now;
+        var requestChecks = pipeline.BeginRequestChecks(requestUri, requestReceivedAt);
+        try
+        {
+            return await ExchangeCoreAsync(reader, clientStream, head, absoluteUrl, requestUri, requestReceivedAt, requestChecks, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            requestChecks?.Dispose();
+        }
+    }
+
+    private async Task<bool> ExchangeCoreAsync(
+        Http1ConnectionReader reader,
+        Stream clientStream,
+        ParsedRequestHead head,
+        string absoluteUrl,
+        Uri requestUri,
+        DateTime requestReceivedAt,
+        IDisposable? requestChecks,
+        CancellationToken ct)
+    {
         var framing = Http1RequestReader.DetectBodyFraming(head.Headers);
         if (framing is RequestBodyFraming.Conflicting or RequestBodyFraming.Invalid)
         {
@@ -354,7 +376,10 @@ internal sealed class ProxyConnectionHandler(
             Guid.NewGuid().ToString("n"),
             request,
             processId: null,
-            requestId: Interlocked.Increment(ref _requestCounter));
+            requestId: Interlocked.Increment(ref _requestCounter))
+        {
+            RequestReceivedAt = requestReceivedAt
+        };
 
         RequestPhase phase;
         try
@@ -373,6 +398,8 @@ internal sealed class ProxyConnectionHandler(
             await WriteErrorAsync(clientStream, HttpStatusCode.BadGateway, "Plugin pipeline error", ct).ConfigureAwait(false);
             return false;
         }
+        // Plugins checked the request, so expectations no longer wait for it
+        requestChecks?.Dispose();
 
         // Mocked: a plugin produced the response during the request phase. Skip the
         // upstream forward, but still run the response pipeline so reporters/loggers

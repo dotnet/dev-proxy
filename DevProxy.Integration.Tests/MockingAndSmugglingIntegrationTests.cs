@@ -97,6 +97,37 @@ public sealed class MockingAndSmugglingIntegrationTests
         Assert.Empty(origin.ReceivedRequests);
     }
 
+    [Fact]
+    public async Task RequestReceivedAt_IsWhenHeadersArrivedNotWhenBodyFinished()
+    {
+        const string watchedHost = "127.0.0.1:59999";
+        var urlsToWatch = KestrelProxyHarness.BuildUrlsToWatch(watchedHost);
+        var mock = new MockShortCircuitPlugin(urlsToWatch);
+        await using var proxy = await KestrelProxyHarness.StartAsync(watchedHost, [mock]);
+        var head =
+            $"POST http://{watchedHost}/items HTTP/1.1\r\n" +
+            $"Host: {watchedHost}\r\n" +
+            "Content-Length: 5\r\n" +
+            "\r\n";
+
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, proxy.Port);
+        var stream = tcp.GetStream();
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(head));
+        await stream.FlushAsync();
+        // The client is still uploading the body
+        await Task.Delay(TimeSpan.FromMilliseconds(500));
+        var bodySentAt = DateTime.Now;
+        await stream.WriteAsync(Encoding.ASCII.GetBytes("hello"));
+        await stream.FlushAsync();
+
+        var response = await ReadStatusLineAsync(stream);
+
+        Assert.Contains(MockShortCircuitPlugin.MockStatus.ToString(CultureInfo.InvariantCulture), response, StringComparison.Ordinal);
+        Assert.NotNull(mock.LastRequestReceivedAt);
+        Assert.True(mock.LastRequestReceivedAt < bodySentAt, $"RequestReceivedAt {mock.LastRequestReceivedAt:o} isn't before the body was sent at {bodySentAt:o}");
+    }
+
     private static async Task<string> ReadStatusLineAsync(NetworkStream stream)
     {
         var buffer = new byte[1024];

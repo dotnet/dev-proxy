@@ -25,6 +25,8 @@ internal sealed class MockShortCircuitPlugin(ISet<UrlToWatch> urlsToWatch)
 
     public override string Name => nameof(MockShortCircuitPlugin);
 
+    public DateTime? LastRequestReceivedAt { get; private set; }
+
     public override Task BeforeRequestAsync(
         ProxyRequestArgs e, CancellationToken cancellationToken)
     {
@@ -34,6 +36,7 @@ internal sealed class MockShortCircuitPlugin(ISet<UrlToWatch> urlsToWatch)
             return Task.CompletedTask;
         }
 
+        LastRequestReceivedAt = e.RequestReceivedAt;
         e.ProxySession.Respond(
             MockBody,
             (HttpStatusCode)MockStatus,
