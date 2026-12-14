@@ -479,6 +479,246 @@ public sealed class OpenApiMockResponsePluginTests
         Assert.Equal(5m, properties["tags"]!["items"]!["minimum"]!.GetValue<decimal>());
     }
 
+    private const string ItemPathsYaml = """
+        /items/{id}:
+          get:
+            parameters:
+              - { name: id, in: path, required: true, schema: { type: integer } }
+            responses:
+              '200':
+                description: OK
+                content:
+                  application/json:
+                    schema: { $ref: '#/components/schemas/Item' }
+        /items:
+          get:
+            parameters:
+              - { name: status, in: query, schema: { type: string } }
+            responses:
+              '200':
+                description: OK
+                content:
+                  application/json:
+                    schema: { type: array, items: { $ref: '#/components/schemas/Item' } }
+          post:
+            responses:
+              '201':
+                description: Created
+                content:
+                  application/json:
+                    schema: { $ref: '#/components/schemas/Item' }
+        """;
+
+    private const string ItemComponentsYaml = """
+        schemas:
+          Item:
+            type: object
+            properties:
+              id: { type: integer, readOnly: true }
+              title: { type: string }
+              status: { type: string }
+              secret: { type: string, writeOnly: true }
+              count: { type: integer }
+        """;
+
+    [Fact]
+    public async Task PathParameter_IsReflectedPerRequest()
+    {
+        var results = await SendItemsAsync("", new DisabledLanguageModelClient(),
+            (HttpMethod.Get, "/items/41", null),
+            (HttpMethod.Get, "/items/42", null),
+            (HttpMethod.Get, "/items/41", null));
+
+        Assert.Equal([41, 42, 41], results.Select(r => JsonNode.Parse(r.Body)!["id"]!.GetValue<int>()));
+        Assert.All(results, r => Assert.False(r.OriginReceived));
+    }
+
+    [Fact]
+    public async Task PathParameterNotMatchingPropertyType_IsNotReflected()
+    {
+        var results = await SendItemsAsync("", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items/abc", null));
+
+        Assert.Equal(0, JsonNode.Parse(results[0].Body)!["id"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task ReflectRequestDisabled_ReturnsUnmodifiedBody()
+    {
+        var results = await SendItemsAsync("\"reflectRequest\": false", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items/42", null));
+
+        Assert.Equal(0, JsonNode.Parse(results[0].Body)!["id"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task RequestBodyFields_AreReflectedExceptReadOnlyWriteOnlyAndInvalid()
+    {
+        var results = await SendItemsAsync("", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/items", """{ "title": "x", "id": 7, "secret": "s", "count": "not a number", "unknown": 1 }"""));
+
+        var body = JsonNode.Parse(results[0].Body)!.AsObject();
+        Assert.Equal(HttpStatusCode.Created, results[0].Status);
+        Assert.Equal("x", body["title"]!.GetValue<string>());
+        Assert.Equal(0, body["id"]!.GetValue<int>());
+        Assert.False(body.ContainsKey("secret"));
+        Assert.Equal(0, body["count"]!.GetValue<int>());
+        Assert.False(body.ContainsKey("unknown"));
+    }
+
+    [Fact]
+    public async Task QueryParameter_IsNotReflectedInArrayItems()
+    {
+        var results = await SendItemsAsync("", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items?status=done", null));
+
+        Assert.Equal("string", JsonNode.Parse(results[0].Body)![0]!["status"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task QueryParameter_IsReflectedInExample()
+    {
+        var results = await SendAsync("""
+            /search:
+              get:
+                parameters:
+                  - { name: q, in: query, schema: { type: string } }
+                  - { name: limit, in: query, schema: { type: string } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            q: { type: string }
+                            limit: { type: integer }
+                            total: { type: integer }
+                        example: { q: example, limit: 10, total: 3 }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/search?q=dev%20proxy&limit=5", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "q": "dev proxy", "limit": 5, "total": 3 }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
+    public async Task MappedPathParameter_IsReflectedInNestedProperty()
+    {
+        var results = await SendAsync("""
+            /repos/{owner}/{repo}:
+              get:
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            name: { type: string }
+                            owner:
+                              type: object
+                              properties:
+                                login: { type: string }
+                                id: { type: integer }
+            """, null, "\"reflectRequestMappings\": { \"owner\": \"/owner/login\", \"repo\": \"/name\" }",
+            new DisabledLanguageModelClient(), (HttpMethod.Get, "/repos/dotnet/dev-proxy", null));
+
+        Assert.True(JsonNode.DeepEquals(
+            JsonNode.Parse("""{ "name": "dev-proxy", "owner": { "login": "dotnet", "id": 0 } }"""),
+            JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
+    public async Task UseLanguageModelDisabled_ProducesIdenticalResponsesWithoutCallingModel()
+    {
+        var firstClient = new FakeLanguageModelClient("{ \"title\": \"generated\" }");
+        var secondClient = new FakeLanguageModelClient("{ \"title\": \"generated\" }");
+        (HttpMethod, string, string?)[] requests =
+        [
+            (HttpMethod.Get, "/items/42", null),
+            (HttpMethod.Get, "/items?status=done", null),
+            (HttpMethod.Post, "/items", """{ "title": "x" }""")
+        ];
+
+        var first = await SendItemsAsync("\"useLanguageModel\": false", firstClient, requests);
+        var second = await SendItemsAsync("\"useLanguageModel\": false", secondClient, requests);
+
+        Assert.Equal(first.Select(r => r.Body), second.Select(r => r.Body));
+        Assert.Equal(0, firstClient.CompletionCount);
+        Assert.Equal(0, secondClient.CompletionCount);
+    }
+
+    [Fact]
+    public void TryBuildDocumentedResponse_UsesExactRangeAndDefaultResponses()
+    {
+        var operation = ParseOperation("""
+            responses:
+              '200': { description: OK }
+              '404':
+                description: Not found
+                content:
+                  application/json:
+                    example: { message: not found }
+              4XX:
+                description: Client error
+                content:
+                  application/json:
+                    schema: { type: object, properties: { error: { type: string } } }
+              default:
+                description: Error
+                content:
+                  text/plain:
+                    schema: { type: string }
+            """);
+
+        Assert.True(OpenApiResponseBuilder.TryBuildDocumentedResponse(operation, HttpStatusCode.NotFound, out var notFound));
+        AssertDocumentedResponse(HttpStatusCode.NotFound, "application/json", """{"message":"not found"}""", notFound);
+
+        Assert.True(OpenApiResponseBuilder.TryBuildDocumentedResponse(operation, HttpStatusCode.UnprocessableEntity, out var invalid));
+        AssertDocumentedResponse(HttpStatusCode.UnprocessableEntity, "application/json", """{"error":"string"}""", invalid);
+
+        Assert.True(OpenApiResponseBuilder.TryBuildDocumentedResponse(operation, HttpStatusCode.InternalServerError, out var serverError));
+        Assert.Equal(new OpenApiDocumentedResponse(HttpStatusCode.InternalServerError, "text/plain", "string"), serverError);
+    }
+
+    private static void AssertDocumentedResponse(HttpStatusCode statusCode, string contentType, string jsonBody, OpenApiDocumentedResponse? response)
+    {
+        Assert.NotNull(response);
+        Assert.Equal(statusCode, response.StatusCode);
+        Assert.Equal(contentType, response.ContentType);
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(jsonBody), JsonNode.Parse(response.Body!)), response.Body);
+    }
+
+    [Fact]
+    public void TryBuildDocumentedResponse_ReturnsFalseForUndocumentedStatus()
+    {
+        var operation = ParseOperation("""
+            responses:
+              '200': { description: OK }
+            """);
+
+        Assert.False(OpenApiResponseBuilder.TryBuildDocumentedResponse(operation, HttpStatusCode.NotFound, out var response));
+        Assert.Null(response);
+    }
+
+    private static Task<List<(HttpStatusCode Status, string Body, bool OriginReceived)>> SendItemsAsync(
+        string configJson, ILanguageModelClient languageModelClient, params (HttpMethod, string, string?)[] requests) =>
+        SendAsync(ItemPathsYaml, ItemComponentsYaml, configJson, languageModelClient, requests);
+
+    private static OpenApiOperation ParseOperation(string operationYaml)
+    {
+        var spec = string.Join('\n', [
+            "openapi: 3.0.1",
+            "info: { title: Test, version: '1.0' }",
+            "paths:",
+            "  /test:",
+            "    get:",
+            .. Indent(operationYaml, 6)
+        ]);
+        var settings = new OpenApiReaderSettings();
+        settings.AddYamlReader();
+        var document = OpenApiDocument.Parse(spec, null, settings).Document!;
+        return document.Paths["/test"].Operations![HttpMethod.Get];
+    }
+
     private static JsonNode? Generate(IOpenApiSchema schema)
     {
         Assert.True(OpenApiSchemaSampleGenerator.TryGenerateSample(schema, out var sample));
@@ -511,6 +751,21 @@ public sealed class OpenApiMockResponsePluginTests
     private static async Task<List<(HttpStatusCode Status, string Body, bool OriginReceived)>> GetAsync(
         string path, string responseYaml, ILanguageModelClient languageModelClient, int requestCount = 1)
     {
+        var pathsYaml = string.Join('\n', [
+            $"{path}:",
+            "  get:",
+            "    responses:",
+            "      '200':",
+            "        description: OK",
+            .. Indent(responseYaml, 8)
+        ]);
+        return await SendAsync(pathsYaml, null, "", languageModelClient, [.. Enumerable.Repeat((HttpMethod.Get, path, (string?)null), requestCount)]);
+    }
+
+    private static async Task<List<(HttpStatusCode Status, string Body, bool OriginReceived)>> SendAsync(
+        string pathsYaml, string? componentsYaml, string configJson, ILanguageModelClient languageModelClient,
+        params (HttpMethod Method, string PathAndQuery, string? JsonBody)[] requests)
+    {
         await using var origin = await FakeOrigin.StartAsync();
 
         var dir = Directory.CreateTempSubdirectory("devproxy-openapimock-");
@@ -521,21 +776,20 @@ public sealed class OpenApiMockResponsePluginTests
                 "openapi: 3.0.1",
                 "info: { title: Test, version: '1.0' }",
                 "servers:",
-                $"  - url: http://{origin.Host}",
+                $"  - url: http://{origin.Host}/api",
                 "paths:",
-                $"  {path}:",
-                "    get:",
-                "      responses:",
-                "        '200':",
-                "          description: OK",
-                .. Indent(responseYaml, 10)
+                .. Indent(pathsYaml, 2),
+                .. componentsYaml is null ? [] : new[] { "components:" }.Concat(Indent(componentsYaml, 2))
             ]));
 
             var proxyConfig = new TestProxyConfiguration
             {
                 ConfigFile = Path.Combine(dir.FullName, "devproxyrc.json"),
             };
-            var config = PluginConfig.FromJson($$"""{ "specFile": "{{specFile.Replace("\\", "\\\\", StringComparison.Ordinal)}}" }""");
+            var specFileJson = specFile.Replace("\\", "\\\\", StringComparison.Ordinal);
+            var config = PluginConfig.FromJson(string.IsNullOrEmpty(configJson) ?
+                $$"""{ "specFile": "{{specFileJson}}" }""" :
+                $$"""{ "specFile": "{{specFileJson}}", {{configJson}} }""");
 
             using var plugin = new OpenApiMockResponsePlugin(
                 TestDefaults.HttpClient,
@@ -552,11 +806,16 @@ public sealed class OpenApiMockResponsePluginTests
             using var client = proxy.CreateHttpClient();
 
             var results = new List<(HttpStatusCode, string, bool)>();
-            for (var i = 0; i < requestCount; i++)
+            foreach (var (method, pathAndQuery, jsonBody) in requests)
             {
-                using var httpResponse = await client.GetAsync(new Uri($"http://{origin.Host}{path}"));
+                using var request = new HttpRequestMessage(method, new Uri($"http://{origin.Host}/api{pathAndQuery}"));
+                if (jsonBody is not null)
+                {
+                    request.Content = new StringContent(jsonBody, System.Text.Encoding.UTF8, "application/json");
+                }
+                using var httpResponse = await client.SendAsync(request);
                 var body = await httpResponse.Content.ReadAsStringAsync();
-                results.Add((httpResponse.StatusCode, body, origin.ReceivedRequests.Any(r => r.PathAndQuery == path)));
+                results.Add((httpResponse.StatusCode, body, origin.ReceivedRequests.Any(r => r.PathAndQuery == $"/api{pathAndQuery}")));
             }
             return results;
         }
