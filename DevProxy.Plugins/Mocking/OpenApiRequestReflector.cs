@@ -91,6 +91,16 @@ internal static partial class OpenApiRequestReflector
         ArgumentNullException.ThrowIfNull(schema);
         ArgumentNullException.ThrowIfNull(parameters);
 
+        try
+        {
+            // a generated body with duplicate property names can't be reflected into
+            _ = CountNodes(body);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+
         if (requestBody is not null)
         {
             try
@@ -260,6 +270,8 @@ internal static partial class OpenApiRequestReflector
                 }
 
                 parent[propertyName] = match.Value;
+                // cached results of the candidate's ancestors are stale after the change
+                context.ConstraintResults.Clear();
                 // the value can select a different branch, eg. when it's a discriminator
                 if (!TryResolve(candidate, schema, pointer, context, out _, out _, out var appliedSchemas) ||
                     appliedSchemas.Any(s => s.WriteOnly) ||
@@ -295,6 +307,8 @@ internal static partial class OpenApiRequestReflector
             changed = false;
             foreach (var entry in applied.ToList())
             {
+                // earlier iterations might have changed the response
+                context.ConstraintResults.Clear();
                 if (TryResolve(working, schema, entry.Pointer, context, out var parent, out var propertyName, out var declarations) &&
                     !declarations.Any(s => s.WriteOnly || (entry.FromBody && s.ReadOnly)) &&
                     declarations.Count == entry.Schemas.Count &&
@@ -693,6 +707,11 @@ internal static partial class OpenApiRequestReflector
         bool Matches(IOpenApiSchema a) => a is not null &&
             MatchesStructure(value, a, context) && SatisfiesConstraints(value, a, context, depth + 1);
 
+        if (schema.Not is not null && Matches(schema.Not))
+        {
+            return false;
+        }
+
         if (schema.AnyOf is { Count: > 0 } && !schema.AnyOf.Any(Matches))
         {
             return false;
@@ -759,10 +778,9 @@ internal static partial class OpenApiRequestReflector
             {
                 JsonObject obj => "o:" + string.Join(',', obj.Select(p => p.Key).Order(StringComparer.Ordinal)),
                 JsonArray items => "a:" + items.Count.ToString(CultureInfo.InvariantCulture),
-                // numbers are compared by value, eg. 1 equals 1.0
+                // numbers are compared by their exact value, eg. 1 equals 1.0 and 1e30 equals 10e29
                 JsonValue value when value.GetValueKind() == JsonValueKind.Number &&
-                    decimal.TryParse(value.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var number) =>
-                    "n:" + (number / 1.0000000000000000000000000000m).ToString(CultureInfo.InvariantCulture),
+                    GetCanonicalNumber(value.ToJsonString()) is { } number => "n:" + number,
                 null => "null",
                 _ => "v:" + item.ToJsonString()
             };
@@ -772,7 +790,8 @@ internal static partial class OpenApiRequestReflector
                 continue;
             }
             context.Charge(bucket.Count);
-            if (bucket.Any(other => JsonNode.DeepEquals(item, other)))
+            // numbers in the same bucket are equal
+            if (key.StartsWith("n:", StringComparison.Ordinal) || bucket.Any(other => JsonNode.DeepEquals(item, other)))
             {
                 return true;
             }

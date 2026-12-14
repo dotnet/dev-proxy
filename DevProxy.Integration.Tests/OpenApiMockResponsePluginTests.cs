@@ -1250,6 +1250,90 @@ public sealed class OpenApiMockResponsePluginTests
     }
 
     [Fact]
+    public async Task GeneratedBodyWithDuplicatePropertyNames_IsReturnedWithoutReflection()
+    {
+        var client = new FakeLanguageModelClient("""{ "title": "a", "title": "b" }""");
+
+        var results = await SendItemsAsync("", client, (HttpMethod.Get, "/items/42", null));
+
+        Assert.Equal(HttpStatusCode.OK, results[0].Status);
+        Assert.False(results[0].OriginReceived);
+        Assert.DoesNotContain("42", results[0].Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ParameterSelectingDifferentAnyOfBranch_IsReflected()
+    {
+        var results = await SendAsync("""
+            /items:
+              get:
+                parameters:
+                  - { name: title, in: query, schema: { type: string } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          anyOf:
+                            - { type: object, maxProperties: 1, properties: { id: { type: integer }, title: { type: string } } }
+                            - { type: object, minProperties: 2, properties: { id: { type: integer }, title: { type: string } } }
+                        example: { id: 5 }
+            """, null, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Get, "/items?title=Foo", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "id": 5, "title": "Foo" }"""), JsonNode.Parse(results[0].Body)), results[0].Body);
+    }
+
+    [Theory]
+    [InlineData("42", "5")]
+    [InlineData("7", "7")]
+    public async Task ValuesMatchingNegatedSchema_AreNotReflected(string id, string expected)
+    {
+        var results = await SendAsync("""
+            /items/{id}:
+              get:
+                parameters:
+                  - { name: id, in: path, required: true, schema: { type: integer } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema: { type: object, properties: { id: { type: integer, not: { enum: [42] } } } }
+                        example: { id: 5 }
+            """, null, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Get, $"/items/{id}", null));
+
+        Assert.Equal(expected, JsonNode.Parse(results[0].Body)?["id"]?.ToJsonString());
+    }
+
+    [Theory]
+    [InlineData("[1e30, 10e29]", "[1]")]
+    [InlineData("[1e30, 2e30]", "[1e30,2e30]")]
+    public async Task UniqueItems_AreComparedByExactNumericValue(string values, string expected)
+    {
+        var results = await SendAsync("""
+            /measurements:
+              post:
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { type: object, properties: { values: { type: array, uniqueItems: true, items: { type: number } } } }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { type: object, properties: { values: { type: array, uniqueItems: true, items: { type: number } } } }
+                        example: { values: [1] }
+            """, null, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/measurements", $$"""{ "values": {{values}} }"""));
+
+        Assert.Equal(expected, JsonNode.Parse(results[0].Body)?["values"]?.ToJsonString());
+    }
+
+    [Fact]
     public async Task RepeatedSchemaReferences_AreEvaluatedOnce()
     {
         var components = new System.Text.StringBuilder("schemas:\n");
