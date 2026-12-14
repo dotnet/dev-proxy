@@ -53,11 +53,18 @@ public sealed class MockGeneratorPlugin(
         "Age", "Date", "Expires", "NEL", "Report-To", "Server-Timing"
     };
 
+    // response headers whose value is a URL
+    private static readonly HashSet<string> s_urlHeaders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Content-Location", "Location"
+    };
+
     // JSON properties that commonly hold credentials in response bodies, for example
     // OAuth token responses. Generic names, like code or key, are left out because
     // they also appear in non-sensitive payloads, such as error responses.
-    private static readonly string[] s_sensitiveJsonProperties =
-    [
+    // Matched case-insensitively, so PascalCase variants are covered too.
+    private static readonly HashSet<string> s_sensitiveJsonProperties = new(StringComparer.OrdinalIgnoreCase)
+    {
         "access_token",
         "accessToken",
         "api_key",
@@ -71,12 +78,9 @@ public sealed class MockGeneratorPlugin(
         "refreshToken",
         "secret",
         "token"
-    ];
+    };
 
     public override string Name => nameof(MockGeneratorPlugin);
-
-    private IEnumerable<string> JsonPathsToRedact =>
-        s_sensitiveJsonProperties.Select(p => $"$..['{p}']").Concat(Configuration.RedactJsonPaths);
 
     public override async Task AfterRecordingStopAsync(RecordingArgs e, CancellationToken cancellationToken)
     {
@@ -200,14 +204,24 @@ public sealed class MockGeneratorPlugin(
             .Order(StringComparer.Ordinal)
             .Prepend(statusCode.ToString(CultureInfo.InvariantCulture))
             .Append(binaryBody is not null ? Convert.ToBase64String(SHA256.HashData(binaryBody)) : JsonSerializer.Serialize(jsonBody)));
-        var requestBody = request.Method != "GET" && request.HasBody ? request.BodyString : null;
+        var requestBody = Configuration.MatchRequestBody && request.Method != "GET" && request.HasBody ? request.BodyString : null;
         return new(mock, binaryBody, responseKey, request.Url, requestBody, request.ContentType);
     }
 
     private string GetHeaderValue(string name, string value)
     {
-        if (Configuration.IncludeSensitiveInformation ||
-            !Http.SensitiveHeaders.Contains(name, StringComparer.OrdinalIgnoreCase))
+        if (Configuration.IncludeSensitiveInformation)
+        {
+            return value;
+        }
+
+        // redirects, for example OAuth callbacks, can carry codes and tokens
+        if (s_urlHeaders.Contains(name))
+        {
+            return RedactUrlParameters(value, Redacted);
+        }
+
+        if (!Http.SensitiveHeaders.Contains(name, StringComparer.OrdinalIgnoreCase))
         {
             return value;
         }
@@ -228,29 +242,33 @@ public sealed class MockGeneratorPlugin(
     /// a wildcard, so the recorded secret isn't stored and the mock still matches
     /// when the replayed request uses a different value.
     /// </summary>
-    private string GetUrl(string url)
+    private string GetUrl(string url) =>
+        Configuration.IncludeSensitiveInformation ? url : RedactUrlParameters(url, "*");
+
+    /// <summary>
+    /// Replaces the values of sensitive parameters in the query and the fragment
+    /// of the URL.
+    /// </summary>
+    private static string RedactUrlParameters(string url, string replacement)
     {
-        if (Configuration.IncludeSensitiveInformation)
-        {
-            return url;
-        }
+        var fragmentIndex = url.IndexOf('#', StringComparison.Ordinal);
+        var fragment = fragmentIndex < 0 ? "" : $"#{RedactParameters(url[(fragmentIndex + 1)..], replacement)}";
+        var withoutFragment = fragmentIndex < 0 ? url : url[..fragmentIndex];
 
-        var queryIndex = url.IndexOf('?', StringComparison.Ordinal);
-        if (queryIndex < 0)
-        {
-            return url;
-        }
+        var queryIndex = withoutFragment.IndexOf('?', StringComparison.Ordinal);
+        return queryIndex < 0
+            ? $"{withoutFragment}{fragment}"
+            : $"{withoutFragment[..(queryIndex + 1)]}{RedactParameters(withoutFragment[(queryIndex + 1)..], replacement)}{fragment}";
+    }
 
-        var query = string.Join('&', url[(queryIndex + 1)..].Split('&').Select(pair =>
+    private static string RedactParameters(string parameters, string replacement) =>
+        string.Join('&', parameters.Split('&').Select(pair =>
         {
             var parts = pair.Split('=', 2);
             return parts.Length == 2 && IsSensitiveFormField(HttpUtility.UrlDecode(parts[0]))
-                ? $"{parts[0]}=*"
+                ? $"{parts[0]}={replacement}"
                 : pair;
         }));
-
-        return $"{url[..(queryIndex + 1)]}{query}";
-    }
 
     private static bool IsSensitiveFormField(string? name) =>
         name is not null && Http.SensitiveQueryParameters.Contains(name, StringComparer.OrdinalIgnoreCase);
@@ -322,8 +340,12 @@ public sealed class MockGeneratorPlugin(
 
     private List<JToken> SelectSensitiveTokens(JToken token)
     {
-        var matches = new List<JToken>();
-        foreach (var path in JsonPathsToRedact)
+        var matches = (token is JContainer container ? container.Descendants() : [])
+            .OfType<JProperty>()
+            .Where(p => s_sensitiveJsonProperties.Contains(p.Name))
+            .Select(p => p.Value)
+            .ToList();
+        foreach (var path in Configuration.RedactJsonPaths)
         {
             try
             {

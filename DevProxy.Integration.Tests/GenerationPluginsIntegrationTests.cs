@@ -434,10 +434,16 @@ public sealed class GenerationPluginsIntegrationTests
             .WithResponse(
                 HttpStatusCode.OK,
                 headers: [("Content-Type", "application/json")],
-                body: """{ "token_type": "Bearer", "access_token": "canary-token", "expires_in": 3599, "nested": { "refresh_token": "canary-refresh" } }""")
+                body: """{ "token_type": "Bearer", "access_token": "canary-token", "expires_in": 3599, "nested": { "refresh_token": "canary-refresh", "ClientSecret": "canary-pascal" } }""")
+            .AsRequestLog(MessageType.InterceptedResponse),
+        TestExchange
+            .Request("GET", "https://api.contoso.com/authorize")
+            .WithResponse(
+                HttpStatusCode.Redirect,
+                headers: [("Location", "https://app.contoso.com/callback?code=canary-code&state=s1#access_token=canary-fragment&state=s1")])
             .AsRequestLog(MessageType.InterceptedResponse)];
 
-    private static readonly string[] Canaries = ["canary-query", "canary-auth", "canary-cookie", "canary-email", "canary-secret", "canary-token", "canary-refresh"];
+    private static readonly string[] Canaries = ["canary-query", "canary-auth", "canary-cookie", "canary-email", "canary-secret", "canary-token", "canary-refresh", "canary-pascal", "canary-code", "canary-fragment"];
 
     private static async Task<string> ReadFolderAsync(DirectoryInfo folder) =>
         string.Join('\n', await Task.WhenAll(folder.GetFiles("*", SearchOption.AllDirectories).Select(f => File.ReadAllTextAsync(f.FullName))));
@@ -454,7 +460,7 @@ public sealed class GenerationPluginsIntegrationTests
             Assert.All(Canaries, c => Assert.DoesNotContain(c, content, StringComparison.Ordinal));
 
             var mocks = ReadMocks(folder);
-            var me = mocks.Single(m => m.GetProperty("request").GetProperty("method").GetString() == "GET");
+            var me = mocks.Single(m => m.GetProperty("request").GetProperty("url").GetString()!.Contains("/me", StringComparison.Ordinal));
             Assert.Equal("https://api.contoso.com/me?api_key=*&page=2", me.GetProperty("request").GetProperty("url").GetString());
             Assert.Contains(me.GetProperty("response").GetProperty("headers").EnumerateArray(), h =>
                 h.GetProperty("name").GetString() == "Set-Cookie" &&
@@ -468,6 +474,12 @@ public sealed class GenerationPluginsIntegrationTests
             Assert.Equal("REDACTED", token.GetProperty("access_token").GetString());
             Assert.Equal("REDACTED", token.GetProperty("nested").GetProperty("refresh_token").GetString());
             Assert.Equal(3599, token.GetProperty("expires_in").GetInt32());
+            Assert.Equal("REDACTED", token.GetProperty("nested").GetProperty("ClientSecret").GetString());
+
+            var redirect = mocks.Single(m => m.GetProperty("request").GetProperty("url").GetString()!.EndsWith("/authorize", StringComparison.Ordinal));
+            Assert.Contains(redirect.GetProperty("response").GetProperty("headers").EnumerateArray(), h =>
+                h.GetProperty("name").GetString() == "Location" &&
+                h.GetProperty("value").GetString() == "https://app.contoso.com/callback?code=REDACTED&state=s1#access_token=REDACTED&state=s1");
         }
         finally
         {
