@@ -57,6 +57,7 @@ if ($Architecture) {
 $work = Join-Path ([System.IO.Path]::GetTempPath()) "devproxy-smoke-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $work | Out-Null
 # Keep the generated root certificate out of the user's profile.
+$inheritedCertPath = $env:DEV_PROXY_CERT_PATH
 $env:DEV_PROXY_CERT_PATH = Join-Path $work 'rootCert.pfx'
 # Let the instance generate a disposable API token instead of reusing an inherited one.
 $inheritedApiToken = $env:DEV_PROXY_API_TOKEN
@@ -151,14 +152,20 @@ finally {
     if ($proxyPid) {
         & $exe stop --pid $proxyPid | Out-Host
         if ($LASTEXITCODE -ne 0) {
-            Stop-Process -Id $proxyPid -Force -ErrorAction SilentlyContinue
+            # --force verifies the recorded process identity, so a reused PID isn't killed.
+            & $exe stop --force --pid $proxyPid | Out-Host
         }
     }
     if (-not $succeeded -and $logFile -and (Test-Path $logFile)) {
         Write-Host '--- Dev Proxy log ---'
         Get-Content $logFile | Out-Host
     }
-    Remove-Item Env:DEV_PROXY_CERT_PATH -ErrorAction SilentlyContinue
+    if ($inheritedCertPath) {
+        $env:DEV_PROXY_CERT_PATH = $inheritedCertPath
+    }
+    else {
+        Remove-Item Env:DEV_PROXY_CERT_PATH -ErrorAction SilentlyContinue
+    }
     if ($inheritedApiToken) {
         $env:DEV_PROXY_API_TOKEN = $inheritedApiToken
     }
