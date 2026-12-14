@@ -77,8 +77,13 @@ let failed = false;
 function devproxy(args, { expectExitCode = 0 } = {}) {
   console.log(`> devproxy ${args.join(' ')}`);
   const result = spawnSync(shim, args, { cwd: projectDir, encoding: 'utf8', shell: isWindows, timeout: 120_000 });
-  const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+  // Return stdout alone: stderr can carry unrelated text, such as the
+  // announcement, that would break parsing JSON output.
+  const output = result.stdout ?? '';
   console.log(output.trim());
+  if (result.stderr) {
+    console.error(result.stderr.trim());
+  }
   if (result.status !== expectExitCode) {
     console.error(`Expected exit code ${expectExitCode}, got ${result.status} (${result.error?.message ?? result.signal ?? 'no error'})`);
     failed = true;
