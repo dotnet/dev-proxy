@@ -688,30 +688,35 @@ public sealed class CrudApiPlugin(
         session.Respond(body, statusCode, headers);
     }
 
-    private void SendItems(ProxyRequestArgs e, IEnumerable<JToken>? items)
+    private void SendItems(ProxyRequestArgs e, Func<IEnumerable<JToken>?> selectItems)
     {
         var pagination = Configuration.Resource.Pagination;
-        if (pagination is null)
+        string body;
+        string? linkHeader = null;
+        lock (_dataLock)
         {
-            SendJsonResponse(JsonConvert.SerializeObject(items, Formatting.Indented), HttpStatusCode.OK, e.ProxySession);
-            return;
+            var items = selectItems();
+            if (pagination is null)
+            {
+                body = JsonConvert.SerializeObject(items, Formatting.Indented);
+            }
+            else
+            {
+                var allItems = items?.ToArray() ?? [];
+                var requestUri = e.ProxySession.Request.RequestUri;
+                var (page, perPage) = CrudApiResourceRules.GetPage(requestUri, pagination);
+                var pageItems = allItems.Skip((int)Math.Min((long)(page - 1) * perPage, int.MaxValue)).Take(perPage);
+                linkHeader = CrudApiResourceRules.BuildLinkHeader(requestUri, pagination, page, perPage, allItems.Length);
+                body = JsonConvert.SerializeObject(pageItems, Formatting.Indented);
+            }
         }
 
-        var allItems = items?.ToArray() ?? [];
-        var requestUri = e.ProxySession.Request.RequestUri;
-        var (page, perPage) = CrudApiResourceRules.GetPage(requestUri, pagination);
-        var pageItems = allItems.Skip((int)Math.Min((long)(page - 1) * perPage, int.MaxValue)).Take(perPage);
-        var linkHeader = CrudApiResourceRules.BuildLinkHeader(requestUri, pagination, page, perPage, allItems.Length);
-        SendJsonResponse(
-            JsonConvert.SerializeObject(pageItems, Formatting.Indented),
-            HttpStatusCode.OK,
-            e.ProxySession,
-            linkHeader is null ? null : [new("link", linkHeader)]);
+        SendJsonResponse(body, HttpStatusCode.OK, e.ProxySession, linkHeader is null ? null : [new("link", linkHeader)]);
     }
 
     private void GetAll(ProxyRequestArgs e, CrudApiAction action, IDictionary<string, string> parameters)
     {
-        SendItems(e, _data);
+        SendItems(e, () => _data);
         Logger.LogRequest($"200 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
     }
 
@@ -719,15 +724,24 @@ public sealed class CrudApiPlugin(
     {
         try
         {
-            if (!TryResolveQuery(action.Query, parameters, out var query) ||
-                SelectTokenSafe(query) is not JToken item)
+            string? body = null;
+            lock (_dataLock)
+            {
+                if (TryResolveQuery(action.Query, parameters, out var query) &&
+                    SelectTokenSafe(query) is JToken item)
+                {
+                    body = JsonConvert.SerializeObject(item, Formatting.Indented);
+                }
+            }
+
+            if (body is null)
             {
                 SendNotFoundResponse(e.ProxySession);
                 Logger.LogRequest($"404 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
                 return;
             }
 
-            SendJsonResponse(JsonConvert.SerializeObject(item, Formatting.Indented), HttpStatusCode.OK, e.ProxySession);
+            SendJsonResponse(body, HttpStatusCode.OK, e.ProxySession);
             Logger.LogRequest($"200 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
         }
         catch (Exception ex)
@@ -747,7 +761,7 @@ public sealed class CrudApiPlugin(
                 Logger.LogRequest($"200 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
                 return;
             }
-            SendItems(e, SelectTokensSafe(query));
+            SendItems(e, () => SelectTokensSafe(query));
             Logger.LogRequest($"200 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
         }
         catch (Exception ex)

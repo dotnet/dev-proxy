@@ -219,6 +219,30 @@ public sealed class CrudApiPluginResourceRulesTests
     }
 
     [Fact]
+    public async Task ConcurrentCreatesAndPaginatedReads_AllSucceed()
+    {
+        await using var api = await CrudApi.StartAsync("""
+            "generated": { "id": "@sequence" },
+            "pagination": { "pageSize": 5 },
+            "actions": [
+              { "action": "getMany", "url": "/items?state={state}", "query": "$.[?(@.state == '{state}')]" },
+              { "action": "create", "url": "/items" }
+            ]
+            """, """[ { "id": 1, "state": "open" } ]""");
+
+        var statuses = new ConcurrentBag<HttpStatusCode>();
+        await Parallel.ForEachAsync(Enumerable.Range(1, 400), new ParallelOptions { MaxDegreeOfParallelism = 16 }, async (i, ct) =>
+        {
+            using var response = i % 2 == 0
+                ? await api.Client.PostAsync(new Uri(api.Url("/repos/items")), Json("""{ "state": "open" }"""), ct)
+                : await api.Client.GetAsync(new Uri(api.Url("/repos/items?state=open&page=2")), ct);
+            statuses.Add(response.StatusCode);
+        });
+
+        Assert.DoesNotContain(HttpStatusCode.InternalServerError, statuses);
+    }
+
+    [Fact]
     public async Task CreateWithoutRequiredProperty_ReturnsConfiguredErrorAndDoesNotStoreItem()
     {
         await using var api = await CrudApi.StartAsync(GitHubRules + GitHubActions, GitHubData);
