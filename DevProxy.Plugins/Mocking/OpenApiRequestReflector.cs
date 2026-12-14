@@ -283,6 +283,8 @@ internal static partial class OpenApiRequestReflector
                 return true;
             }))
             {
+                // the parameter value replaces earlier values at the pointer
+                _ = applied.RemoveAll(a => string.Equals(a.Pointer, pointer, StringComparison.Ordinal));
                 applied.Add((pointer, resolvedSchemas, false));
             }
         }

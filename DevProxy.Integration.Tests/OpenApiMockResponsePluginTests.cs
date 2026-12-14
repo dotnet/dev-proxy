@@ -1398,6 +1398,40 @@ public sealed class OpenApiMockResponsePluginTests
     }
 
     [Fact]
+    public async Task ParameterOverwritingBodyValue_IsNotRestoredByBodyRestrictions()
+    {
+        var results = await SendAsync("""
+            /items:
+              post:
+                parameters:
+                  - { name: id, in: query, schema: { type: integer } }
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { $ref: '#/components/schemas/Item' }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { $ref: '#/components/schemas/Item' }
+                        example: { id: sample }
+            """, """
+            schemas:
+              Item:
+                type: object
+                properties:
+                  id:
+                    oneOf:
+                      - { type: string }
+                      - { type: integer, readOnly: true }
+            """, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/items?id=42", """{ "id": "body" }"""));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "id": 42 }"""), JsonNode.Parse(results[0].Body)), results[0].Body);
+    }
+
+    [Fact]
     public async Task RepeatedSchemaReferences_AreEvaluatedOnce()
     {
         var components = new System.Text.StringBuilder("schemas:\n");
