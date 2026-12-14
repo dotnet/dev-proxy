@@ -594,8 +594,10 @@ public sealed class OAuthProviderMockPlugin(
                     // Access tokens target APIs rather than the userinfo endpoint, so any audience issued by this provider is fine
                     AudienceValidator = (audiences, _, _) => audiences.Any(),
                 }, out _);
-                // Only access tokens carry client_id; ID tokens aren't valid for userinfo
-                subject = principal.HasClaim(c => c.Type == "client_id") ? principal.FindFirst("sub")?.Value : null;
+                // Only access tokens carry client_id; ID tokens and tokens without a signed-in user aren't valid for userinfo
+                subject = principal.HasClaim(c => c.Type == "client_id") && !principal.HasClaim("gty", "client-credentials")
+                    ? principal.FindFirst("sub")?.Value
+                    : null;
             }
             catch (Exception ex) when (ex is SecurityTokenException or ArgumentException)
             {
@@ -670,6 +672,11 @@ public sealed class OAuthProviderMockPlugin(
         accessTokenClaims["client_id"] = clientId;
         accessTokenClaims["azp"] = clientId;
         accessTokenClaims["jti"] = Guid.NewGuid().ToString();
+        if (user is null)
+        {
+            // Marks tokens without a signed-in user, like Auth0 does, so userinfo can reject them
+            accessTokenClaims["gty"] = "client-credentials";
+        }
         if (!string.IsNullOrEmpty(scope))
         {
             accessTokenClaims["scope"] = scope;
@@ -769,7 +776,7 @@ public sealed class OAuthProviderMockPlugin(
     }
 
     private string GetAudience(NameValueCollection parameters, string clientId) =>
-        parameters["audience"] ?? parameters["resource"] ?? Configuration.Audience ?? clientId;
+        Configuration.Audience ?? parameters["audience"] ?? parameters["resource"] ?? clientId;
 
     private static (string? ClientId, string? ClientSecret) GetClientCredentials(IHttpRequest request, NameValueCollection form)
     {

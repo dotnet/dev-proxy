@@ -26,7 +26,12 @@ public sealed class OAuthProviderMockPluginTests
     public async Task ClientCredentials_IssuesTokenThatValidatesAgainstDiscoveredJwks()
     {
         await using var origin = await FakeOrigin.StartAsync();
-        using var plugin = await CreatePluginAsync(origin.Host, """{ "audience": "api://contoso" }""");
+        using var plugin = await CreatePluginAsync(origin.Host, """
+            {
+              "audience": "api://contoso",
+              "users": [ { "sub": "app", "name": "Not the app" } ]
+            }
+            """);
         await using var proxy = await KestrelProxyHarness.StartAsync(origin.Host, [plugin]);
         using var client = proxy.CreateHttpClient();
 
@@ -44,15 +49,25 @@ public sealed class OAuthProviderMockPluginTests
             ["client_id"] = "app",
             ["client_secret"] = "secret",
             ["scope"] = "api.read",
+            // The configured audience takes precedence over request parameters
+            ["audience"] = "api://other",
+            ["resource"] = "api://another",
         });
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var tokenResponse = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         Assert.False(tokenResponse.RootElement.TryGetProperty("refresh_token", out _));
 
-        var jwt = await ValidateTokenAsync(tokenResponse.RootElement.GetProperty("access_token").GetString()!, configuration, "api://contoso");
+        var accessToken = tokenResponse.RootElement.GetProperty("access_token").GetString()!;
+        var jwt = await ValidateTokenAsync(accessToken, configuration, "api://contoso");
         Assert.Equal("app", jwt.Subject);
         Assert.Equal("api.read", jwt.Claims.Single(c => c.Type == "scope").Value);
         Assert.Equal(key.Kid, jwt.Header.Kid);
+
+        // Tokens without a signed-in user can't read a user's profile, even when the client ID matches a user's subject
+        using var userinfoRequest = new HttpRequestMessage(HttpMethod.Get, configuration.UserInfoEndpoint);
+        userinfoRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        using var userinfo = await client.SendAsync(userinfoRequest);
+        Assert.Equal(HttpStatusCode.Unauthorized, userinfo.StatusCode);
     }
 
     [Fact]
