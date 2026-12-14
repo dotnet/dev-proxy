@@ -207,13 +207,14 @@ internal static class OpenApiRequestReflector
                 var values = OpenApiSchemaValidator.GetParameterValueCandidates(
                     parameter.Values, conversionSchema, parameter.Name, parameter.Style, parameter.Explode,
                     parameter.Decode, SchemaValidationDirection.Response, context.StrictNullableEnums);
-                var value = values.FirstOrDefault(c => IsValid(c, propertySchemas, context));
-                if (value is null)
+                // null is a valid candidate, eg. for nullable properties
+                var match = values.Select(c => (Value: c, Found: true)).FirstOrDefault(c => IsValid(c.Value, propertySchemas, context));
+                if (!match.Found)
                 {
                     return false;
                 }
 
-                parent[propertyName] = value;
+                parent[propertyName] = match.Value;
                 return true;
             });
         }
@@ -225,9 +226,10 @@ internal static class OpenApiRequestReflector
     // read-only and write-only properties and properties that aren't declared
     private static JsonNode? Merge(JsonNode? value, JsonNode? existing, List<IOpenApiSchema> schemas, Context context, int depth)
     {
+        // the request value can't be filtered beyond the depth limit, so keep the generated value
         if (depth > MaxDepth)
         {
-            return value?.DeepClone();
+            return existing?.DeepClone();
         }
 
         switch (value)
@@ -305,7 +307,8 @@ internal static class OpenApiRequestReflector
             }
         }
 
-        var alternative = SelectAlternative(schema.OneOf is { Count: > 0 } ? schema.OneOf : schema.AnyOf, instance, context);
+        var alternative = OpenApiSchemaValidator.GetDiscriminatedBranch(instance, schema, context.DocumentUri) ??
+            SelectAlternative(schema.OneOf is { Count: > 0 } ? schema.OneOf : schema.AnyOf, instance, context);
         if (alternative is not null)
         {
             foreach (var nested in GetApplicableSchemas(alternative, instance, context, depth + 1, visited))
@@ -397,10 +400,10 @@ internal static class OpenApiRequestReflector
         {
             return false;
         }
-        // discriminated oneOf branches are selected by the structural validator
         if (schema.OneOf is { Count: > 0 } &&
             (schema.Discriminator?.PropertyName is { Length: > 0 } && value is JsonObject ?
-                !schema.OneOf.Any(Matches) : schema.OneOf.Where(Matches).Take(2).Count() != 1))
+                OpenApiSchemaValidator.GetDiscriminatedBranch(value, schema, context.DocumentUri) is not { } branch || !Matches(branch) :
+                schema.OneOf.Where(Matches).Take(2).Count() != 1))
         {
             return false;
         }
@@ -502,10 +505,11 @@ internal static class OpenApiRequestReflector
                 schema.MultipleOf is null && schema.Format?.ToLowerInvariant() is not ("int32" or "int64" or "float" or "double");
         }
 
-        if ((TryParseDecimal(schema.Minimum, out var minimum) && number < minimum) ||
-            (TryParseDecimal(schema.ExclusiveMinimum, out var exclusiveMinimum) && number <= exclusiveMinimum) ||
-            (TryParseDecimal(schema.Maximum, out var maximum) && number > maximum) ||
-            (TryParseDecimal(schema.ExclusiveMaximum, out var exclusiveMaximum) && number >= exclusiveMaximum) ||
+        // bounds out of decimal range can't be checked, so they reject the value
+        if (!TryParseBound(schema.Minimum, out var minimum) || (minimum is { } min && number < min) ||
+            !TryParseBound(schema.ExclusiveMinimum, out var exclusiveMinimum) || (exclusiveMinimum is { } exclusiveMin && number <= exclusiveMin) ||
+            !TryParseBound(schema.Maximum, out var maximum) || (maximum is { } max && number > max) ||
+            !TryParseBound(schema.ExclusiveMaximum, out var exclusiveMaximum) || (exclusiveMaximum is { } exclusiveMax && number >= exclusiveMax) ||
             (schema.MultipleOf is decimal multipleOf && multipleOf > 0 && number % multipleOf != 0))
         {
             return false;
@@ -557,8 +561,20 @@ internal static class OpenApiRequestReflector
         };
     }
 
-    private static bool TryParseDecimal(object? bound, out decimal value) =>
-        decimal.TryParse(bound?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+    private static bool TryParseBound(object? bound, out decimal? value)
+    {
+        value = null;
+        if (bound is null)
+        {
+            return true;
+        }
+        if (!decimal.TryParse(bound.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
+        {
+            return false;
+        }
+        value = parsed;
+        return true;
+    }
 
     // resolves the JSON pointer to the object that contains the property and
     // to the property's declarations. Doesn't create missing parent objects,

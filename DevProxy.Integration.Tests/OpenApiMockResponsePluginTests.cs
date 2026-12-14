@@ -820,6 +820,116 @@ public sealed class OpenApiMockResponsePluginTests
     }
 
     [Fact]
+    public async Task SpaceDelimitedQueryArray_IsDecodedBeforeSplitting()
+    {
+        var results = await SendAsync("""
+            /filter:
+              get:
+                parameters:
+                  - { name: tags, in: query, style: spaceDelimited, explode: false, schema: { type: array, items: { type: string } } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            tags: { type: array, items: { type: string } }
+                        example: { tags: [c] }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/filter?tags=a%20b", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "tags": ["a", "b"] }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
+    public async Task NullParameterValue_IsReflectedForNullableProperty()
+    {
+        var results = await SendAsync("""
+            /items:
+              get:
+                parameters:
+                  - { name: parentId, in: query, schema: { type: integer, nullable: true } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            parentId: { type: integer, nullable: true }
+                        example: { parentId: 5 }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items?parentId=", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "parentId": null }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
+    public async Task ValueWithBoundOutOfDecimalRange_IsNotReflected()
+    {
+        var results = await SendAsync("""
+            /items/{id}:
+              get:
+                parameters:
+                  - { name: id, in: path, required: true, schema: { type: number } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            id: { type: number, minimum: 1e40 }
+                        example: { id: 1e41 }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items/42", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "id": 1e41 }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Theory]
+    [InlineData("""{ "kind": "Dog", "password": "secret", "score": 5 }""", """{ "kind": "Dog", "score": 5 }""")]
+    [InlineData("""{ "kind": "Narrow", "score": 50 }""", """{ "kind": "Narrow", "score": 1 }""")]
+    public async Task RequestBody_IsReflectedUsingDiscriminatedBranch(string requestBody, string expected)
+    {
+        var results = await SendAsync("""
+            /pets:
+              post:
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { $ref: '#/components/schemas/Pet' }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { $ref: '#/components/schemas/Pet' }
+                        example: EXAMPLE
+            """.Replace("EXAMPLE", requestBody.Contains("Dog", StringComparison.Ordinal) ? "{ kind: Dog, score: 5 }" : "{ kind: Narrow, score: 1 }", StringComparison.Ordinal), """
+            schemas:
+              Pet:
+                oneOf:
+                  - $ref: '#/components/schemas/Cat'
+                  - $ref: '#/components/schemas/Dog'
+                  - $ref: '#/components/schemas/Narrow'
+                discriminator: { propertyName: kind }
+              Cat:
+                type: object
+                properties: { kind: { type: string }, password: { type: string }, score: { type: integer } }
+              Dog:
+                type: object
+                properties: { kind: { type: string }, password: { type: string, writeOnly: true }, score: { type: integer } }
+              Narrow:
+                type: object
+                properties: { kind: { type: string }, score: { type: integer, maximum: 10 } }
+            """, "", new DisabledLanguageModelClient(), (HttpMethod.Post, "/pets", requestBody));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
     public async Task RepeatedSchemaReferences_AreEvaluatedOnce()
     {
         var components = new System.Text.StringBuilder("schemas:\n");
