@@ -202,7 +202,7 @@ internal static partial class OpenApiRequestReflector
             foreach (var (name, value, propertySchemas) in bodyFields)
             {
                 var merged = Merge(value, candidate[name], propertySchemas, context, 0);
-                if (IsValid(merged, propertySchemas, context))
+                if (IsValid(merged, propertySchemas, context) && !IsProhibited(merged, propertySchemas, true, context))
                 {
                     candidate[name] = merged;
                     together.Add((name, propertySchemas));
@@ -221,7 +221,7 @@ internal static partial class OpenApiRequestReflector
             if (TryApply(candidate =>
             {
                 var merged = Merge(value, candidate[name], propertySchemas, context, 0);
-                if (!IsValid(merged, propertySchemas, context))
+                if (!IsValid(merged, propertySchemas, context) || IsProhibited(merged, propertySchemas, true, context))
                 {
                     return false;
                 }
@@ -274,7 +274,7 @@ internal static partial class OpenApiRequestReflector
                 context.ConstraintResults.Clear();
                 // the value can select a different branch, eg. when it's a discriminator
                 if (!TryResolve(candidate, schema, pointer, context, out _, out _, out var appliedSchemas) ||
-                    appliedSchemas.Any(s => s.WriteOnly) ||
+                    IsProhibited(match.Value, appliedSchemas, false, context) ||
                     !IsValid(match.Value, appliedSchemas, context))
                 {
                     return false;
@@ -310,7 +310,7 @@ internal static partial class OpenApiRequestReflector
                 // earlier iterations might have changed the response
                 context.ConstraintResults.Clear();
                 if (TryResolve(working, schema, entry.Pointer, context, out var parent, out var propertyName, out var declarations) &&
-                    !declarations.Any(s => s.WriteOnly || (entry.FromBody && s.ReadOnly)) &&
+                    !IsProhibited(parent[propertyName], declarations, entry.FromBody, context) &&
                     declarations.Count == entry.Schemas.Count &&
                     declarations.Zip(entry.Schemas).All(p => ReferenceEquals(p.First, p.Second)))
                 {
@@ -382,7 +382,7 @@ internal static partial class OpenApiRequestReflector
                     }
 
                     var childSchemas = GetPropertySchemas(schemas, obj, name, context);
-                    if (childSchemas.Count == 0 || childSchemas.Any(s => s.WriteOnly || (fromBody && s.ReadOnly)))
+                    if (childSchemas.Count == 0 || IsProhibited(child, childSchemas, fromBody, context))
                     {
                         if (hasGenerated)
                         {
@@ -496,7 +496,12 @@ internal static partial class OpenApiRequestReflector
             {
                 continue;
             }
-            result[name] = Merge(child, result[name], childSchemas, context, depth + 1);
+            var mergedChild = Merge(child, result[name], childSchemas, context, depth + 1);
+            if (IsProhibited(mergedChild, childSchemas, true, context))
+            {
+                continue;
+            }
+            result[name] = mergedChild;
             merged[name] = childSchemas;
         }
 
@@ -511,6 +516,7 @@ internal static partial class OpenApiRequestReflector
             {
                 var childSchemas = GetPropertySchemas(schemas, result, name, context);
                 if (IsReflectable(childSchemas) &&
+                    !IsProhibited(result[name], childSchemas, true, context) &&
                     childSchemas.Count == usedSchemas.Count &&
                     childSchemas.Zip(usedSchemas).All(p => ReferenceEquals(p.First, p.Second)))
                 {
@@ -534,6 +540,17 @@ internal static partial class OpenApiRequestReflector
 
     private static bool IsReflectable(List<IOpenApiSchema> propertySchemas) =>
         propertySchemas.Count > 0 && !propertySchemas.Any(s => s.ReadOnly || s.WriteOnly);
+
+    // whether the value can't be in the response, because the declarations or
+    // the oneOf/anyOf alternatives that the value selects are write-only or,
+    // for body values, read-only
+    private static bool IsProhibited(JsonNode? value, List<IOpenApiSchema> schemas, bool fromBody, Context context)
+    {
+        var visited = new HashSet<IOpenApiSchema>(ReferenceEqualityComparer.Instance);
+        return schemas
+            .SelectMany(s => GetApplicableSchemas(s, value, context, 0, visited))
+            .Any(s => s.WriteOnly || (fromBody && s.ReadOnly));
+    }
 
     // gets all declarations of the property in the applicable schemas, which a
     // value must satisfy together. Dynamic properties are declared by additionalProperties

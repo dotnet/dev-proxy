@@ -1333,6 +1333,70 @@ public sealed class OpenApiMockResponsePluginTests
         Assert.Equal(expected, JsonNode.Parse(results[0].Body)?["values"]?.ToJsonString());
     }
 
+    [Theory]
+    [InlineData("""{ "password": "secret" }""", "{}")]
+    [InlineData("""{ "password": 5 }""", """{"password":5}""")]
+    [InlineData("""{ "nested": { "password": "secret" } }""", """{"nested":{}}""")]
+    public async Task BodyValuesSelectingWriteOnlyAlternative_AreNotReflected(string body, string expected)
+    {
+        var results = await SendAsync("""
+            /users:
+              post:
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { $ref: '#/components/schemas/User' }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { $ref: '#/components/schemas/User' }
+                        example: {}
+            """, """
+            schemas:
+              Password:
+                oneOf:
+                  - { type: string, writeOnly: true }
+                  - { type: integer }
+              User:
+                type: object
+                properties:
+                  password: { $ref: '#/components/schemas/Password' }
+                  nested: { type: object, properties: { password: { $ref: '#/components/schemas/Password' } } }
+            """, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/users", body));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(results[0].Body)), results[0].Body);
+    }
+
+    [Fact]
+    public async Task ParameterSelectingWriteOnlyAlternative_IsNotReflected()
+    {
+        var results = await SendAsync("""
+            /users:
+              get:
+                parameters:
+                  - { name: password, in: query, schema: { type: string } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            password:
+                              oneOf:
+                                - { type: string, writeOnly: true }
+                                - { type: integer }
+                        example: {}
+            """, null, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Get, "/users?password=secret", null));
+
+        Assert.Equal("{}", JsonNode.Parse(results[0].Body)?.ToJsonString());
+    }
+
     [Fact]
     public async Task RepeatedSchemaReferences_AreEvaluatedOnce()
     {
