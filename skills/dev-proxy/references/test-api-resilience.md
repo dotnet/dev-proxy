@@ -316,7 +316,7 @@ Pass the emulator URL in an environment variable so the rewrite rule doesn't har
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.1.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
     { "name": "RetryAfterPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" },
     { "name": "RewritePlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "routeToEmulator" },
@@ -341,7 +341,7 @@ Pass the emulator URL in an environment variable so the rewrite rule doesn't har
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.1.0/rewriteplugin.rewritesfile.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rewriteplugin.rewritesfile.schema.json",
   "rewrites": [
     {
       "in": { "url": "^https://api\\.github\\.com/(.*)$" },
