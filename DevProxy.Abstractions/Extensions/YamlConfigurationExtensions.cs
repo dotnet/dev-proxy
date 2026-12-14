@@ -244,6 +244,14 @@ public sealed class YamlConfigurationProvider : FileConfigurationProvider, IEnvi
 
     private void FlattenSequenceNode(YamlSequenceNode sequenceNode, string prefix)
     {
+        // Represent empty sequences like the JSON provider does for empty
+        // arrays, so that they can clear values from other config sources
+        if (sequenceNode.Children.Count == 0)
+        {
+            Data[prefix] = string.Empty;
+            return;
+        }
+
         for (int i = 0; i < sequenceNode.Children.Count; i++)
         {
             var newPrefix = $"{prefix}{ConfigurationPath.KeyDelimiter}{i}";

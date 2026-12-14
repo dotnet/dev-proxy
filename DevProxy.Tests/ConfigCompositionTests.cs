@@ -233,6 +233,32 @@ public sealed class ConfigCompositionTests : IDisposable
         Assert.Contains(second, ex.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void TreatsEquivalentJsonAndYamlBooleansAsEqual()
+    {
+        _ = WriteFile("a/devproxyrc.json", """{ "plugins": [], "asSystemProxy": false }""");
+        _ = WriteFile("b/devproxyrc.yaml", "plugins: []\nasSystemProxy: false\n");
+        var rootConfigFile = WriteFile("devproxyrc.json", """{ "include": ["a/devproxyrc.json", "b/devproxyrc.yaml"] }""");
+
+        var configuration = BuildConfiguration(rootConfigFile);
+
+        Assert.False(configuration.GetValue<bool>("asSystemProxy"));
+    }
+
+    [Theory]
+    [InlineData("devproxyrc.json", """{ "include": ["a/devproxyrc.json"], "watchPids": [] }""")]
+    [InlineData("devproxyrc.json", """{ "include": ["a/devproxyrc.json"], "watchPids": null }""")]
+    [InlineData("devproxyrc.yaml", "include:\n  - a/devproxyrc.json\nwatchPids: []\n")]
+    public void LetsRootClearIncludedSettings(string rootFileName, string rootConfig)
+    {
+        _ = WriteFile("a/devproxyrc.json", """{ "plugins": [], "watchPids": [1234] }""");
+        var rootConfigFile = WriteFile(rootFileName, rootConfig);
+
+        var configuration = BuildConfiguration(rootConfigFile);
+
+        Assert.Null(configuration["watchPids:0"]);
+    }
+
     [Theory]
     [InlineData("""{ "include": ["missing.json"] }""", "not found")]
     [InlineData("""{ "include": ["a/devproxyrc.json", "a/../a/devproxyrc.json"] }""", "more than once")]

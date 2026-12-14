@@ -136,6 +136,11 @@ static class ConfigComposition
         conflicts = [];
         var merged = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         var settingSources = new Dictionary<string, (string Source, Dictionary<string, string> Values)>(StringComparer.OrdinalIgnoreCase);
+        // Exists() is false for settings that the root config clears, for
+        // example with 'null', so check which settings the root declares
+        var rootSettings = rootConfiguration.AsEnumerable()
+            .Select(kvp => kvp.Key.Split(ConfigurationPath.KeyDelimiter)[0])
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         foreach (var include in includes)
         {
@@ -144,7 +149,7 @@ static class ConfigComposition
             {
                 if (_nonGlobalKeys.Contains(setting.Key) ||
                     pluginSections.Contains(setting.Key) ||
-                    rootConfiguration.GetSection(setting.Key).Exists())
+                    rootSettings.Contains(setting.Key))
                 {
                     continue;
                 }
@@ -238,5 +243,10 @@ static class ConfigComposition
 
     private static bool AreEqual(Dictionary<string, string> first, Dictionary<string, string> second) =>
         first.Count == second.Count &&
-        first.All(kvp => second.TryGetValue(kvp.Key, out var value) && string.Equals(kvp.Value, value, StringComparison.Ordinal));
+        first.All(kvp => second.TryGetValue(kvp.Key, out var value) && AreEqual(kvp.Value, value));
+
+    // JSON and YAML config files represent booleans with different casing
+    private static bool AreEqual(string first, string second) =>
+        string.Equals(first, second, StringComparison.Ordinal) ||
+        (bool.TryParse(first, out var firstBool) && bool.TryParse(second, out var secondBool) && firstBool == secondBool);
 }
