@@ -231,7 +231,22 @@ No configuration properties.
 
 ### MockGeneratorPlugin
 
-No configuration properties.
+Generates a self-contained `mocks-<timestamp>/` folder in the current directory with `mocks.json`, binary response bodies (`response-N.bin`), and a `devproxyrc.json` that replays the recording with `MockResponsePlugin` (`blockUnmockedRequests: true`). All paths are relative, so you can move or commit the folder.
+
+| Property | Default | Description |
+|----------|---------|-------------|
+| `includeSensitiveInformation` | `false` | Keep secrets instead of redacting them |
+| `matchRequestBody` | `false` | Match write requests to the same URL by `bodyFragment` |
+| `redactJsonPaths` | `[]` | Extra JSONPath expressions (for example `$..email`) to redact in JSON bodies |
+
+**Record then replay:**
+
+1. Add `MockGeneratorPlugin` (and optionally `OpenApiSpecGeneratorPlugin`) to your config, start Dev Proxy, press `r` to record, exercise the API, press `s` to stop.
+2. Review the generated folder, then replay it offline with `devproxy --config-file mocks-<timestamp>/devproxyrc.json`.
+
+- Repeated requests to the same URL replay in recorded order using `nth`. Repeats with identical responses collapse into one mock. A request beyond the recorded count returns `502` instead of reaching the API.
+- By default, sensitive headers (`Authorization`, cookies, API keys) become `REDACTED` (`Set-Cookie` keeps its name and attributes), sensitive query parameter values become `*` (still matching on replay), and token, secret and password properties in JSON bodies are redacted while keeping the JSON shape.
+- Redaction doesn't cover secrets in URL path segments or in non-JSON bodies. Review the folder before committing it.
 
 ### ApiCenterOnboardingPlugin
 

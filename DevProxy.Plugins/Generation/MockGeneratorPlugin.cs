@@ -1,4 +1,4 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
@@ -8,16 +8,66 @@ using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Proxy.Http;
 using DevProxy.Abstractions.Utils;
 using DevProxy.Plugins.Mocking;
+using DevProxy.Plugins.Models;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Newtonsoft.Json.Linq;
+using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Web;
 
 namespace DevProxy.Plugins.Generation;
 
-public sealed class MockGeneratorPlugin(
-    ILogger<MockGeneratorPlugin> logger,
-    ISet<UrlToWatch> urlsToWatch) : BaseReportingPlugin(logger, urlsToWatch)
+public sealed class MockGeneratorPluginConfiguration
 {
+    public bool IncludeSensitiveInformation { get; set; }
+    public bool MatchRequestBody { get; set; }
+    public IEnumerable<string> RedactJsonPaths { get; set; } = [];
+}
+
+public sealed class MockGeneratorPlugin(
+    HttpClient httpClient,
+    ILogger<MockGeneratorPlugin> logger,
+    ISet<UrlToWatch> urlsToWatch,
+    IProxyConfiguration proxyConfiguration,
+    IConfigurationSection pluginConfigurationSection) :
+    BaseReportingPlugin<MockGeneratorPluginConfiguration>(
+        httpClient,
+        logger,
+        urlsToWatch,
+        proxyConfiguration,
+        pluginConfigurationSection)
+{
+    internal const string MocksFileName = "mocks.json";
+    internal const string ConfigFileName = "devproxyrc.json";
+    private const string Redacted = "REDACTED";
+    private const string SchemaBaseUrl = "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.1.0/";
+
+    // JSON properties that commonly hold credentials in response bodies, for example
+    // OAuth token responses. Generic names, like code or key, are left out because
+    // they also appear in non-sensitive payloads, such as error responses.
+    private static readonly string[] s_sensitiveJsonProperties =
+    [
+        "access_token",
+        "accessToken",
+        "api_key",
+        "apiKey",
+        "client_secret",
+        "clientSecret",
+        "id_token",
+        "idToken",
+        "password",
+        "refresh_token",
+        "refreshToken",
+        "secret",
+        "token"
+    ];
+
     public override string Name => nameof(MockGeneratorPlugin);
+
+    private IEnumerable<string> JsonPathsToRedact =>
+        s_sensitiveJsonProperties.Select(p => $"$..['{p}']").Concat(Configuration.RedactJsonPaths);
 
     public override async Task AfterRecordingStopAsync(RecordingArgs e, CancellationToken cancellationToken)
     {
@@ -33,7 +83,7 @@ public sealed class MockGeneratorPlugin(
 
         Logger.LogInformation("Creating mocks from recorded requests...");
 
-        var mocks = new List<MockResponse>();
+        var recordedMocks = new List<RecordedMock>();
 
         foreach (var request in e.RequestLogs)
         {
@@ -47,79 +97,162 @@ public sealed class MockGeneratorPlugin(
                 continue;
             }
 
-            var methodAndUrlString = request.Message;
-            Logger.LogDebug("Processing request {MethodAndUrlString}...", methodAndUrlString);
-
-            var (method, url) = GetMethodAndUrl(methodAndUrlString);
-            var response = request.Context.Session.Response!;
-
-            var newHeaders = new List<MockResponseHeader>();
-            newHeaders.AddRange(response.Headers.Select(h => new MockResponseHeader(h.Name, h.Value)));
-            var mock = new MockResponse
+            var recordedMock = CreateMock(request.Context.Session);
+            if (recordedMock is null)
             {
-                Request = new()
-                {
-                    Method = method,
-                    Url = url,
-                },
-                Response = new()
-                {
-                    StatusCode = (int)response.StatusCode,
-                    Headers = newHeaders,
-                    Body = await GetResponseBodyAsync(request.Context.Session, cancellationToken)
-                }
-            };
-            // skip mock if it's 200 but has no body
-            if (mock.Response.StatusCode == 200 && mock.Response.Body is null)
-            {
-                Logger.LogDebug("Skipping mock with 200 response code and no body");
                 continue;
             }
 
-            mocks.Add(mock);
-            Logger.LogDebug("Added mock for {Method} {Url}", mock.Request.Method, mock.Request.Url);
+            recordedMocks.Add(recordedMock);
+            Logger.LogDebug("Added mock for {Method} {Url}", recordedMock.Mock.Request!.Method, recordedMock.Mock.Request.Url);
         }
+
+        if (Configuration.MatchRequestBody)
+        {
+            SetBodyFragments(recordedMocks);
+        }
+
+        var mocks = ReplayInRecordedOrder(recordedMocks);
 
         Logger.LogDebug("Sorting mocks...");
         // group mocks by URL (descending ordinal order) for readability. Generated
         // mocks use exact URLs, so this order doesn't affect matching. The sort is
         // stable so that repeated requests to the same URL keep their recorded order.
-        mocks = [.. mocks.OrderByDescending(m => m.Request!.Url, StringComparer.Ordinal)];
+        mocks = [.. mocks.OrderByDescending(m => m.Mock.Request!.Url, StringComparer.Ordinal)];
 
-        var mocksFile = new MockResponseConfiguration { Mocks = mocks };
+        var folderName = $"mocks-{DateTime.Now:yyyyMMddHHmmss}";
+        Logger.LogDebug("Writing mocks to {FolderName}...", folderName);
+        _ = Directory.CreateDirectory(folderName);
 
+        var binaryBodyCount = 0;
+        foreach (var mock in mocks.Where(m => m.BinaryBody is not null))
+        {
+            var fileName = $"response-{++binaryBodyCount}.bin";
+            Logger.LogDebug("Writing response body to {FileName}...", fileName);
+            await File.WriteAllBytesAsync(Path.Combine(folderName, fileName), mock.BinaryBody!, cancellationToken);
+            mock.Mock.Response!.Body = $"@{fileName}";
+        }
+
+        var mocksFile = new MockResponseConfiguration { Mocks = [.. mocks.Select(m => m.Mock)] };
+        var mocksFilePath = Path.Combine(folderName, MocksFileName);
         Logger.LogDebug("Serializing mocks...");
-        var mocksFileJson = JsonSerializer.Serialize(mocksFile, ProxyUtils.JsonSerializerOptions);
-        var fileName = $"mocks-{DateTime.Now:yyyyMMddHHmmss}.json";
+        await File.WriteAllTextAsync(mocksFilePath, JsonSerializer.Serialize(mocksFile, ProxyUtils.JsonSerializerOptions), cancellationToken);
 
-        Logger.LogDebug("Writing mocks to {FileName}...", fileName);
-        await File.WriteAllTextAsync(fileName, mocksFileJson, cancellationToken);
+        var configFilePath = Path.Combine(folderName, ConfigFileName);
+        await File.WriteAllTextAsync(configFilePath, JsonSerializer.Serialize(CreateReplayConfig(mocks), ProxyUtils.JsonSerializerOptions), cancellationToken);
 
         if (Logger.IsEnabled(LogLevel.Information))
         {
-            Logger.LogInformation("Created mock file {FileName} with {MocksCount} mocks", fileName, mocks.Count);
+            Logger.LogInformation("Created mock file {FileName} with {MocksCount} mocks. To replay them, run Dev Proxy with --config-file {ConfigFile}", mocksFilePath, mocks.Count, configFilePath);
+        }
+        if (!Configuration.IncludeSensitiveInformation)
+        {
+            Logger.LogInformation("Sensitive headers, query parameters and JSON properties are redacted. Review the mocks, including non-JSON bodies, before you commit them");
         }
 
-        StoreReport(fileName, e);
+        StoreReport(mocksFilePath, e);
 
         Logger.LogTrace("Left {Name}", nameof(AfterRecordingStopAsync));
     }
 
+    private RecordedMock? CreateMock(IProxySession session)
+    {
+        var request = session.Request;
+        var response = session.Response!;
+        Logger.LogDebug("Processing request {Method} {Url}...", request.Method, request.Url);
+
+        var (jsonBody, binaryBody) = GetResponseBody(response);
+        var statusCode = (int)response.StatusCode;
+        // skip mock if it's 200 but has no body
+        if (statusCode == 200 && jsonBody is null && binaryBody is null)
+        {
+            Logger.LogDebug("Skipping mock with 200 response code and no body");
+            return null;
+        }
+
+        var mock = new MockResponse
+        {
+            Request = new()
+            {
+                Method = request.Method,
+                Url = GetUrl(request.Url),
+            },
+            Response = new()
+            {
+                StatusCode = statusCode,
+                Headers = [.. response.Headers.Select(h => new MockResponseHeader(h.Name, GetHeaderValue(h.Name, h.Value)))],
+                Body = jsonBody
+            }
+        };
+
+        var responseKey = $"{statusCode}\n{(binaryBody is not null ? Convert.ToBase64String(SHA256.HashData(binaryBody)) : JsonSerializer.Serialize(jsonBody))}";
+        var requestBody = request.Method != "GET" && request.HasBody ? request.BodyString : null;
+        return new(mock, binaryBody, responseKey, requestBody, request.ContentType);
+    }
+
+    private string GetHeaderValue(string name, string value)
+    {
+        if (Configuration.IncludeSensitiveInformation ||
+            !Http.SensitiveHeaders.Contains(name, StringComparer.OrdinalIgnoreCase))
+        {
+            return value;
+        }
+
+        if (!string.Equals(name, "Set-Cookie", StringComparison.OrdinalIgnoreCase))
+        {
+            return Redacted;
+        }
+
+        // keep the cookie name and attributes so the header keeps its shape
+        var parts = value.Split(';', 2);
+        var cookieName = parts[0].Split('=', 2)[0].Trim();
+        return parts.Length > 1 ? $"{cookieName}={Redacted};{parts[1]}" : $"{cookieName}={Redacted}";
+    }
+
     /// <summary>
-    /// Returns the body of the response. For binary responses,
-    /// saves the binary response as a file on disk and returns @filename
+    /// Returns the URL to match. Sensitive query parameter values are replaced with
+    /// a wildcard, so the recorded secret isn't stored and the mock still matches
+    /// when the replayed request uses a different value.
     /// </summary>
-    /// <param name="session">Request session</param>
-    /// <returns>Response body or @filename for binary responses</returns>
-    private async Task<dynamic?> GetResponseBodyAsync(IProxySession session, CancellationToken cancellationToken)
+    private string GetUrl(string url)
+    {
+        if (Configuration.IncludeSensitiveInformation)
+        {
+            return url;
+        }
+
+        var queryIndex = url.IndexOf('?', StringComparison.Ordinal);
+        if (queryIndex < 0)
+        {
+            return url;
+        }
+
+        var query = string.Join('&', url[(queryIndex + 1)..].Split('&').Select(pair =>
+        {
+            var parts = pair.Split('=', 2);
+            return parts.Length == 2 && IsSensitiveFormField(HttpUtility.UrlDecode(parts[0]))
+                ? $"{parts[0]}=*"
+                : pair;
+        }));
+
+        return $"{url[..(queryIndex + 1)]}{query}";
+    }
+
+    private static bool IsSensitiveFormField(string? name) =>
+        name is not null && Http.SensitiveQueryParameters.Contains(name, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Returns the JSON body of the response, or for any other content, its bytes
+    /// to store in a separate file.
+    /// </summary>
+    private (object? jsonBody, byte[]? binaryBody) GetResponseBody(IHttpResponse response)
     {
         Logger.LogDebug("Getting response body...");
 
-        var response = session.Response!;
         if (response.ContentType is null || !response.HasBody)
         {
             Logger.LogDebug("Response has no content-type set or has no body. Skipping");
-            return null;
+            return (null, null);
         }
 
         if (response.ContentType.Contains("application/json", StringComparison.OrdinalIgnoreCase))
@@ -128,44 +261,191 @@ public sealed class MockGeneratorPlugin(
 
             try
             {
-                Logger.LogDebug("Reading response body as string...");
                 var body = response.BodyString;
-                Logger.LogDebug("Body: {Body}", body);
-                Logger.LogDebug("Deserializing response body...");
-                return JsonSerializer.Deserialize<dynamic>(body, ProxyUtils.JsonSerializerOptions);
+                if (!Configuration.IncludeSensitiveInformation)
+                {
+                    body = RedactJson(body);
+                }
+                return (JsonSerializer.Deserialize<dynamic>(body, ProxyUtils.JsonSerializerOptions), null);
             }
             catch (Exception ex)
             {
                 Logger.LogError(ex, "Error reading response body");
-                return null;
+                return (null, null);
             }
         }
 
         Logger.LogDebug("Response is binary");
-        // assume body is binary
-        try
+        return (null, response.Body.ToArray());
+    }
+
+    private string RedactJson(string json)
+    {
+        var token = ParseJson(json);
+        var redacted = false;
+        foreach (var match in SelectSensitiveTokens(token))
         {
-            var filename = $"response-{Guid.NewGuid()}.bin";
-            Logger.LogDebug("Reading response body as bytes...");
-            var body = response.Body.ToArray();
-            Logger.LogDebug("Writing response body to {Filename}...", filename);
-            await File.WriteAllBytesAsync(filename, body, cancellationToken);
-            return $"@{filename}";
+            foreach (var value in match is JContainer container ? container.DescendantsAndSelf().OfType<JValue>() : [.. new[] { match }.OfType<JValue>()])
+            {
+                value.Value = value.Type switch
+                {
+                    JTokenType.Null => null,
+                    JTokenType.Boolean => false,
+                    JTokenType.Integer => 0L,
+                    JTokenType.Float => 0m,
+                    _ => Redacted
+                };
+            }
+            redacted = true;
         }
-        catch (Exception ex)
+
+        return redacted ? token.ToString(Newtonsoft.Json.Formatting.None) : json;
+    }
+
+    private List<JToken> SelectSensitiveTokens(JToken token)
+    {
+        var matches = new List<JToken>();
+        foreach (var path in JsonPathsToRedact)
         {
-            Logger.LogError(ex, "Error reading response body");
-            return null;
+            try
+            {
+                matches.AddRange(token.SelectTokens(path));
+            }
+            catch (Newtonsoft.Json.JsonException ex)
+            {
+                Logger.LogError(ex, "Invalid JSONPath query '{Query}'", path);
+            }
+        }
+        return matches;
+    }
+
+    private static JToken ParseJson(string json)
+    {
+        // keep strings that look like dates, and numbers, as recorded
+        using var reader = new Newtonsoft.Json.JsonTextReader(new StringReader(json))
+        {
+            DateParseHandling = Newtonsoft.Json.DateParseHandling.None,
+            FloatParseHandling = Newtonsoft.Json.FloatParseHandling.Decimal
+        };
+        return JToken.ReadFrom(reader);
+    }
+
+    /// <summary>
+    /// Adds the request body as a body fragment to write requests to the same
+    /// method and URL that differ in body, so that they're matched by body rather
+    /// than by order. Bodies with sensitive values are left out and replay in order.
+    /// </summary>
+    private void SetBodyFragments(List<RecordedMock> recordedMocks)
+    {
+        foreach (var group in recordedMocks
+            .Where(m => m.RequestBody is not null)
+            .GroupBy(m => (m.Mock.Request!.Method, m.Mock.Request.Url)))
+        {
+            if (group.Select(m => m.RequestBody).Distinct(StringComparer.Ordinal).Count() < 2)
+            {
+                continue;
+            }
+
+            foreach (var recordedMock in group)
+            {
+                if (Configuration.IncludeSensitiveInformation || !ContainsSensitiveValues(recordedMock.RequestBody!, recordedMock.RequestContentType))
+                {
+                    recordedMock.Mock.Request!.BodyFragment = recordedMock.RequestBody;
+                }
+                else
+                {
+                    Logger.LogDebug("Request body of {Method} {Url} might contain sensitive values. Matching it by order instead", recordedMock.Mock.Request!.Method, recordedMock.Mock.Request.Url);
+                }
+            }
         }
     }
 
-    private static (string method, string url) GetMethodAndUrl(string message)
+    private bool ContainsSensitiveValues(string body, string? contentType)
     {
-        var info = message.Split(" ");
-        if (info.Length > 2)
+        if (contentType?.Contains("json", StringComparison.OrdinalIgnoreCase) == true)
         {
-            info = [info[0], string.Join(" ", info.Skip(1))];
+            try
+            {
+                return SelectSensitiveTokens(ParseJson(body)).Count > 0;
+            }
+            catch (Newtonsoft.Json.JsonReaderException)
+            {
+                return true;
+            }
         }
-        return (info[0], info[1]);
+
+        if (contentType?.Contains("application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            return HttpUtility.ParseQueryString(body).AllKeys.Any(IsSensitiveFormField);
+        }
+
+        // can't tell what other content contains
+        return true;
+    }
+
+    /// <summary>
+    /// Keeps one mock for requests that always got the same response, and numbers
+    /// the mocks with <c>nth</c> when the responses changed during the session, so
+    /// that they're replayed in the recorded order.
+    /// </summary>
+    private static List<RecordedMock> ReplayInRecordedOrder(List<RecordedMock> recordedMocks)
+    {
+        var groups = recordedMocks
+            .GroupBy(m => (m.Mock.Request!.Method, Url: m.Mock.Request.Url.ToUpperInvariant(), m.Mock.Request.BodyFragment))
+            .ToDictionary(g => g.Key, g => g.ToList());
+        var mocks = new List<RecordedMock>();
+
+        foreach (var recordedMock in recordedMocks)
+        {
+            var group = groups[(recordedMock.Mock.Request!.Method, recordedMock.Mock.Request.Url.ToUpperInvariant(), recordedMock.Mock.Request.BodyFragment)];
+            if (group.Select(m => m.ResponseKey).Distinct(StringComparer.Ordinal).Count() == 1)
+            {
+                if (group[0] == recordedMock)
+                {
+                    mocks.Add(recordedMock);
+                }
+                continue;
+            }
+
+            recordedMock.Mock.Request.Nth = group.IndexOf(recordedMock) + 1;
+            mocks.Add(recordedMock);
+        }
+
+        return mocks;
+    }
+
+    private static ReplayConfig CreateReplayConfig(IEnumerable<RecordedMock> mocks) => new()
+    {
+        UrlsToWatch = [.. mocks
+            .Select(m => Uri.TryCreate(m.Mock.Request!.Url.Replace("*", "", StringComparison.Ordinal), UriKind.Absolute, out var uri) ? $"{uri.Scheme}://{uri.Authority}/*" : null)
+            .OfType<string>()
+            .Distinct(StringComparer.OrdinalIgnoreCase)]
+    };
+
+    private sealed record RecordedMock(MockResponse Mock, byte[]? BinaryBody, string ResponseKey, string? RequestBody, string? RequestContentType);
+
+    private sealed class ReplayConfig
+    {
+        [JsonPropertyName("$schema")]
+        public string Schema { get; } = $"{SchemaBaseUrl}rc.schema.json";
+        public ReplayPlugin[] Plugins { get; } = [new()];
+        public string[] UrlsToWatch { get; init; } = [];
+        public ReplayMockResponsePluginConfig MockResponsePlugin { get; } = new();
+    }
+
+    private sealed class ReplayPlugin
+    {
+        public string Name { get; } = nameof(Mocking.MockResponsePlugin);
+        public bool Enabled { get; } = true;
+        public string PluginPath { get; } = "~appFolder/plugins/DevProxy.Plugins.dll";
+        public string ConfigSection { get; } = "mockResponsePlugin";
+    }
+
+    private sealed class ReplayMockResponsePluginConfig
+    {
+        [JsonPropertyName("$schema")]
+        public string Schema { get; } = $"{SchemaBaseUrl}mockresponseplugin.schema.json";
+        public string MocksFile { get; } = MocksFileName;
+        public bool BlockUnmockedRequests { get; } = true;
     }
 }

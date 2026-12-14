@@ -2,15 +2,18 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
+using System.CommandLine;
 using System.Net;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using DevProxy.Abstractions.Models;
+using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Proxy.Http;
 using DevProxy.Abstractions.Utils;
 using DevProxy.Plugins.Generation;
+using MockResponsePlugin = DevProxy.Plugins.Mocking.MockResponsePlugin;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -249,18 +252,59 @@ public sealed class GenerationPluginsIntegrationTests
         }
     }
 
-    [Fact]
-    public async Task MockGenerator_WritesMockFile()
-    {
-        var plugin = new MockGeneratorPlugin(NullLogger<MockGeneratorPlugin>.Instance, Watch);
+    private static MockGeneratorPlugin CreateMockGenerator(string configJson = "{}") =>
+        new(
+            TestDefaults.HttpClient,
+            NullLogger<MockGeneratorPlugin>.Instance,
+            Watch,
+            new TestProxyConfiguration(),
+            PluginConfig.FromJson(configJson));
 
-        var args = Recording([SampleExchange()]);
-        var dir = await InTempCwdAsync(() => plugin.AfterRecordingStopAsync(args, CancellationToken.None));
+    private static async Task<(DirectoryInfo Dir, DirectoryInfo Folder)> GenerateMocksAsync(MockGeneratorPlugin plugin, IEnumerable<RequestLog> logs)
+    {
+        var dir = await InTempCwdAsync(() => plugin.AfterRecordingStopAsync(Recording(logs), CancellationToken.None));
+        return (dir, dir.GetDirectories("mocks-*").Single());
+    }
+
+    private static JsonElement[] ReadMocks(DirectoryInfo folder)
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder.FullName, "mocks.json")));
+        return [.. doc.RootElement.GetProperty("mocks").EnumerateArray().Select(m => m.Clone())];
+    }
+
+    private static RequestLog JsonExchange(string method, string url, string responseBody, string? requestBody = null, string requestContentType = "application/json") =>
+        TestExchange
+            .Request(method, url, headers: requestBody is null ? null : [("Content-Type", requestContentType)], body: requestBody)
+            .WithResponse(HttpStatusCode.OK, headers: [("Content-Type", "application/json")], body: responseBody)
+            .AsRequestLog(MessageType.InterceptedResponse);
+
+    [Fact]
+    public async Task MockGenerator_WritesSelfContainedFolder()
+    {
+        var plugin = CreateMockGenerator();
+
+        var (dir, folder) = await GenerateMocksAsync(plugin, [
+            SampleExchange(),
+            TestExchange
+                .Request("GET", "https://api.contoso.com/logo")
+                .WithResponse(HttpStatusCode.OK, headers: [("Content-Type", "image/png")], body: "png-bytes")
+                .AsRequestLog(MessageType.InterceptedResponse)]);
         try
         {
-            var mock = dir.GetFiles("mocks-*.json").Single();
-            var content = await File.ReadAllTextAsync(mock.FullName);
-            Assert.Contains("api.contoso.com/users", content, StringComparison.Ordinal);
+            var mocks = ReadMocks(folder);
+            Assert.Contains(mocks, m => m.GetProperty("request").GetProperty("url").GetString() == "https://api.contoso.com/users");
+            var binary = Assert.Single(mocks, m => m.GetProperty("request").GetProperty("url").GetString() == "https://api.contoso.com/logo");
+            var bodyFile = binary.GetProperty("response").GetProperty("body").GetString()!;
+            Assert.Equal("png-bytes", await File.ReadAllTextAsync(Path.Combine(folder.FullName, bodyFile[1..])));
+
+            using var config = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(folder.FullName, "devproxyrc.json")));
+            Assert.Equal("MockResponsePlugin", config.RootElement.GetProperty("plugins")[0].GetProperty("name").GetString());
+            Assert.Equal("https://api.contoso.com/*", config.RootElement.GetProperty("urlsToWatch").EnumerateArray().Single().GetString());
+            var mockResponsePlugin = config.RootElement.GetProperty("mockResponsePlugin");
+            Assert.Equal("mocks.json", mockResponsePlugin.GetProperty("mocksFile").GetString());
+            Assert.True(mockResponsePlugin.GetProperty("blockUnmockedRequests").GetBoolean());
+
+            Assert.Empty(dir.GetFiles());
         }
         finally
         {
@@ -269,45 +313,219 @@ public sealed class GenerationPluginsIntegrationTests
     }
 
     [Fact]
-    public async Task MockGenerator_PreservesRecordedOrderForSameUrl()
+    public async Task MockGenerator_KeepsRecordedOrderAndNumbersRepeatedRequests()
     {
-        var plugin = new MockGeneratorPlugin(NullLogger<MockGeneratorPlugin>.Instance, Watch);
+        var plugin = CreateMockGenerator();
 
         // enough entries to exceed the insertion-sort threshold of an unstable sort
         const int count = 40;
         var logs = Enumerable.Range(0, count)
-            .Select(i => TestExchange
-                .Request("GET", i % 2 == 0 ? "https://api.contoso.com/a" : "https://api.contoso.com/b")
-                .WithResponse(
-                    HttpStatusCode.OK,
-                    headers: [("Content-Type", "application/json")],
-                    body: $$"""{ "seq": {{i}} }""")
-                .AsRequestLog(MessageType.InterceptedResponse))
+            .Select(i => JsonExchange("GET", i % 2 == 0 ? "https://api.contoso.com/a" : "https://api.contoso.com/b", $$"""{ "seq": {{i}} }"""))
             .ToList();
 
-        var args = Recording(logs);
-        var dir = await InTempCwdAsync(() => plugin.AfterRecordingStopAsync(args, CancellationToken.None));
+        var (dir, folder) = await GenerateMocksAsync(plugin, logs);
         try
         {
-            var mockFile = dir.GetFiles("mocks-*.json").Single();
-            using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(mockFile.FullName));
-            var mocks = doc.RootElement.GetProperty("mocks").EnumerateArray()
+            var mocks = ReadMocks(folder)
                 .Select(m => (
-                    Url: m.GetProperty("request").GetProperty("url").GetString(),
+                    Url: m.GetProperty("request").GetProperty("url").GetString()!,
+                    Nth: m.GetProperty("request").GetProperty("nth").GetInt32(),
                     Seq: m.GetProperty("response").GetProperty("body").GetProperty("seq").GetInt32()))
                 .ToArray();
 
-            Assert.Equal(count, mocks.Length);
-
             var expected = Enumerable.Range(0, count).Where(i => i % 2 == 1)
-                .Select(i => ("https://api.contoso.com/b", i))
+                .Select(i => ("https://api.contoso.com/b", (i / 2) + 1, i))
                 .Concat(Enumerable.Range(0, count).Where(i => i % 2 == 0)
-                    .Select(i => ("https://api.contoso.com/a", i)));
-            Assert.Equal(expected, mocks.Select(m => (m.Url!, m.Seq)));
+                    .Select(i => ("https://api.contoso.com/a", (i / 2) + 1, i)));
+            Assert.Equal(expected, mocks);
         }
         finally
         {
             dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task MockGenerator_CollapsesRepeatedRequestsWithTheSameResponse()
+    {
+        var plugin = CreateMockGenerator();
+
+        var (dir, folder) = await GenerateMocksAsync(plugin, [
+            JsonExchange("GET", "https://api.contoso.com/items", "[]"),
+            JsonExchange("GET", "https://api.contoso.com/items", "[]")]);
+        try
+        {
+            var mock = Assert.Single(ReadMocks(folder));
+            Assert.False(mock.GetProperty("request").TryGetProperty("nth", out _));
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    private static IEnumerable<RequestLog> SessionWithSecrets() => [
+        TestExchange
+            .Request(
+                "GET",
+                "https://api.contoso.com/me?api_key=canary-query&page=2",
+                headers: [("Authorization", "Bearer canary-auth")])
+            .WithResponse(
+                HttpStatusCode.OK,
+                headers: [("Content-Type", "application/json"), ("Set-Cookie", "session=canary-cookie; Path=/; HttpOnly")],
+                body: """{ "name": "Alex", "email": "canary-email@contoso.com", "createdAt": "2024-01-01T00:00:00Z" }""")
+            .AsRequestLog(MessageType.InterceptedResponse),
+        TestExchange
+            .Request("POST", "https://api.contoso.com/token", headers: [("Content-Type", "application/x-www-form-urlencoded")], body: "client_secret=canary-secret")
+            .WithResponse(
+                HttpStatusCode.OK,
+                headers: [("Content-Type", "application/json")],
+                body: """{ "token_type": "Bearer", "access_token": "canary-token", "expires_in": 3599, "nested": { "refresh_token": "canary-refresh" } }""")
+            .AsRequestLog(MessageType.InterceptedResponse)];
+
+    private static readonly string[] Canaries = ["canary-query", "canary-auth", "canary-cookie", "canary-email", "canary-secret", "canary-token", "canary-refresh"];
+
+    private static async Task<string> ReadFolderAsync(DirectoryInfo folder) =>
+        string.Join('\n', await Task.WhenAll(folder.GetFiles("*", SearchOption.AllDirectories).Select(f => File.ReadAllTextAsync(f.FullName))));
+
+    [Fact]
+    public async Task MockGenerator_RedactsSecretsByDefault()
+    {
+        var plugin = CreateMockGenerator("""{ "redactJsonPaths": [ "$..email" ], "matchRequestBody": true }""");
+
+        var (dir, folder) = await GenerateMocksAsync(plugin, SessionWithSecrets());
+        try
+        {
+            var content = await ReadFolderAsync(folder);
+            Assert.All(Canaries, c => Assert.DoesNotContain(c, content, StringComparison.Ordinal));
+
+            var mocks = ReadMocks(folder);
+            var me = mocks.Single(m => m.GetProperty("request").GetProperty("method").GetString() == "GET");
+            Assert.Equal("https://api.contoso.com/me?api_key=*&page=2", me.GetProperty("request").GetProperty("url").GetString());
+            Assert.Contains(me.GetProperty("response").GetProperty("headers").EnumerateArray(), h =>
+                h.GetProperty("name").GetString() == "Set-Cookie" &&
+                h.GetProperty("value").GetString() == "session=REDACTED; Path=/; HttpOnly");
+            var meBody = me.GetProperty("response").GetProperty("body");
+            Assert.Equal("Alex", meBody.GetProperty("name").GetString());
+            Assert.Equal("REDACTED", meBody.GetProperty("email").GetString());
+            Assert.Equal("2024-01-01T00:00:00Z", meBody.GetProperty("createdAt").GetString());
+
+            var token = mocks.Single(m => m.GetProperty("request").GetProperty("method").GetString() == "POST").GetProperty("response").GetProperty("body");
+            Assert.Equal("REDACTED", token.GetProperty("access_token").GetString());
+            Assert.Equal("REDACTED", token.GetProperty("nested").GetProperty("refresh_token").GetString());
+            Assert.Equal(3599, token.GetProperty("expires_in").GetInt32());
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task MockGenerator_KeepsSecretsWhenIncludingSensitiveInformation()
+    {
+        var plugin = CreateMockGenerator("""{ "includeSensitiveInformation": true }""");
+
+        var (dir, folder) = await GenerateMocksAsync(plugin, SessionWithSecrets());
+        try
+        {
+            var content = await ReadFolderAsync(folder);
+            Assert.Contains("canary-query", content, StringComparison.Ordinal);
+            Assert.Contains("canary-cookie", content, StringComparison.Ordinal);
+            Assert.Contains("canary-token", content, StringComparison.Ordinal);
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task MockGenerator_MatchesWriteRequestsByBodyWhenConfigured()
+    {
+        var plugin = CreateMockGenerator("""{ "matchRequestBody": true }""");
+
+        var (dir, folder) = await GenerateMocksAsync(plugin, [
+            JsonExchange("POST", "https://api.contoso.com/items", """{ "id": 1 }""", """{"name":"alpha"}"""),
+            JsonExchange("POST", "https://api.contoso.com/items", """{ "id": 2 }""", """{"name":"beta"}"""),
+            JsonExchange("POST", "https://api.contoso.com/login", """{ "ok": true }""", """{"password":"p1"}"""),
+            JsonExchange("POST", "https://api.contoso.com/login", """{ "ok": false }""", """{"password":"p2"}""")]);
+        try
+        {
+            var requests = ReadMocks(folder).Select(m => m.GetProperty("request")).ToArray();
+            var items = requests.Where(r => r.GetProperty("url").GetString()!.EndsWith("/items", StringComparison.Ordinal)).ToArray();
+            Assert.Equal(["""{"name":"alpha"}""", """{"name":"beta"}"""], items.Select(r => r.GetProperty("bodyFragment").GetString()));
+            Assert.All(items, r => Assert.False(r.TryGetProperty("nth", out _)));
+
+            // bodies with sensitive values aren't stored and replay in order instead
+            var login = requests.Where(r => r.GetProperty("url").GetString()!.EndsWith("/login", StringComparison.Ordinal)).ToArray();
+            Assert.All(login, r => Assert.False(r.TryGetProperty("bodyFragment", out _)));
+            Assert.Equal([1, 2], login.Select(r => r.GetProperty("nth").GetInt32()));
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task MockGenerator_ReplaysMovedFolderInRecordedOrder()
+    {
+        var generator = CreateMockGenerator();
+        var (dir, folder) = await GenerateMocksAsync(generator, [
+            JsonExchange("GET", "https://api.contoso.com/items", "[]"),
+            JsonExchange("POST", "https://api.contoso.com/items", """{ "id": 1 }""", """{ "name": "alpha" }"""),
+            JsonExchange("GET", "https://api.contoso.com/items", """[ { "id": 1 } ]""")]);
+        var moved = Directory.CreateTempSubdirectory("devproxy-replay-");
+        try
+        {
+            var replayFolder = Path.Combine(moved.FullName, "recording");
+            Directory.Move(folder.FullName, replayFolder);
+
+            var configFile = Path.Combine(replayFolder, "devproxyrc.json");
+            using var rc = JsonDocument.Parse(await File.ReadAllTextAsync(configFile));
+            var proxyConfig = new TestProxyConfiguration { ConfigFile = configFile };
+            using var plugin = new MockResponsePlugin(
+                TestDefaults.HttpClient,
+                NullLogger<MockResponsePlugin>.Instance,
+                KestrelProxyHarness.BuildUrlsToWatch("api.contoso.com"),
+                proxyConfig,
+                PluginConfig.FromJson(rc.RootElement.GetProperty("mockResponsePlugin").GetRawText()));
+            using var host = new PluginTestHost(proxyConfig);
+            await plugin.InitializeAsync(host.CreateInitArgs(), CancellationToken.None);
+            var command = new RootCommand();
+            foreach (var option in plugin.GetOptions())
+            {
+                command.Options.Add(option);
+            }
+            plugin.OptionsLoaded(new OptionsLoadedArgs(command.Parse([])));
+
+            async Task<(HttpStatusCode Status, string Body)> SendAsync(string method, string? body = null)
+            {
+                var exchange = TestExchange.Request(method, "https://api.contoso.com/items", headers: body is null ? null : [("Content-Type", "application/json")], body: body);
+                await plugin.BeforeRequestAsync(exchange.RequestArgs, CancellationToken.None);
+                Assert.True(exchange.State.HasBeenSet);
+                return (exchange.Session.Response!.StatusCode, exchange.Session.Response.BodyString);
+            }
+
+            var first = await SendAsync("GET");
+            Assert.Equal(HttpStatusCode.OK, first.Status);
+            Assert.Equal("[]", JsonSerializer.Serialize(JsonElement.Parse(first.Body)));
+
+            var created = await SendAsync("POST", """{ "name": "alpha" }""");
+            Assert.Equal(1, JsonElement.Parse(created.Body).GetProperty("id").GetInt32());
+
+            var second = await SendAsync("GET");
+            Assert.Equal(1, JsonElement.Parse(second.Body)[0].GetProperty("id").GetInt32());
+
+            // an unexpected request fails locally instead of reaching the API
+            var third = await SendAsync("GET");
+            Assert.Equal(HttpStatusCode.BadGateway, third.Status);
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+            moved.Delete(recursive: true);
         }
     }
 
