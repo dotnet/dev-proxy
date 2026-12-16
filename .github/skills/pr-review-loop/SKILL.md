@@ -150,11 +150,11 @@ If CI failed, read the logs (`gh run view <run-id> --repo "$UPSTREAM" --log-fail
 
 `comments.totalCount` is the number of new inline comments in that round. Also read the review `body`: Copilot lists some findings, such as issues it missed in code that didn't change since the last review, only in the body and not as inline comments. Treat those like inline comments.
 
-Copilot code review can also publish its overview as a pull request artifact. List the artifacts for the current head commit and read any that Copilot published in this round. Treat findings in them like findings in the review body:
+Copilot code review can also publish its overview as a pull request artifact. List the artifacts for the current head commit and read any that Copilot published in this round. Read the body from `list`, which returns the version selected for `$HEAD_SHA`; `view` returns the latest version, which can describe another commit. Treat findings in them like findings in the review body:
 
 ```bash
-gh pr-artifact list "$PR" -R "$UPSTREAM" --commit "$HEAD_SHA" --json number,name,creator,updatedAt
-gh pr-artifact view "$PR" <number> -R "$UPSTREAM" --json body --jq .body
+gh pr-artifact list "$PR" -R "$UPSTREAM" --commit "$HEAD_SHA" \
+  --json number,name,creator,commitOid,updatedAt,body
 ```
 
 If the review has no new inline comments, its body and artifacts report no findings you haven't addressed, and CI is green, stop (stop condition 1).
