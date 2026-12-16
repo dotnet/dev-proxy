@@ -80,11 +80,13 @@ gh pr view "$PR" --repo "$UPSTREAM" --json reviews,comments \
         (.comments[] | {author: .author.login, body})'
 ```
 
-Also list the PR's artifacts for all commits and read the relevant ones, such as Copilot code review summaries, test reports, and your earlier review loop report. Check which commit each describes:
+Also list the PR's artifacts for all commits and read the relevant ones, such as Copilot code review summaries, test reports, and your earlier review loop report. Check which commit each describes. `list` and `view` return only the newest version of each artifact, so for Copilot code review artifacts also read the earlier versions and treat their findings like findings in earlier review bodies:
 
 ```bash
 gh pr-artifact list "$PR" -R "$UPSTREAM" --commit all
 gh pr-artifact view "$PR" <number> -R "$UPSTREAM"
+gh pr-artifact view "$PR" <number> -R "$UPSTREAM" --json versions \
+  --jq '.versions[] | {version, commitOid, createdAt, body}'
 ```
 
 Address every body finding that has neither a fix nor a reply, as described at the end of Step 5. Then push any new commits (`git push origin "$BRANCH"`) and continue with Step 3.
