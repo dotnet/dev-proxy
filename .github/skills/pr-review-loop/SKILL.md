@@ -80,7 +80,7 @@ gh pr view "$PR" --repo "$UPSTREAM" --json reviews,comments \
         (.comments[] | {author: .author.login, body})'
 ```
 
-Also list the PR's artifacts for all commits and read the relevant ones, such as Copilot code review summaries, test reports, and your earlier review loop report. Check which commit each describes. `list` and `view` return only the newest version of each artifact, so for Copilot code review artifacts also read the earlier versions and treat their findings like findings in earlier review bodies:
+Also list the PR's artifacts for all commits and, if there are any, read the relevant ones, such as Copilot code review summaries, test reports, and your earlier review loop report. Check which commit each describes. `list` and `view` return only the newest version of each artifact, so for Copilot code review artifacts also read the earlier versions and treat their findings like findings in earlier review bodies:
 
 ```bash
 gh pr-artifact list "$PR" -R "$UPSTREAM" --commit all
@@ -159,7 +159,9 @@ gh pr-artifact list "$PR" -R "$UPSTREAM" --commit "$HEAD_SHA" \
   --json number,name,creator,commitOid,updatedAt,body
 ```
 
-If the review has no new inline comments, its body and artifacts report no findings you haven't addressed, and CI is green, stop (stop condition 1).
+A PR without artifacts is normal: if the list is empty, rely on the inline comments and the review body. Missing artifacts never block the loop or stop condition 1.
+
+If the review has no new inline comments, its body and any artifacts report no findings you haven't addressed, and CI is green, stop (stop condition 1).
 
 ### Step 5: Address Each Comment
 
