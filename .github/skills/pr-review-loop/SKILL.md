@@ -36,6 +36,7 @@ Stop the loop and report to the user when any of these is true:
 ## Prerequisites
 
 - `gh` CLI 2.87 or newer (adds `gh pr edit --add-reviewer @copilot`), signed in (`gh auth status`) with access to the fork and to `dotnet/dev-proxy`
+- The `gh-pr-artifact` extension (`gh extension install github/gh-pr-artifact`) to read and publish [pull request artifacts](https://docs.github.com/pull-requests/how-tos/review-pull-requests/adding-artifacts-to-a-pull-request). Artifacts are in public preview; if the extension or the preview isn't available, skip the artifact steps and say so in the report
 - Remotes: `upstream` points to `dotnet/dev-proxy`, `origin` points to your fork
 - Work is committed on a feature branch (not `main`)
 
@@ -77,6 +78,13 @@ If `PR` is set, reuse it. Unresolved inline threads from earlier rounds come up 
 gh pr view "$PR" --repo "$UPSTREAM" --json reviews,comments \
   --jq '(.reviews[] | select(.author.login=="copilot-pull-request-reviewer") | {submittedAt, body}),
         (.comments[] | {author: .author.login, body})'
+```
+
+Also list the PR's artifacts for all commits and read the relevant ones, such as Copilot code review summaries, test reports, and your earlier review loop report. Check which commit each describes:
+
+```bash
+gh pr-artifact list "$PR" -R "$UPSTREAM" --commit all
+gh pr-artifact view "$PR" <number> -R "$UPSTREAM"
 ```
 
 Address every body finding that has neither a fix nor a reply, as described at the end of Step 5. Then push any new commits (`git push origin "$BRANCH"`) and continue with Step 3.
@@ -142,7 +150,14 @@ If CI failed, read the logs (`gh run view <run-id> --repo "$UPSTREAM" --log-fail
 
 `comments.totalCount` is the number of new inline comments in that round. Also read the review `body`: Copilot lists some findings, such as issues it missed in code that didn't change since the last review, only in the body and not as inline comments. Treat those like inline comments.
 
-If the review has no new inline comments, its body reports no findings you haven't addressed, and CI is green, stop (stop condition 1).
+Copilot code review can also publish its overview as a pull request artifact. List the artifacts for the current head commit and read any that Copilot published in this round. Treat findings in them like findings in the review body:
+
+```bash
+gh pr-artifact list "$PR" -R "$UPSTREAM" --commit "$HEAD_SHA" --json number,name,creator,updatedAt
+gh pr-artifact view "$PR" <number> -R "$UPSTREAM" --json body --jq .body
+```
+
+If the review has no new inline comments, its body and artifacts report no findings you haven't addressed, and CI is green, stop (stop condition 1).
 
 ### Step 5: Address Each Comment
 
@@ -206,11 +221,23 @@ gh pr comment "$PR" --repo "$UPSTREAM" --body "<finding>: fixed in <sha> / not c
 
 ### Step 7: Report
 
-When the loop stops, report to the user:
+When the loop stops, publish the report as a Markdown artifact named `review-loop-report`, associated with the final head commit. Reusing the name updates your earlier report instead of adding another:
+
+```bash
+gh pr-artifact publish "$PR" -R "$UPSTREAM" \
+  --name review-loop-report --body-file <path-to-report.md> \
+  --commit "$(git rev-parse HEAD)"
+```
+
+Write the report file outside the repository and remove it after publishing. If publishing fails, post the report as a PR comment instead.
+
+The report contains:
 
 - Pull request URL
 - Number of rounds and which stop condition ended the loop
 - Comments fixed, comments declined with reasons, and anything that needs a human decision
 - Final CI status
+
+Report the same to the user, with a link to the artifact (`https://github.com/$UPSTREAM/pull/$PR/artifacts/<number>`).
 
 The pull request stays open for a maintainer to review and merge.
