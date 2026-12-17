@@ -351,3 +351,7 @@ MigrationBackup/
 
 .DS_Store
 .tmp/
+
+# npm packages
+!npm/cli/bin/
+npm-dist/
