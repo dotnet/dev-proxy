@@ -587,7 +587,7 @@ sealed class ConfigCommand : Command
                 configInfo.MockFiles.Clear();
             }
             var configFiles = SortConfigFiles(configInfo.ConfigFiles.Select(f => Path.GetRelativePath(workingDirectory, f)));
-            var files = projectFiles.Select(f => ToDisplayPath(f.TargetPath)).ToArray();
+            var files = projectFiles.Select(f => f.TargetPath).ToArray();
             var (commands, instruction) = GetRunInstruction(configFiles);
 
             if (outputFormat == OutputFormat.Json)
@@ -599,7 +599,7 @@ sealed class ConfigCommand : Command
                     configFiles = configInfo.ConfigFiles,
                     mockFiles = configInfo.MockFiles,
                     files,
-                    command = commands.Count > 0 ? commands[0] : null,
+                    commands,
                     instruction
                 }, ProxyUtils.JsonSerializerOptions);
                 _logger.LogStructuredOutput(json);
@@ -608,7 +608,7 @@ sealed class ConfigCommand : Command
 
             foreach (var file in files)
             {
-                _logger.LogInformation("File created at {File}", file);
+                _logger.LogInformation("File created at {File}", ToDisplayPath(file));
             }
             LogRunInstruction(commands, instruction);
 
@@ -731,8 +731,8 @@ sealed class ConfigCommand : Command
                 var json = JsonSerializer.Serialize(new
                 {
                     path = targetFileName,
-                    files = new[] { ToDisplayPath(targetFileName) },
-                    command = commands[0],
+                    files = new[] { targetFileName },
+                    commands,
                     instruction
                 }, ProxyUtils.JsonSerializerOptions);
                 _logger.LogStructuredOutput(json);
