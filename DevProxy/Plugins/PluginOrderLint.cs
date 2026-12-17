@@ -29,11 +29,9 @@ static class PluginOrderLint
     private static readonly HashSet<string> _mockingPlugins = new(StringComparer.Ordinal)
     {
         "CrudApiPlugin",
-        "EntraMockResponsePlugin",
         "GraphMockResponsePlugin",
         "MockResponsePlugin",
         "OAuthProviderMockPlugin",
-        "OpenAIMockResponsePlugin",
         "OpenApiMockResponsePlugin"
     };
 
