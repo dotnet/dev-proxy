@@ -102,6 +102,27 @@ public class PluginSchemaConsistencyTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void PortabilityChecker_KnowsAllPluginPathSettings()
+    {
+        var unknown = Directory.EnumerateFiles(_schemaFolder, "*plugin.schema.json")
+            .SelectMany(file => JsonNode.Parse(File.ReadAllText(file))?["properties"]?.AsObject()
+                .Select(p => $"{Path.GetFileName(file)}: {p.Key}")
+                .Where(p => PathSettingSuffixes.Any(s => p.EndsWith(s, StringComparison.Ordinal)))
+                .Where(p =>
+                {
+                    var setting = p[(p.IndexOf(": ", StringComparison.Ordinal) + 2)..];
+                    return !DevProxy.Commands.ConfigPortabilityChecker.PluginPathSettings.ContainsKey(setting) &&
+                        !DevProxy.Commands.ConfigPortabilityChecker.MachineSpecificPluginSettings.Contains(setting);
+                }) ?? [])
+            .ToArray();
+
+        Assert.True(unknown.Length == 0,
+            $"Add these settings to ConfigPortabilityChecker so that 'config validate' checks if they work on other machines: {string.Join(", ", unknown)}");
+    }
+
+    private static readonly string[] PathSettingSuffixes = ["File", "Files", "Path", "Folder"];
+
+    [Fact]
     public void PluginSchemas_MatchConfigurationClasses()
     {
         var plugins = typeof(LatencyPlugin).Assembly.GetTypes()

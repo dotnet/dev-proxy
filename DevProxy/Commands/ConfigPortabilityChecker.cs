@@ -1,0 +1,393 @@
+// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the MIT license.
+// See the LICENSE file in the project root for more information.
+
+using DevProxy.Abstractions.Utils;
+using DevProxy.Proxy;
+using System.Globalization;
+using System.Net;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace DevProxy.Commands;
+
+/// <summary>
+/// Finds settings that keep a Dev Proxy configuration from working unchanged
+/// on another machine, CI runner or coding agent sandbox.
+/// </summary>
+/// <remarks>
+/// Settings that depend on this machine (absolute paths, paths outside the
+/// project, missing files, process IDs) are warnings, or errors when
+/// <c>portable</c> is set. Settings that are portable but can conflict on
+/// other machines (fixed ports and IP addresses) are always warnings.
+/// </remarks>
+static partial class ConfigPortabilityChecker
+{
+    internal const string NpmPackageName = "@devproxy/cli";
+
+    internal enum PathKind
+    {
+        File,
+        Folder,
+        // created by Dev Proxy if it doesn't exist
+        Output
+    }
+
+    /// <summary>
+    /// Plugin settings that reference files or folders. Dev Proxy resolves
+    /// them relative to the configuration file.
+    /// </summary>
+    internal static readonly IReadOnlyDictionary<string, PathKind> PluginPathSettings =
+        new Dictionary<string, PathKind>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["apiFile"] = PathKind.File,
+            ["apiSpecsFolderPath"] = PathKind.Folder,
+            ["customResponseFile"] = PathKind.File,
+            ["errorsFile"] = PathKind.File,
+            ["mockFile"] = PathKind.File,
+            ["mocksFile"] = PathKind.File,
+            ["pricesFile"] = PathKind.File,
+            ["rewritesFile"] = PathKind.File,
+            ["signingKeyFile"] = PathKind.Output,
+            ["specFile"] = PathKind.File,
+            ["specFiles"] = PathKind.File,
+            ["specsFolder"] = PathKind.Folder,
+            ["typesFilePath"] = PathKind.File
+        };
+
+    /// <summary>
+    /// Plugin settings that point to software installed on this machine.
+    /// </summary>
+    internal static readonly IReadOnlySet<string> MachineSpecificPluginSettings =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "preferredBrowserPath"
+        };
+
+    private static readonly string[] npmDependencySections = ["dependencies", "devDependencies", "optionalDependencies"];
+
+    internal static void Check(
+        string configFile,
+        IConfiguration configuration,
+        IEnumerable<(int Index, string? PluginPath, string? ConfigSection)> enabledPlugins,
+        bool portable,
+        List<ConfigCommand.ValidationMessage> errors,
+        List<ConfigCommand.ValidationMessage> warnings)
+    {
+        var context = new CheckContext(
+            Path.GetDirectoryName(configFile) ?? ".",
+            GetProjectRoot(configFile),
+            portable,
+            errors,
+            warnings);
+
+        CheckPath(context, "reportsFolder", configuration["reportsFolder"], PathKind.Output);
+        CheckMachineSettings(context, configuration);
+
+        var configSections = new List<string>();
+        foreach (var (index, pluginPath, configSectionName) in enabledPlugins)
+        {
+            // a missing plugin assembly is already reported as an error
+            CheckPath(context, $"plugins[{index}].pluginPath", pluginPath, PathKind.Output);
+
+            if (string.IsNullOrWhiteSpace(configSectionName) ||
+                configSections.Contains(configSectionName, StringComparer.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            configSections.Add(configSectionName);
+            CheckPluginSection(context, configSectionName, configuration.GetSection(configSectionName));
+        }
+
+        CheckSchemaVersions(context, configuration, configSections);
+        CheckNpmVersion(context, configFile);
+    }
+
+    /// <summary>
+    /// Returns the root folder of the project that contains the config file:
+    /// the nearest folder with a .git folder or file, otherwise the folder
+    /// that contains .devproxy, otherwise the config file's folder.
+    /// </summary>
+    internal static string GetProjectRoot(string configFile)
+    {
+        var configFolder = Path.GetDirectoryName(Path.GetFullPath(configFile))!;
+
+        for (var dir = new DirectoryInfo(configFolder); dir is not null; dir = dir.Parent)
+        {
+            var git = Path.Combine(dir.FullName, ".git");
+            if (Directory.Exists(git) || File.Exists(git))
+            {
+                return dir.FullName;
+            }
+        }
+
+        for (var dir = new DirectoryInfo(configFolder); dir is not null; dir = dir.Parent)
+        {
+            if (string.Equals(dir.Name, ConfigCommand.ProjectConfigFolderName, StringComparison.OrdinalIgnoreCase))
+            {
+                return dir.Parent?.FullName ?? configFolder;
+            }
+        }
+
+        return configFolder;
+    }
+
+    private static void CheckPluginSection(CheckContext context, string configSectionName, IConfigurationSection section)
+    {
+        var settingPathPrefix = configSectionName.Replace(':', '.');
+        foreach (var setting in section.GetChildren())
+        {
+            var settingPath = $"{settingPathPrefix}.{setting.Key}";
+            if (PluginPathSettings.TryGetValue(setting.Key, out var kind))
+            {
+                if (setting.Value is not null)
+                {
+                    CheckPath(context, settingPath, setting.Value, kind);
+                    continue;
+                }
+
+                foreach (var item in setting.GetChildren())
+                {
+                    CheckPath(context, $"{settingPath}[{item.Key}]", item.Value, kind);
+                }
+            }
+            else if (MachineSpecificPluginSettings.Contains(setting.Key) &&
+                !string.IsNullOrWhiteSpace(setting.Value))
+            {
+                context.AddMachineDependent(settingPath,
+                    $"'{setting.Value}' refers to software installed on this machine, which might not exist on other machines. Remove it to use the default");
+            }
+        }
+    }
+
+    private static void CheckPath(CheckContext context, string settingPath, string? value, PathKind kind)
+    {
+        if (string.IsNullOrWhiteSpace(value) || IsWebUrl(value))
+        {
+            return;
+        }
+
+        var path = value.Trim();
+        // ~appFolder resolves to the Dev Proxy installation on every machine
+        if (path.StartsWith("~appFolder", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        if (path.StartsWith("~dataFolder", StringComparison.OrdinalIgnoreCase))
+        {
+            context.AddMachineDependent(settingPath,
+                $"'{value}' points to the Dev Proxy data folder on this machine, which isn't part of the project. Move it into the project and use a path relative to the config file");
+            return;
+        }
+
+        if (path == "~" || path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith("~\\", StringComparison.Ordinal))
+        {
+            context.AddMachineDependent(settingPath,
+                $"'{value}' points to the home folder on this machine. Move it into the project and use a path relative to the config file");
+            return;
+        }
+
+        if (IsAbsolutePath(path))
+        {
+            context.AddMachineDependent(settingPath,
+                $"'{value}' is an absolute path, which might not exist on other machines. Move it into the project and use a path relative to the config file");
+            return;
+        }
+
+        var fullPath = Path.GetFullPath(path.Replace('\\', '/'), context.ConfigFolder);
+        if (!IsInFolder(fullPath, context.ProjectRoot))
+        {
+            context.AddMachineDependent(settingPath,
+                $"'{value}' resolves to '{fullPath}', outside the project folder '{context.ProjectRoot}'. Move it into the project");
+            return;
+        }
+
+        var exists = kind switch
+        {
+            PathKind.File => File.Exists(fullPath),
+            PathKind.Folder => Directory.Exists(fullPath),
+            _ => true
+        };
+        if (!exists)
+        {
+            context.AddMachineDependent(settingPath,
+                $"{(kind == PathKind.Folder ? "Folder" : "File")} '{fullPath}' not found. Add it to the project or update the path");
+        }
+    }
+
+    private static void CheckMachineSettings(CheckContext context, IConfiguration configuration)
+    {
+        if (configuration.GetSection("watchPids").GetChildren().Any(c => !string.IsNullOrWhiteSpace(c.Value)))
+        {
+            context.AddMachineDependent("watchPids",
+                "Process IDs change every time a process starts and differ on other machines. Use watchProcessNames instead");
+        }
+
+        CheckFixedPort(context, configuration, "port", ProxyConfiguration.DefaultPort, "--port");
+        CheckFixedPort(context, configuration, "apiPort", ProxyConfiguration.DefaultApiPort, "--api-port");
+        CheckFixedIPAddress(context, configuration, "ipAddress");
+        CheckFixedIPAddress(context, configuration, "apiIpAddress");
+    }
+
+    private static void CheckFixedPort(CheckContext context, IConfiguration configuration, string key, int defaultPort, string optionName)
+    {
+        if (int.TryParse(configuration[key], NumberStyles.Integer, CultureInfo.InvariantCulture, out var port) &&
+            port != 0 && port != defaultPort)
+        {
+            context.Warnings.Add(new(key,
+                $"Port {port} is fixed and might be in use on other machines. Unless your app needs this port, remove the setting or pass {optionName} when starting Dev Proxy"));
+        }
+    }
+
+    private static void CheckFixedIPAddress(CheckContext context, IConfiguration configuration, string key)
+    {
+        var value = configuration[key];
+        if (string.IsNullOrWhiteSpace(value) ||
+            string.Equals(value, ProxyConfiguration.DefaultIPAddress, StringComparison.Ordinal) ||
+            (IPAddress.TryParse(value, out var address) &&
+                (IPAddress.IsLoopback(address) || address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any))))
+        {
+            return;
+        }
+
+        context.Warnings.Add(new(key,
+            $"'{value}' might be an address of this machine, which other machines don't have. Unless your setup needs it, remove the setting to listen on {ProxyConfiguration.DefaultIPAddress}"));
+    }
+
+    private static void CheckSchemaVersions(CheckContext context, IConfiguration configuration, List<string> configSections)
+    {
+        var requiredVersion = configuration[VersionRequirement.ConfigKey];
+        if (string.IsNullOrWhiteSpace(requiredVersion))
+        {
+            if (context.Portable)
+            {
+                context.Warnings.Add(new(VersionRequirement.ConfigKey,
+                    $"The configuration doesn't specify which Dev Proxy version it needs. Set '{VersionRequirement.ConfigKey}', for example to ^{ProxyUtils.NormalizeVersion(ProxyUtils.ProductVersion)}, so that everyone uses a compatible version"));
+            }
+            return;
+        }
+
+        var schemas = new List<(string SettingPath, string? Url)> { ("$schema", configuration["$schema"]) };
+        schemas.AddRange(configSections.Select(s => ($"{s.Replace(':', '.')}.$schema", configuration.GetSection(s)["$schema"])));
+
+        foreach (var (settingPath, url) in schemas)
+        {
+            var schemaVersion = GetSchemaVersion(url);
+            // an invalid requiredVersion is already reported as an error
+            if (schemaVersion is not null &&
+                VersionRequirement.TryIsSatisfiedBy(requiredVersion, schemaVersion, out var isSatisfied) &&
+                !isSatisfied)
+            {
+                context.AddMachineDependent(settingPath,
+                    $"The schema is for Dev Proxy {schemaVersion}, which doesn't satisfy '{VersionRequirement.ConfigKey}' {requiredVersion.Trim()}. Use the schema for the version the configuration requires");
+            }
+        }
+    }
+
+    private static void CheckNpmVersion(CheckContext context, string configFile)
+    {
+        var packageJsonPath = Path.Combine(context.ProjectRoot, "package.json");
+        if (!File.Exists(packageJsonPath))
+        {
+            return;
+        }
+
+        string? versionRange = null;
+        try
+        {
+            using var packageJson = JsonDocument.Parse(File.ReadAllText(packageJsonPath), ProxyUtils.JsonDocumentOptions);
+            if (packageJson.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+
+            foreach (var section in npmDependencySections)
+            {
+                if (packageJson.RootElement.TryGetProperty(section, out var dependencies) &&
+                    dependencies.ValueKind == JsonValueKind.Object &&
+                    dependencies.TryGetProperty(NpmPackageName, out var version) &&
+                    version.ValueKind == JsonValueKind.String)
+                {
+                    versionRange = version.GetString();
+                    break;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            context.Warnings.Add(new("package.json", $"Could not read '{packageJsonPath}' to check the {NpmPackageName} version: {ex.Message}"));
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(versionRange))
+        {
+            return;
+        }
+
+        var installedVersion = ProxyUtils.ProductVersion;
+        if (!VersionRequirement.TryIsSatisfiedBy(versionRange, installedVersion, out var isSatisfied))
+        {
+            context.Warnings.Add(new("package.json",
+                $"Could not check the {NpmPackageName} version '{versionRange}' in '{packageJsonPath}'. Only versions like 4.2.0 and ranges like ^4.2.0 are supported"));
+            return;
+        }
+
+        if (!isSatisfied)
+        {
+            var relativeConfigFile = Path.GetRelativePath(context.ProjectRoot, Path.GetFullPath(configFile)).Replace('\\', '/');
+            context.Errors.Add(new("package.json",
+                $"The project uses {NpmPackageName} {versionRange.Trim()}, but Dev Proxy {installedVersion} is running. To use the project's version, run from '{context.ProjectRoot}': npx devproxy config validate -c \"{relativeConfigFile}\""));
+        }
+    }
+
+    // Returns the version from a schema URL like .../schemas/v4.2.0/rc.schema.json
+    private static string? GetSchemaVersion(string? schemaUrl)
+    {
+        if (string.IsNullOrWhiteSpace(schemaUrl) ||
+            !Uri.TryCreate(schemaUrl, UriKind.Absolute, out var uri) ||
+            uri.Segments.Length < 3)
+        {
+            return null;
+        }
+
+        var match = SchemaVersionSegmentRegex().Match(uri.Segments[^2].TrimEnd('/'));
+        return match.Success ? match.Groups[1].Value : null;
+    }
+
+    private static bool IsWebUrl(string value) =>
+        Uri.TryCreate(value.Trim(), UriKind.Absolute, out var uri) &&
+        (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+
+    // Also detects Windows paths on other operating systems, because the
+    // configuration might have been written on Windows.
+    private static bool IsAbsolutePath(string path) =>
+        Path.IsPathRooted(path) ||
+        WindowsDrivePathRegex().IsMatch(path) ||
+        path.StartsWith(@"\\", StringComparison.Ordinal);
+
+    private static bool IsInFolder(string fullPath, string folder)
+    {
+        var comparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        var folderWithSeparator = Path.TrimEndingDirectorySeparator(folder) + Path.DirectorySeparatorChar;
+        return fullPath.StartsWith(folderWithSeparator, comparison) ||
+            string.Equals(Path.TrimEndingDirectorySeparator(fullPath), Path.TrimEndingDirectorySeparator(folder), comparison);
+    }
+
+    [GeneratedRegex(@"^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$")]
+    private static partial Regex SchemaVersionSegmentRegex();
+
+    [GeneratedRegex(@"^[A-Za-z]:[\\/]")]
+    private static partial Regex WindowsDrivePathRegex();
+
+    private sealed record CheckContext(
+        string ConfigFolder,
+        string ProjectRoot,
+        bool Portable,
+        List<ConfigCommand.ValidationMessage> Errors,
+        List<ConfigCommand.ValidationMessage> Warnings)
+    {
+        public void AddMachineDependent(string path, string message) =>
+            (Portable ? Errors : Warnings).Add(new(path, message));
+    }
+}

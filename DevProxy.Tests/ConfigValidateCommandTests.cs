@@ -25,7 +25,7 @@ public sealed class ConfigValidateCommandTests : IDisposable
         var logger = new CapturingLogger();
         using var httpClient = new HttpClient();
 
-        var exitCode = await ConfigCommand.ValidateConfigCoreAsync(_configFile, true, httpClient, logger, CancellationToken.None);
+        var exitCode = await ConfigCommand.ValidateConfigCoreAsync(_configFile, false, true, httpClient, logger, CancellationToken.None);
 
         Assert.Equal(0, exitCode);
         var entry = Assert.Single(logger.Entries);

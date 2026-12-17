@@ -51,7 +51,7 @@ public sealed class ConfigCommandTests : IDisposable
         using var handler = new FakeHttpMessageHandler(_ => throw new HttpRequestException("Connection refused"));
         using var httpClient = new HttpClient(handler);
 
-        var exitCode = await ConfigCommand.ValidateConfigCoreAsync(configFile, isJsonOutput: true, httpClient, logger, CancellationToken.None);
+        var exitCode = await ConfigCommand.ValidateConfigCoreAsync(configFile, portable: false, isJsonOutput: true, httpClient, logger, CancellationToken.None);
 
         using var result = JsonDocument.Parse(Assert.Single(logger.Messages, m => m.LogLevel == LogLevel.Information).Message);
         Assert.Equal(0, exitCode);

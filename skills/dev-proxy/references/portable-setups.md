@@ -1,0 +1,56 @@
+# Portable Dev Proxy Setups
+
+Commit Dev Proxy files with the project so that teammates, CI runners and coding agents can use them unchanged after cloning the repository, in any folder and on any operating system.
+
+## Project Layout
+
+```text
+<project root>/
+├── .devproxy/
+│   ├── devproxyrc.json    # Dev Proxy configuration
+│   ├── mocks/             # mock responses, CRUD API definitions and data
+│   ├── specs/             # OpenAPI specs that only Dev Proxy uses
+│   ├── recordings/        # recorded traffic to replay or turn into mocks
+│   └── README.md          # how to start Dev Proxy for this project
+└── package.json           # optional: pins @devproxy/cli in JS/TS projects
+```
+
+Rules:
+
+- Reference files with paths relative to the config file, for example `mocks/mocks.json`, or `../openapi.json` for a spec the app also uses. Use `/` as the separator; Dev Proxy accepts it on every operating system.
+- Keep every referenced file in the project. Don't reference absolute paths, paths in the home folder (`~/`) or the Dev Proxy data folder (`~dataFolder`).
+- Use `~appFolder` only for files that ship with Dev Proxy, such as `~appFolder/plugins/DevProxy.Plugins.dll`.
+- Set `requiredVersion` (for example `"^4.2.0"`) and use the `$schema` URLs of a version it allows, so that everyone uses a compatible Dev Proxy version.
+- In JavaScript and TypeScript projects, pin `@devproxy/cli` as a dev dependency and run Dev Proxy with `npx devproxy` (see [installation.md](installation.md)).
+- Don't commit settings that only apply to one machine: `watchPids` (use `watchProcessNames`) or `preferredBrowserPath` (DevToolsPlugin).
+- Avoid fixed `port`, `apiPort` and `ipAddress` values unless the app needs them. Other machines might already use the port.
+- Describe in `.devproxy/README.md` how to start Dev Proxy and point the app at it.
+
+## Check a Setup
+
+Run before committing changes to Dev Proxy files and in CI:
+
+```bash
+devproxy config validate -c .devproxy/devproxyrc.json --portable
+```
+
+`config validate` (and `devproxy validate`) always reports settings that would break on other machines as warnings. With `--portable`, it reports them as errors and exits with code 2:
+
+| Setting | Reported when |
+|---------|---------------|
+| Plugin file and folder settings (`mocksFile`, `specFile`, `specFiles`, `apiFile`, `errorsFile`, ...), `reportsFolder`, `plugins[].pluginPath` | The path is absolute, in the home or Dev Proxy data folder, outside the project, or the file or folder doesn't exist |
+| `watchPids` | Set |
+| `preferredBrowserPath` | Set |
+| `$schema` (root and plugin sections) | The schema version doesn't satisfy `requiredVersion` |
+
+The project is the nearest folder above the config file that contains `.git`. Without one, it's the folder that contains `.devproxy`, or else the config file's folder.
+
+These are always warnings, also with `--portable`:
+
+- `port`, `apiPort`, `ipAddress` and `apiIpAddress` set to values other than the defaults.
+- `requiredVersion` not set (reported only with `--portable`).
+- A `$schema` version that differs from the installed Dev Proxy version.
+
+When the project's `package.json` pins `@devproxy/cli` to a version range that the running Dev Proxy doesn't satisfy, `config validate` reports an error with the `npx devproxy` command to run the project's version instead.
+
+Paths inside referenced files, such as `@file` responses in mock files or `dataFile` in CRUD API definitions, aren't checked.
