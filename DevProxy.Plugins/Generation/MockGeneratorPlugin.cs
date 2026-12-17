@@ -313,6 +313,7 @@ public sealed class MockGeneratorPlugin(
     private static bool IsSensitiveFormField(string? name) =>
         name is not null &&
         (Http.SensitiveQueryParameters.Contains(name, StringComparer.OrdinalIgnoreCase) ||
+        s_sensitiveJsonProperties.Contains(name) ||
         AuthDetector.IsAuthQueryParameter(name));
 
     /// <summary>

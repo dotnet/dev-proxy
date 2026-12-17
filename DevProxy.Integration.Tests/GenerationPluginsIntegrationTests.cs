@@ -650,6 +650,26 @@ public sealed class GenerationPluginsIntegrationTests
     }
 
     [Fact]
+    public async Task MockGenerator_KeepsCamelCaseFormCredentialsOutOfBodyFragments()
+    {
+        var plugin = CreateMockGenerator("""{ "matchRequestBody": true }""");
+
+        var (dir, folder) = await GenerateMocksAsync(plugin, [
+            JsonExchange("POST", "https://api.contoso.com/token", """{ "ok": 1 }""", "clientSecret=canary-one", "application/x-www-form-urlencoded"),
+            JsonExchange("POST", "https://api.contoso.com/token", """{ "ok": 2 }""", "clientSecret=canary-two", "application/x-www-form-urlencoded")]);
+        try
+        {
+            var content = await ReadFolderAsync(folder);
+            Assert.DoesNotContain("canary-", content, StringComparison.Ordinal);
+            Assert.Equal([1, 2], ReadMocks(folder).Select(m => m.GetProperty("request").GetProperty("nth").GetInt32()));
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task MockGenerator_ReplaysMovedFolderInRecordedOrder()
     {
         var generator = CreateMockGenerator();
