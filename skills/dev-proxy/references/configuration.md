@@ -94,7 +94,7 @@ Convert report objects into files (Markdown, JSON, plain text). Available: `Mark
 
 1. `RetryAfterPlugin` first (when simulating throttling)
 2. `LatencyPlugin` before other plugins
-3. `AuthPlugin` before mock plugins
+3. `OAuthProviderMockPlugin` before `AuthPlugin`, `AuthPlugin` before mock plugins
 4. Response-simulating plugins (mocks, errors)
 5. Reporting plugins
 6. Reporters last

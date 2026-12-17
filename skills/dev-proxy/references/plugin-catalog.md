@@ -90,6 +90,24 @@ Simulates API key or OAuth2 authentication/authorization.
 | `apiKey` | API key config: `parameters[]` (in: header/query/cookie, name), `allowedKeys[]` |
 | `oauth2` | OAuth2 config: `metadataUrl`, `allowedApplications[]`, `allowedAudiences[]`, `issuer`, `roles[]`, `scopes[]`, `validateLifetime`, `validateSigningKey` |
 
+### OAuthProviderMockPlugin
+
+Simulates an OAuth 2.0 / OpenID Connect provider: discovery, JWKS, authorize (auto sign-in), token (client credentials, authorization code with PKCE, refresh token), userinfo and revocation. Issues RS256 JWTs. Place before `AuthPlugin` to validate the issued tokens.
+
+| Property | Description |
+|----------|-------------|
+| `preset` | `generic` (default), `auth0`, `okta`, `google`, `github` |
+| `issuer` | Issuer URL (required unless the preset defines it) |
+| `authorizationEndpoint`, `tokenEndpoint`, `userinfoEndpoint`, `jwksUri`, `revocationEndpoint` | Endpoint overrides, relative to the issuer or absolute |
+| `audience` | Access token `aud` claim |
+| `claims` | Extra access token claims |
+| `clients[]` | `clientId`, `clientSecret`, `redirectUris[]`. When not set, any client is accepted |
+| `users[]` | Claims per user (each with `sub`) |
+| `accessTokenLifetimeSeconds` | Default `3600` |
+| `signingKeyFile` | PEM RSA key file, created if missing. When not set, a new key is generated on each start |
+| `issueExpiredTokens` | Issue already expired access tokens |
+| `rejectRefreshTokens` | Fail refresh with `invalid_grant` |
+
 ### OpenAIMockResponsePlugin
 
 Simulates OpenAI/Azure OpenAI responses using a local language model. Requires `languageModel` configuration. No plugin-specific config properties.
