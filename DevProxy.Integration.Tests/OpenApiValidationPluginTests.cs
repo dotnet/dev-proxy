@@ -1983,6 +1983,9 @@ public sealed class OpenApiValidationPluginTests : IDisposable
         {
             using var problem = JsonDocument.Parse(response.BodyString);
             Assert.Equal((int)statusCode, problem.RootElement.GetProperty("status").GetInt32());
+            var error = Assert.Single(problem.RootElement.GetProperty("errors").EnumerateArray());
+            Assert.Equal(kind, error.GetProperty("part").GetString());
+            Assert.False(string.IsNullOrEmpty(error.GetProperty("message").GetString()));
         }
         if (kind == "method")
         {
@@ -2217,6 +2220,40 @@ public sealed class OpenApiValidationPluginTests : IDisposable
         Assert.Equal(expectedContentType, response.ContentType);
         var expectedEncoding = charset == "iso-8859-1" ? Encoding.Latin1 : Encoding.UTF8;
         Assert.Equal(expectedEncoding.GetBytes("Ungültig"), response.Body.ToArray());
+    }
+
+    [Theory]
+    [InlineData("4XX")]
+    [InlineData("default")]
+    public async Task ValidateRequests_RejectMode_UsesRangeOrDefaultResponseBody(string responseKey)
+    {
+        var plugin = await CreateRequestValidationPluginAsync("reject", new RunRecorder(), spec: $$"""
+            openapi: 3.0.3
+            info: { title: Items, version: '1.0' }
+            servers:
+              - url: https://api.contoso.com
+            paths:
+              /items:
+                get:
+                  parameters:
+                    - { name: q, in: query, required: true, schema: { type: string } }
+                  responses:
+                    '204': { description: ok }
+                    '{{responseKey}}':
+                      description: error
+                      content:
+                        application/json:
+                          example: { error: bad }
+            """);
+        var exchange = TestExchange.Request("GET", "https://api.contoso.com/items");
+
+        await plugin.BeforeRequestAsync(exchange.RequestArgs, CancellationToken.None);
+
+        var response = exchange.Session.Response!;
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("application/json", response.ContentType);
+        using var body = JsonDocument.Parse(response.BodyString);
+        Assert.Equal("bad", body.RootElement.GetProperty("error").GetString());
     }
 
     [Fact]

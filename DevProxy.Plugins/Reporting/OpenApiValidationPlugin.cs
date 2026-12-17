@@ -475,9 +475,25 @@ public sealed class OpenApiValidationPlugin(
                 _ => "Bad Request"
             },
             ["status"] = (int)statusCode,
-            ["detail"] = $"The request doesn't match the OpenAPI spec. {string.Join(" ", issues.Select(i => $"{DescribeRequestIssue(i)}."))}"
+            ["detail"] = $"The request doesn't match the OpenAPI spec. {string.Join(" ", issues.Select(i => $"{DescribeRequestIssue(i)}."))}",
+            ["errors"] = new JsonArray([.. issues.Select(CreateProblemError)])
         };
         return problem.ToJsonString();
+    }
+
+    private static JsonObject CreateProblemError(OpenApiValidationIssue issue)
+    {
+        var error = new JsonObject
+        {
+            ["part"] = issue.Part,
+            ["rule"] = issue.Rule,
+            ["message"] = issue.Message
+        };
+        if (!string.IsNullOrEmpty(issue.JsonPointer))
+        {
+            error["pointer"] = issue.JsonPointer;
+        }
+        return error;
     }
 
     private static string DescribeOperation(IHttpRequest request, OperationMatch match) =>
