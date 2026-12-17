@@ -104,6 +104,15 @@ internal sealed class FakeOrigin : IAsyncDisposable
             return Results.Text($"probe={probe}");
         });
 
+        // Mimics an emulator that returns its own rate-limit header (in a different
+        // casing than Dev Proxy uses) next to an unrelated header.
+        app.MapGet("/ratelimited", (HttpContext ctx) =>
+        {
+            ctx.Response.Headers["ratelimit-remaining"] = "999";
+            ctx.Response.Headers["X-Unrelated"] = "keep";
+            return Results.Text("emulator");
+        });
+
         app.MapGet("/via", (HttpContext ctx) =>
             Results.Text(string.Join(", ", ctx.Request.Headers.Via.ToArray())));
 

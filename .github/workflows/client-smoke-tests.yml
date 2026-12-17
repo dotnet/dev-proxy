@@ -44,3 +44,10 @@ jobs:
       env:
         DEVPROXY: ${{ github.workspace }}/DevProxy/bin/Release/net11.0/devproxy
       run: tests/clients/run.sh
+    - name: Run emulator tests
+      env:
+        DEVPROXY: ${{ github.workspace }}/DevProxy/bin/Release/net11.0/devproxy
+      working-directory: tests/emulators/github
+      run: |
+        npm ci
+        npm test

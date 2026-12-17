@@ -305,6 +305,58 @@ devproxy --config-file "~appFolder/config/microsoft-graph-rate-limiting.json"
 devproxy config get openai-throttling
 ```
 
+## Use with an API Emulator
+
+When an API emulator (GitHub emulator, Azurite, LocalStack, WireMock, Firebase emulators, etc.) already owns the API's state, use Dev Proxy in front of it for routing and faults only:
+
+- **Emulator / test harness owns:** state, seed data, reset between runs, startup, readiness, and shutdown. Dev Proxy doesn't start or stop the emulator. Start it first.
+- **Dev Proxy owns:** routing the real API URL to the emulator (`RewritePlugin`), plus faults and checks (`RateLimitingPlugin`, `RetryAfterPlugin`, `GenericRandomErrorPlugin`, `LatencyPlugin`).
+
+Pass the emulator URL in an environment variable so the rewrite rule doesn't hard-code a port, and keep `urlsToWatch` on the real API URL. Plugins after `RewritePlugin` match the original URL (`matchOriginalUrl`, default `true`; requires the Dev Proxy release that includes dotnet/dev-proxy#2236).
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
+  "plugins": [
+    { "name": "RetryAfterPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" },
+    { "name": "RewritePlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "routeToEmulator" },
+    { "name": "RateLimitingPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "rateLimiting" }
+  ],
+  "urlsToWatch": ["https://api.github.com/*"],
+  "routeToEmulator": { "rewritesFile": "rewrites.json" },
+  "rateLimiting": {
+    "headerLimit": "X-RateLimit-Limit",
+    "headerRemaining": "X-RateLimit-Remaining",
+    "headerReset": "X-RateLimit-Reset",
+    "resetFormat": "UtcEpochSeconds",
+    "rateLimit": 5,
+    "costPerRequest": 1,
+    "warningThresholdPercent": 0,
+    "whenLimitExceeded": "Throttle"
+  }
+}
+```
+
+`rewrites.json`:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rewriteplugin.rewritesfile.schema.json",
+  "rewrites": [
+    {
+      "in": { "url": "^https://api\\.github\\.com/(.*)$" },
+      "out": { "url": "${env:GITHUB_EMULATOR_URL}/$1" }
+    }
+  ]
+}
+```
+
+Start Dev Proxy with the variable set, e.g. `GITHUB_EMULATOR_URL=http://127.0.0.1:4010 devproxy --config-file .devproxy/devproxyrc.json`. `RateLimitingPlugin` replaces the emulator's own rate-limit headers that have the same names. `warningThresholdPercent: 0` adds the headers to every response instead of only near the limit.
+
+If the app can call the emulator URL directly, skip `RewritePlugin` and put the emulator URL in `urlsToWatch`. Make sure the HTTP client doesn't bypass the proxy for `localhost`.
+
+A runnable, CI-tested example lives in the Dev Proxy repo at `tests/emulators/github`.
+
 ## Complete Recipes
 
 ### REST API with Errors + Rate Limiting + Latency

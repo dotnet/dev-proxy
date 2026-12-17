@@ -356,7 +356,7 @@ public sealed class LanguageModelRateLimitingPlugin(
         e.ProxySession.Respond(body, HttpStatusCode.TooManyRequests, [.. headers.Select(h => new HttpHeader(h.Name, h.Value))]);
     }
 
-    private static string BuildThrottleKey(IHttpRequest r) => r.RequestUri.Host;
+    private static string BuildThrottleKey(IHttpRequest r) => new Uri(r.OriginalUrl).Host;
 
     private readonly record struct TokenWindowSnapshot(
         DateTime ResetTime,

@@ -17,6 +17,13 @@ updates:
   cooldown:
     default-days: 7
 
+- package-ecosystem: "npm"
+  directory: "/tests/emulators/github"
+  schedule:
+    interval: daily
+  cooldown:
+    default-days: 7
+
 - package-ecosystem: "github-actions"
   directory: "/"
   schedule:

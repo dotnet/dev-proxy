@@ -994,7 +994,7 @@ public sealed class OpenAITelemetryPlugin(
             (int)r.Context.Session.Response!.StatusCode < 300 &&
             r.Context.Session.Response!.HasBody &&
             !string.IsNullOrEmpty(r.Context.Session.Response!.BodyString) &&
-            ProxyUtils.MatchesUrlToWatch(UrlsToWatch, r.Context.Session.Request.RequestUri.AbsoluteUri) &&
+            ProxyUtils.MatchesUrlToWatch(UrlsToWatch, r.Context.Session.Request.OriginalUrl) &&
             OpenAIRequest.TryGetOpenAIRequest(r.Context.Session.Request.BodyString, NullLogger.Instance, out var openAiRequest) &&
             openAiRequest is not null
         );

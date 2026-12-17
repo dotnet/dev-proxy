@@ -592,6 +592,7 @@ public sealed class RunRecorderTests
         {
             [nameof(IHttpRequest.RequestUri)] = new Uri(url),
             [nameof(IHttpRequest.Url)] = url,
+            [nameof(IHttpRequest.OriginalUrl)] = url,
             [nameof(IHttpRequest.Method)] = "GET",
             [nameof(IHttpRequest.Headers)] = new HeaderCollection(),
         });
