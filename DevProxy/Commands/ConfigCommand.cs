@@ -699,29 +699,45 @@ sealed class ConfigCommand : Command
     /// <summary>
     /// Warns about URLs from a config file that the proxy never intercepts,
     /// because an exclusion from another config file earlier in the stacked
-    /// list of URLs to watch matches all of them.
+    /// list of URLs to watch matches all of them. Like the proxy, the first
+    /// matching entry wins, so an earlier entry that watches the URLs takes
+    /// precedence over a later exclusion.
     /// </summary>
     private static void WarnAboutShadowedUrls(List<(string Pattern, string? Source)> stackedUrls, List<ValidationMessage> warnings)
     {
+        static bool IsExclusion(string pattern) => pattern.StartsWith('!', StringComparison.Ordinal);
+        static Regex ToRegex(string pattern) =>
+            new(ProxyUtils.PatternToRegex(IsExclusion(pattern) ? pattern[1..] : pattern), RegexOptions.IgnoreCase);
+
         for (var i = 0; i < stackedUrls.Count; i++)
         {
             var (pattern, source) = stackedUrls[i];
-            if (pattern.StartsWith('!', StringComparison.Ordinal))
+            if (IsExclusion(pattern))
             {
                 continue;
             }
 
-            var exclusion = stackedUrls
-                .Take(i)
-                .Where(u => u.Pattern.StartsWith('!', StringComparison.Ordinal) && u.Source != source)
-                .Select(u => (u.Pattern, u.Source))
-                .FirstOrDefault(u => new Regex(ProxyUtils.PatternToRegex(u.Pattern[1..]), RegexOptions.IgnoreCase).IsMatch(pattern));
-            if (exclusion.Pattern is not null)
+            var patternRegex = ToRegex(pattern);
+            foreach (var (earlierPattern, earlierSource) in stackedUrls.Take(i))
             {
-                warnings.Add(new(
-                    "urlsToWatch",
-                    $"URL '{pattern}' is never intercepted, because the exclusion '{exclusion.Pattern}' from {exclusion.Source ?? "the root config file"} comes first. Add '{pattern}' to the root config file to watch it.",
-                    source));
+                if (ToRegex(earlierPattern).IsMatch(pattern))
+                {
+                    // the earlier entry decides for all URLs of this pattern
+                    if (IsExclusion(earlierPattern) && earlierSource != source)
+                    {
+                        warnings.Add(new(
+                            "urlsToWatch",
+                            $"URL '{pattern}' is never intercepted, because the exclusion '{earlierPattern}' from {earlierSource ?? "the root config file"} comes first. Add '{pattern}' to the root config file to watch it.",
+                            source));
+                    }
+                    break;
+                }
+
+                if (!IsExclusion(earlierPattern) && patternRegex.IsMatch(earlierPattern))
+                {
+                    // an earlier entry watches some of the URLs of this pattern
+                    break;
+                }
             }
         }
     }

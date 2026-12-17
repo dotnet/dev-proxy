@@ -487,6 +487,32 @@ public sealed class ConfigValidateTests : IDisposable
         Assert.Empty(result.GetProperty("errors").EnumerateArray());
     }
 
+    [Theory]
+    [InlineData("http://b.example/*")]
+    [InlineData("http://b.example/items/*")]
+    public async Task DoesNotWarnAboutExcludedUrlsThatAnEarlierEntryWatches(string rootUrl)
+    {
+        _ = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["!http://b.example/*", "http://a.example/*"]
+            }
+            """);
+        _ = WriteIncludedConfig("b/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["http://b.example/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
+            { "include": ["a/devproxyrc.json", "b/devproxyrc.json"], "urlsToWatch": ["{{rootUrl}}"] }
+            """);
+
+        Assert.Equal(0, exitCode);
+        Assert.DoesNotContain(result.GetProperty("warnings").EnumerateArray(), w => w.GetProperty("path").GetString() == "urlsToWatch");
+    }
+
     [Fact]
     public async Task ReportsStackedUrlsAndWarnsAboutUrlsShadowedByAnotherFile()
     {
