@@ -79,13 +79,18 @@ sealed class SummaryConsoleLoggerProvider(SummaryOutput summaryOutput, ConsoleFo
         {
             if (logLevel < LogLevel.Warning ||
                 state is RequestLog ||
-                !summaryOutput.TryShowOnConsole(categoryName, logLevel, formatter(state, exception)))
+                !summaryOutput.TryShowOnConsole(categoryName, logLevel, GetTemplate(state), formatter(state, exception)))
             {
                 return;
             }
 
             _logger.Log(logLevel, eventId, state, exception, formatter);
         }
+
+        private static string? GetTemplate<TState>(TState state) =>
+            state is IReadOnlyList<KeyValuePair<string, object?>> values
+                ? values.FirstOrDefault(static v => v.Key == "{OriginalFormat}").Value as string
+                : null;
     }
 }
 

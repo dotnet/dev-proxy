@@ -39,13 +39,19 @@ public sealed class SummaryOutputTests : IDisposable
 
         logger.LogInformation("Dev Proxy API listening on {Address}...", "http://127.0.0.1:8897");
         logger.Log(LogLevel.Warning, 0, new RequestLog("429 TooManyRequests", MessageType.Chaos, null), null, static (l, _) => l.Message);
-        logger.LogWarning("Mock file {File} not found", "a.json");
-        logger.LogWarning("Mock file {File} not found", "a.json");
-        logger.LogWarning("Mock file {File} not found", "b.json");
+        logger.LogError("Error forwarding to origin {Url}", "https://a.contoso.com/1");
+        logger.LogError("Error forwarding to origin {Url}", "https://a.contoso.com/2");
+        logger.LogWarning("{Problem}", "Port 8000 is in use");
+        logger.LogWarning("{Problem}", "Port 8000 is in use");
+        logger.LogWarning("{Problem}", "Certificate expires soon");
 
         var errors = stderr.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
-        Assert.Equal(["warning: Mock file a.json not found", "warning: Mock file b.json not found"], errors);
-        Assert.Equal(1, _summaryOutput.SuppressedMessages);
+        Assert.Equal([
+            "error: Error forwarding to origin https://a.contoso.com/1",
+            "warning: Port 8000 is in use",
+            "warning: Certificate expires soon"
+        ], errors);
+        Assert.Equal(2, _summaryOutput.SuppressedMessages);
     }
 
     [Fact]
@@ -81,8 +87,8 @@ public sealed class SummaryOutputTests : IDisposable
     public void FormatSummaryPreamble_Text_ListsFindingsAndSuppressedMessages()
     {
         _summaryOutput.Enable(_logFile, OutputFormat.Text, TextWriter.Null);
-        _ = _summaryOutput.TryShowOnConsole("c", LogLevel.Warning, "m");
-        _ = _summaryOutput.TryShowOnConsole("c", LogLevel.Warning, "m");
+        _ = _summaryOutput.TryShowOnConsole("c", LogLevel.Warning, null, "m");
+        _ = _summaryOutput.TryShowOnConsole("c", LogLevel.Warning, null, "m");
         var recorder = new RunRecorder();
         recorder.RecordFault("GenericRandomErrorPlugin", "429 TooManyRequests", "https://api.contoso.com/items?id=1");
         recorder.RecordFault("GenericRandomErrorPlugin", "429 TooManyRequests", "https://api.contoso.com/items?id=2");

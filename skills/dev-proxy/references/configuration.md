@@ -211,7 +211,7 @@ Dev Proxy starts tracking a `Retry-After` period only after it has written the w
 By default, Dev Proxy logs every request to the console. For long runs, CI logs and coding agents, use `--summary` (or `"summary": true` in the config file) to keep the console short:
 
 - One startup line on stdout with the PID, proxy URL, API URL, config file and log file
-- Warnings and errors on stderr, except those about a single request. Each distinct message is shown once
+- Warnings and errors on stderr, except those about a single request. Each kind of message is shown once: messages that differ only in values like the URL count as repeats, and the first one is shown in full
 - When Dev Proxy stops, one line per distinct fault and violation, then the run summary
 
 ```text

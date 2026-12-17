@@ -113,17 +113,33 @@ sealed class SummaryOutput : IDisposable
     /// <summary>
     /// Returns <see langword="true"/> the first time a message is shown on
     /// the console, and <see langword="false"/> when the same category logged
-    /// the same message at the same level before.
+    /// a message with the same template at the same level before. Messages
+    /// often include the URL of a request, so comparing templates shows each
+    /// kind of problem once instead of once per URL. When the template is
+    /// only a placeholder, like <c>{Error}</c>, the formatted message is
+    /// compared instead.
     /// </summary>
-    public bool TryShowOnConsole(string category, LogLevel level, string message)
+    /// <param name="template">Message template, or <see langword="null"/> when the message has none.</param>
+    /// <param name="message">Formatted message.</param>
+    public bool TryShowOnConsole(string category, LogLevel level, string? template, string message)
     {
-        if (_consoleMessages.TryAdd((category, level, message), 0))
+        var key = template is null || IsPlaceholderOnly(template) ? message : template;
+        if (_consoleMessages.TryAdd((category, level, key), 0))
         {
             return true;
         }
 
         _ = Interlocked.Increment(ref _suppressedMessages);
         return false;
+    }
+
+    private static bool IsPlaceholderOnly(string template)
+    {
+        var trimmed = template.Trim();
+        return trimmed.Length > 2 &&
+            trimmed[0] == '{' &&
+            trimmed[^1] == '}' &&
+            trimmed.IndexOfAny(['{', '}'], 1) == trimmed.Length - 1;
     }
 
     /// <summary>
