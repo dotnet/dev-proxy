@@ -132,14 +132,15 @@ public class StopCommandRunSummaryTests
         var statePath = StateManager.GetInstanceStateFilePath(pid);
         var tokenPath = ApiSecurity.GetTokenFilePath(pid);
         var summaryPath = StateManager.GetRunSummaryFilePath(pid);
+        if (File.Exists(statePath) || File.Exists(tokenPath) || File.Exists(summaryPath))
+        {
+            // Don't touch a real instance's files.
+            instance.Kill();
+            return;
+        }
         using var api = new TcpListener(IPAddress.Loopback, 0);
         try
         {
-            if (File.Exists(statePath) || File.Exists(tokenPath) || File.Exists(summaryPath))
-            {
-                // Don't touch a real instance's files.
-                return;
-            }
             var processStartTime = new DateTimeOffset(instance.StartTime.ToUniversalTime(), TimeSpan.Zero);
             api.Start();
             await StateManager.SaveStateAsync(new()
