@@ -30,33 +30,39 @@ public sealed class SummaryOutputTests : IDisposable
     }
 
     [Fact]
-    public void ConsoleLogger_ShowsOnlyStartupLineAndDistinctWarningsAndErrors()
+    public void ConsoleLogger_ShowsOnlyDistinctWarningsAndErrors()
     {
-        _summaryOutput.Enable(_logFile, OutputFormat.Text);
-        using var stdout = new StringWriter();
+        _summaryOutput.Enable(_logFile, OutputFormat.Text, TextWriter.Null);
         using var stderr = new StringWriter();
-        using var provider = new SummaryConsoleLoggerProvider(_summaryOutput, CreateTextFormatter(), stdout, stderr);
+        using var provider = new SummaryConsoleLoggerProvider(_summaryOutput, CreateTextFormatter(), stderr);
         var logger = provider.CreateLogger("DevProxy.Plugins.Behavior.GenericRandomErrorPlugin");
 
-        logger.Log(LogLevel.Information, LogEvents.SummaryStartup,
-            new SummaryStartupInfo(42, "http://127.0.0.1:8000", "http://127.0.0.1:8897", "/work/devproxyrc.json", _logFile),
-            null, static (info, _) => info.ToString());
         logger.LogInformation("Dev Proxy API listening on {Address}...", "http://127.0.0.1:8897");
         logger.Log(LogLevel.Warning, 0, new RequestLog("429 TooManyRequests", MessageType.Chaos, null), null, static (l, _) => l.Message);
         logger.LogWarning("Mock file {File} not found", "a.json");
         logger.LogWarning("Mock file {File} not found", "a.json");
         logger.LogWarning("Mock file {File} not found", "b.json");
 
-        Assert.Equal($"Dev Proxy started (PID 42). Proxy: http://127.0.0.1:8000, API: http://127.0.0.1:8897, config: /work/devproxyrc.json, full log: {_logFile}{Environment.NewLine}", stdout.ToString());
         var errors = stderr.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal(["warning: Mock file a.json not found", "warning: Mock file b.json not found"], errors);
         Assert.Equal(1, _summaryOutput.SuppressedMessages);
     }
 
     [Fact]
+    public void WriteStartup_PrintsStartupLine()
+    {
+        using var stdout = new StringWriter();
+        _summaryOutput.Enable(_logFile, OutputFormat.Text, stdout);
+
+        _summaryOutput.WriteStartup(new SummaryStartupInfo(42, "http://127.0.0.1:8000", "http://127.0.0.1:8897", "/work/devproxyrc.json", _logFile));
+
+        Assert.Equal($"Dev Proxy started (PID 42). Proxy: http://127.0.0.1:8000, API: http://127.0.0.1:8897, config: /work/devproxyrc.json, full log: {_logFile}{Environment.NewLine}", stdout.ToString());
+    }
+
+    [Fact]
     public void FileLogger_WritesEveryMessageWithoutColors()
     {
-        _summaryOutput.Enable(_logFile, OutputFormat.Text);
+        _summaryOutput.Enable(_logFile, OutputFormat.Text, TextWriter.Null);
         using var provider = new SummaryFileLoggerProvider(_summaryOutput, CreateTextFormatter());
         var logger = provider.CreateLogger("DevProxy.Plugins.Behavior.GenericRandomErrorPlugin");
 
@@ -74,7 +80,7 @@ public sealed class SummaryOutputTests : IDisposable
     [Fact]
     public void FormatSummaryPreamble_Text_ListsFindingsAndSuppressedMessages()
     {
-        _summaryOutput.Enable(_logFile, OutputFormat.Text);
+        _summaryOutput.Enable(_logFile, OutputFormat.Text, TextWriter.Null);
         _ = _summaryOutput.TryShowOnConsole("c", LogLevel.Warning, "m");
         _ = _summaryOutput.TryShowOnConsole("c", LogLevel.Warning, "m");
         var recorder = new RunRecorder();
@@ -94,7 +100,7 @@ public sealed class SummaryOutputTests : IDisposable
     [Fact]
     public void FormatSummaryPreamble_Json_LeavesFindingsToSummaryRecord()
     {
-        _summaryOutput.Enable(_logFile, OutputFormat.Json);
+        _summaryOutput.Enable(_logFile, OutputFormat.Json, TextWriter.Null);
         var recorder = new RunRecorder();
         recorder.RecordFault("GenericRandomErrorPlugin", "429 TooManyRequests", "https://api.contoso.com/items");
 
@@ -104,7 +110,7 @@ public sealed class SummaryOutputTests : IDisposable
     [Fact]
     public void FormatStartup_Json_UsesStartupRecord()
     {
-        _summaryOutput.Enable(_logFile, OutputFormat.Json);
+        _summaryOutput.Enable(_logFile, OutputFormat.Json, TextWriter.Null);
 
         var line = _summaryOutput.FormatStartup(
             new SummaryStartupInfo(42, "http://127.0.0.1:8000", "http://127.0.0.1:8897", null, _logFile),

@@ -200,7 +200,7 @@ static class ILoggingBuilderExtensions
         OutputFormat output,
         bool showSkipMessages)
     {
-        summaryOutput.Enable(logFile, output);
+        summaryOutput.Enable(logFile, output, System.Console.Out);
 
         // The host registers the console logger by default; summary mode replaces it.
         foreach (var descriptor in builder.Services
@@ -237,7 +237,7 @@ static class ILoggingBuilderExtensions
 #pragma warning disable CA2000 // Dispose objects before losing scope - DI container manages lifetime
         _ = builder.Services
             .AddSingleton<ILoggerProvider>(new SummaryFileLoggerProvider(summaryOutput, fileFormatter))
-            .AddSingleton<ILoggerProvider>(new SummaryConsoleLoggerProvider(summaryOutput, consoleFormatter, System.Console.Out, System.Console.Error));
+            .AddSingleton<ILoggerProvider>(new SummaryConsoleLoggerProvider(summaryOutput, consoleFormatter, System.Console.Error));
 #pragma warning restore CA2000
     }
 }

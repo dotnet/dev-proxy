@@ -39,6 +39,7 @@ sealed class SummaryOutput : IDisposable
     private readonly Lock _lock = new();
     private readonly ConcurrentDictionary<(string Category, LogLevel Level, string Message), byte> _consoleMessages = new();
     private StreamWriter? _logWriter;
+    private Action<string> _writeStdout = static _ => { };
     private long _suppressedMessages;
 
     public bool Enabled { get; private set; }
@@ -62,8 +63,11 @@ sealed class SummaryOutput : IDisposable
     /// </summary>
     /// <param name="logFilePath">Path of the log file, or <see langword="null"/> to generate one in the Dev Proxy logs folder.</param>
     /// <param name="output">Output format of the console and the log file.</param>
-    public void Enable(string? logFilePath, OutputFormat output)
+    /// <param name="stdout">Writer for the startup line.</param>
+    public void Enable(string? logFilePath, OutputFormat output, TextWriter stdout)
     {
+        ArgumentNullException.ThrowIfNull(stdout);
+
         lock (_lock)
         {
             if (_logWriter is null)
@@ -91,6 +95,7 @@ sealed class SummaryOutput : IDisposable
             }
 
             Output = output;
+            _writeStdout = stdout.WriteLine;
             Enabled = true;
         }
     }
@@ -119,6 +124,19 @@ sealed class SummaryOutput : IDisposable
 
         _ = Interlocked.Increment(ref _suppressedMessages);
         return false;
+    }
+
+    /// <summary>
+    /// Prints the startup line. It's written directly rather than logged, so
+    /// that the configured log level can't hide it.
+    /// </summary>
+    public void WriteStartup(SummaryStartupInfo info)
+    {
+        var line = FormatStartup(info, DateTimeOffset.UtcNow);
+        lock (_lock)
+        {
+            _writeStdout(line);
+        }
     }
 
     /// <summary>

@@ -38,16 +38,15 @@ sealed class SummaryFileLoggerProvider(SummaryOutput summaryOutput, ConsoleForma
 }
 
 /// <summary>
-/// Console output in summary mode: the startup line on stdout, and warnings
-/// and errors that aren't about a single request on stderr, each distinct
+/// Console output in summary mode: warnings and errors that aren't about a single request on stderr, each distinct
 /// message once. Request logs go only to the log file.
 /// </summary>
-sealed class SummaryConsoleLoggerProvider(SummaryOutput summaryOutput, ConsoleFormatter formatter, TextWriter stdout, TextWriter stderr) : ILoggerProvider, ISupportExternalScope
+sealed class SummaryConsoleLoggerProvider(SummaryOutput summaryOutput, ConsoleFormatter formatter, TextWriter stderr) : ILoggerProvider, ISupportExternalScope
 {
     private IExternalScopeProvider _scopeProvider = new LoggerExternalScopeProvider();
 
     public ILogger CreateLogger(string categoryName) =>
-        new SummaryConsoleLogger(categoryName, summaryOutput, formatter, stdout, stderr, () => _scopeProvider);
+        new SummaryConsoleLogger(categoryName, summaryOutput, formatter, stderr, () => _scopeProvider);
 
     public void SetScopeProvider(IExternalScopeProvider scopeProvider) => _scopeProvider = scopeProvider;
 
@@ -59,7 +58,6 @@ sealed class SummaryConsoleLoggerProvider(SummaryOutput summaryOutput, ConsoleFo
         string categoryName,
         SummaryOutput summaryOutput,
         ConsoleFormatter consoleFormatter,
-        TextWriter stdout,
         TextWriter stderr,
         Func<IExternalScopeProvider> getScopeProvider) : ILogger
     {
@@ -79,12 +77,6 @@ sealed class SummaryConsoleLoggerProvider(SummaryOutput summaryOutput, ConsoleFo
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
-            if (eventId == LogEvents.SummaryStartup && state is SummaryStartupInfo startupInfo)
-            {
-                stdout.WriteLine(summaryOutput.FormatStartup(startupInfo, DateTimeOffset.UtcNow));
-                return;
-            }
-
             if (logLevel < LogLevel.Warning ||
                 state is RequestLog ||
                 !summaryOutput.TryShowOnConsole(categoryName, logLevel, formatter(state, exception)))

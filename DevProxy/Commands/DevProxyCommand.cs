@@ -1468,6 +1468,7 @@ sealed class DevProxyCommand : RootCommand
             apiUrl,
             _proxyConfiguration.ConfigFile,
             logFile);
+        SummaryOutput.Shared.WriteStartup(startupInfo);
         _logger.Log(LogLevel.Information, LogEvents.SummaryStartup, startupInfo, null, static (info, _) => info.ToString());
     }
 
