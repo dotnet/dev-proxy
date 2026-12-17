@@ -36,12 +36,19 @@ public class LanguageModelClientFactoryTests
         other.Prefixes.Add($"http://127.0.0.1:{otherPort}/");
         other.Start();
 
+        // Calling GetContextAsync after Stop() throws InvalidOperationException,
+        // so every accept is started while the listener is guaranteed to be
+        // running: the first ones synchronously here, and each next one on
+        // origin before the current response is sent (and the test can stop it)
+        var otherContext = other.GetContextAsync();
+        var originContext = origin.GetContextAsync();
+
         var otherHit = false;
         var otherTask = Task.Run(async () =>
         {
             try
             {
-                var ctx = await other.GetContextAsync();
+                var ctx = await otherContext;
                 otherHit = true;
                 ctx.Response.StatusCode = 401;
                 ctx.Response.Close();
@@ -59,7 +66,8 @@ public class LanguageModelClientFactoryTests
             {
                 while (true)
                 {
-                    var ctx = await origin.GetContextAsync();
+                    var ctx = await originContext;
+                    originContext = origin.GetContextAsync();
                     ctx.Response.StatusCode = 307;
                     ctx.Response.RedirectLocation = $"http://127.0.0.1:{otherPort}{ctx.Request.Url!.AbsolutePath}";
                     ctx.Response.Close();

@@ -42,7 +42,7 @@ public sealed class MockGeneratorPlugin(
             if (request.MessageType != MessageType.InterceptedResponse ||
               request.Context is null ||
               request.Context.Session is null ||
-              !ProxyUtils.MatchesUrlToWatch(UrlsToWatch, request.Context.Session.Request.RequestUri.AbsoluteUri))
+              !ProxyUtils.MatchesUrlToWatch(UrlsToWatch, request.Context.Session.Request.OriginalUrl))
             {
                 continue;
             }

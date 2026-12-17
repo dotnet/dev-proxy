@@ -382,7 +382,7 @@ public sealed class GenericRandomErrorPlugin(
     }
 
     // throttle requests per host
-    private static string BuildThrottleKey(IHttpRequest r) => r.RequestUri.Host;
+    private static string BuildThrottleKey(IHttpRequest r) => new Uri(r.OriginalUrl).Host;
 
     protected override void Dispose(bool disposing)
     {

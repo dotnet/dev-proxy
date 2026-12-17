@@ -104,7 +104,7 @@ internal sealed class PluginPipeline
         // the Titanium engine's BeforeRequest scope.
         using (BeginRequestScope(session))
         {
-            _logger.LogRequest($"{request.Method} {request.Url}", MessageType.InterceptedRequest, loggingContext);
+            _logger.LogRequest($"{request.Method} {request.OriginalUrl}", MessageType.InterceptedRequest, loggingContext);
             _logger.LogRequest(DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture), MessageType.Timestamp, loggingContext);
 
             foreach (var plugin in _plugins.Where(p => p.Enabled))
@@ -170,7 +170,7 @@ internal sealed class PluginPipeline
         };
 
         var loggingContext = new LoggingContext(session);
-        var message = $"{session.Request.Method} {session.Request.Url}";
+        var message = $"{session.Request.Method} {session.Request.OriginalUrl}";
 
         try
         {
@@ -236,7 +236,7 @@ internal sealed class PluginPipeline
         _logger.BeginScope(new Dictionary<string, object>
         {
             ["method"] = session.Request.Method,
-            ["url"] = session.Request.Url,
+            ["url"] = session.Request.OriginalUrl,
             ["requestId"] = session.RequestId,
         });
 
@@ -260,7 +260,7 @@ internal sealed class PluginPipeline
         using (BeginRequestScope(session))
         {
             _logger.LogRequest(
-                $"{session.Request.Method} {session.Request.Url}",
+                $"{session.Request.Method} {session.Request.OriginalUrl}",
                 MessageType.FinishedProcessingRequest,
                 new LoggingContext(session));
         }

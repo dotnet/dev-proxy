@@ -12,6 +12,7 @@ namespace DevProxy.Proxy.Kestrel.Http;
 public sealed class MutableHttpRequest : MutableHttpMessage, IHttpRequest
 {
     private Uri _requestUri;
+    private string _originalUrl;
 
     public MutableHttpRequest(
         string method,
@@ -27,7 +28,19 @@ public sealed class MutableHttpRequest : MutableHttpMessage, IHttpRequest
 
         Method = method.ToUpperInvariant();
         _requestUri = requestUri;
+        _originalUrl = requestUri.AbsoluteUri;
         HttpVersion = httpVersion;
+    }
+
+    /// <inheritdoc />
+    public string OriginalUrl
+    {
+        get => _originalUrl;
+        set
+        {
+            ArgumentException.ThrowIfNullOrEmpty(value);
+            _originalUrl = new Uri(value, UriKind.Absolute).AbsoluteUri;
+        }
     }
 
     /// <inheritdoc />

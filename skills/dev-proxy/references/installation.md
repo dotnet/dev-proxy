@@ -6,6 +6,23 @@ Run `devproxy --version` to check if Dev Proxy is already installed. If the comm
 
 ## Install Dev Proxy
 
+### Any platform (npm — no separate install)
+
+If Node.js is available, run Dev Proxy from npm without installing it. The package includes the native binary for macOS (arm64, x64), Linux (x64, arm64) and Windows (x64, arm64), so .NET isn't needed:
+
+```bash
+npx @devproxy/cli --version
+```
+
+In a JavaScript or TypeScript project, pin Dev Proxy as a dev dependency so everyone uses the same version, then run it with `npx devproxy`:
+
+```bash
+npm i -D @devproxy/cli
+npx devproxy --version
+```
+
+With npm, use `npx @devproxy/cli` wherever this skill uses `devproxy`. Use `npx devproxy` only in a project that has `@devproxy/cli` installed; elsewhere npx downloads and runs the unrelated `devproxy` package from npm. Don't install with `--omit=optional`; npm installs the binary for your platform as an optional dependency.
+
 ### macOS (Homebrew — Recommended)
 
 ```bash
@@ -82,6 +99,12 @@ With winget:
 
 ```console
 winget install DevProxy.DevProxy --version 4.0.0 --silent
+```
+
+With npm (the latest beta is available with `@devproxy/cli@beta`):
+
+```bash
+npm i -D @devproxy/cli@4.2.0
 ```
 
 ## First Run Setup
