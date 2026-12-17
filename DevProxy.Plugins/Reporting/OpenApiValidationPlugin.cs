@@ -162,7 +162,7 @@ public sealed class OpenApiValidationPlugin(
                 l.MessageType == messageType &&
                 l.Context?.Session is not null &&
                 l.Context.Session.HasResponse &&
-                ProxyUtils.MatchesUrlToWatch(UrlsToWatch, l.Context.Session.Request.RequestUri.AbsoluteUri) &&
+                ProxyUtils.MatchesUrlToWatch(UrlsToWatch, l.Context.Session.Request.OriginalUrl) &&
                 !IsCorsPreflight(l.Context.Session.Request))
             .Select(l => l.Context!.Session)
             .Distinct()];
@@ -192,7 +192,7 @@ public sealed class OpenApiValidationPlugin(
         var results = new List<OpenApiValidationResult>();
         var unmatched = new List<string>();
         var skipped = pending
-            .Select(s => $"{s.Request.Method} {s.Request.Url}: Skipped validating because the response didn't complete before the recording stopped")
+            .Select(s => $"{s.Request.Method} {s.Request.OriginalUrl}: Skipped validating because the response didn't complete before the recording stopped")
             .ToList();
 
         foreach (var session in sessions)
@@ -202,12 +202,12 @@ public sealed class OpenApiValidationPlugin(
             var outcome = GetOrValidate(session);
             if (outcome.Result is null)
             {
-                unmatched.Add($"{session.Request.Method} {session.Request.Url}");
+                unmatched.Add($"{session.Request.Method} {session.Request.OriginalUrl}");
                 continue;
             }
 
             validated++;
-            skipped.AddRange(outcome.Notes.Select(n => $"{session.Request.Method} {session.Request.Url}: {n}"));
+            skipped.AddRange(outcome.Notes.Select(n => $"{session.Request.Method} {session.Request.OriginalUrl}: {n}"));
             if (outcome.Result.Issues.Any())
             {
                 results.Add(outcome.Result);
@@ -250,7 +250,7 @@ public sealed class OpenApiValidationPlugin(
     {
         var request = session.Request;
         var response = session.Response;
-        var requestText = $"{request.Method} {request.Url}";
+        var requestText = $"{request.Method} {request.OriginalUrl}";
         int? statusCode = response is null ? null : (int)response.StatusCode;
 
         var match = FindOperation(request);
@@ -313,11 +313,12 @@ public sealed class OpenApiValidationPlugin(
 
     private OperationMatch? FindOperation(IHttpRequest request)
     {
-        var requestUrl = request.RequestUri.GetLeftPart(UriPartial.Path);
+        var requestUri = new Uri(request.OriginalUrl);
+        var requestUrl = requestUri.GetLeftPart(UriPartial.Path);
         // request URLs omit default ports, but servers can require them, e.g. through
         // a variable like https://api.contoso.com:{port} with port: { default: '443' }
-        string[] requestUrls = request.RequestUri.IsDefaultPort && request.RequestUri.Port >= 0
-            ? [requestUrl, InsertPort(request.RequestUri, requestUrl)]
+        string[] requestUrls = requestUri.IsDefaultPort && requestUri.Port >= 0
+            ? [requestUrl, InsertPort(requestUri, requestUrl)]
             : [requestUrl];
         var method = new HttpMethod(request.Method);
         OperationMatch? firstPathMatch = null;
@@ -414,7 +415,7 @@ public sealed class OpenApiValidationPlugin(
     private static void ValidateParameters(IHttpRequest request, OperationMatch match, List<OpenApiValidationIssue> issues)
     {
         var parameters = GetEffectiveParameters(match.PathItem!, match.Operation!);
-        var query = ParseQueryString(request.RequestUri.Query);
+        var query = ParseQueryString(new Uri(request.OriginalUrl).Query);
 
         var queryParameters = parameters
             .Where(p => p.In == ParameterLocation.Query && p.Name is not null)
@@ -865,7 +866,7 @@ public sealed class OpenApiValidationPlugin(
         return parameters;
     }
 
-    private static Dictionary<string, List<string>> ParseQueryString(string query)
+    internal static Dictionary<string, List<string>> ParseQueryString(string query)
     {
         var result = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         if (string.IsNullOrEmpty(query))
@@ -891,7 +892,7 @@ public sealed class OpenApiValidationPlugin(
         return result;
     }
 
-    private static string Unescape(string value) =>
+    internal static string Unescape(string value) =>
         Uri.UnescapeDataString(value.Replace('+', ' '));
 
     private static bool IsCorsPreflight(IHttpRequest request) =>

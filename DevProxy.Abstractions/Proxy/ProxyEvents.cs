@@ -21,7 +21,7 @@ public class ProxyHttpEventArgsBase(IProxySession proxySession) : ProxyEventArgs
         throw new ArgumentNullException(nameof(proxySession));
 
     public bool HasRequestUrlMatch(ISet<UrlToWatch> watchedUrls) =>
-        ProxyUtils.MatchesUrlToWatch(watchedUrls, ProxySession.Request.RequestUri.AbsoluteUri);
+        ProxyUtils.MatchesUrlToWatch(watchedUrls, ProxySession.Request.OriginalUrl);
 }
 
 public class ProxyRequestArgs(IProxySession proxySession, ResponseState responseState) :
@@ -29,6 +29,12 @@ public class ProxyRequestArgs(IProxySession proxySession, ResponseState response
 {
     public ResponseState ResponseState { get; } = responseState ??
         throw new ArgumentNullException(nameof(responseState));
+
+    /// <summary>
+    /// UTC time when Dev Proxy received the request, before any plugin,
+    /// such as one that simulates latency, delayed it.
+    /// </summary>
+    public DateTime RequestReceivedAt { get; init; } = DateTime.UtcNow;
 
     public bool ShouldExecute(ISet<UrlToWatch> watchedUrls) =>
         !ResponseState.HasBeenSet
@@ -72,7 +78,7 @@ public class RequestLog
     public string? Url { get; init; }
 
     public RequestLog(string message, MessageType messageType, LoggingContext? context) :
-        this(message, messageType, context?.Session.Request.Method, context?.Session.Request.Url, context)
+        this(message, messageType, context?.Session.Request.Method, context?.Session.Request.OriginalUrl, context)
     {
     }
 

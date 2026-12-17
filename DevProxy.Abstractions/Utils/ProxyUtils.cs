@@ -940,8 +940,18 @@ public static class ProxyUtils
     {
         ArgumentNullException.ThrowIfNull(regex);
 
-        return Regex.Unescape(regex.ToString())
-            .Trim('^', '$')
+        // strip only the anchors, so escaped literal ^ and $ survive unescaping
+        var source = regex.ToString();
+        if (source.Length > 0 && source[0] == '^')
+        {
+            source = source[1..];
+        }
+        if (source.Length > 0 && source[^1] == '$' && (source.Length - 1 - source[..^1].TrimEnd('\\').Length) % 2 == 0)
+        {
+            source = source[..^1];
+        }
+
+        return Regex.Unescape(source)
             .Replace(".*", "*", StringComparison.OrdinalIgnoreCase);
     }
 

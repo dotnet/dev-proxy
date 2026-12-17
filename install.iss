@@ -3,8 +3,8 @@
 
 #define MyAppName "Dev Proxy"
 ; for local use only. In production replaced by a command line arg
-#define MyAppSetupExeName "dev-proxy-installer-win-x64-4.1.0"
-#define MyAppVersion "4.1.0"
+#define MyAppSetupExeName "dev-proxy-installer-win-x64-4.2.0"
+#define MyAppVersion "4.2.0"
 #define MyAppPublisher ".NET Foundation"
 #define MyAppURL "https://aka.ms/devproxy"
 #define DevProxyExecutable "devproxy.exe"
@@ -34,6 +34,11 @@ SolidCompression=yes
 WizardStyle=modern
 OutputDir=.
 ChangesEnvironment=yes
+; MyAppArchitecture is passed on the command line for architecture-specific installers (e.g. /DMyAppArchitecture=arm64)
+#ifdef MyAppArchitecture
+ArchitecturesAllowed={#MyAppArchitecture}
+ArchitecturesInstallIn64BitMode={#MyAppArchitecture}
+#endif
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

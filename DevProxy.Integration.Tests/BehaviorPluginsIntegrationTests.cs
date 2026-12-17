@@ -10,6 +10,7 @@ using System.Text.Json;
 using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Plugins.Behavior;
+using DevProxy.Proxy;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -633,6 +634,46 @@ public sealed class BehaviorPluginsIntegrationTests
             Assert.Equal(HttpStatusCode.OK, first.StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, limited.StatusCode);
             Assert.Equal("application/json", limited.Content.Headers.ContentType?.MediaType);
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RateLimiting_CustomResponseFileMissing_PassesThroughWithoutFault()
+    {
+        await using var origin = await FakeOrigin.StartAsync();
+        var dir = Directory.CreateTempSubdirectory("devproxy-ratelimit-");
+        try
+        {
+            var proxyConfig = new TestProxyConfiguration
+            {
+                ConfigFile = Path.Combine(dir.FullName, "devproxyrc.json"),
+            };
+            var runRecorder = new RunRecorder();
+            var plugin = new RateLimitingPlugin(
+                SharedHttpClient,
+                NullLogger<RateLimitingPlugin>.Instance,
+                KestrelProxyHarness.BuildUrlsToWatch(origin.Host),
+                proxyConfig,
+                PluginConfig.FromJson("""
+                    { "rateLimit": 2, "costPerRequest": 2, "resetTimeWindowSeconds": 300, "whenLimitExceeded": "Custom" }
+                    """),
+                runRecorder);
+
+            using var host = new PluginTestHost(proxyConfig);
+            await plugin.InitializeAsync(host.CreateInitArgs(), CancellationToken.None);
+
+            await using var proxy = await KestrelProxyHarness.StartAsync(origin.Host, [plugin]);
+            using var client = proxy.CreateHttpClient();
+
+            using var first = await client.GetAsync(new Uri($"http://{origin.Host}/get"));
+            using var second = await client.GetAsync(new Uri($"http://{origin.Host}/get"));
+
+            Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+            Assert.Equal(0, runRecorder.GetSummary().Faults);
         }
         finally
         {

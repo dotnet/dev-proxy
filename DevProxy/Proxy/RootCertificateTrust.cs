@@ -33,11 +33,24 @@ internal sealed class RootCertificateTrust(
         string? answer = null;
         if (isMac && configuration.InstallCert && !configuration.NoFirstRun)
         {
-            isFirstRun = HasRunFlag.CreateIfMissing();
+            isFirstRun = !HasRunFlag.Exists();
             if (isFirstRun)
             {
-                var isNonInteractive = Console.IsInputRedirected || Environment.GetEnvironmentVariable("CI") is not null;
-                answer = PromptForTrust(configuration.Output, Console.Out, Console.Error, Console.In, isNonInteractive);
+                answer = GetFirstRunAnswer(
+                    ProxyConfiguration.IsUnattended,
+                    canPrompt: !Console.IsInputRedirected,
+                    () => PromptForTrust(configuration.Output, Console.Out, Console.Error, Console.In));
+                // Without an answer, keep the first run pending so the next run
+                // from a terminal asks again.
+                if (answer is not null)
+                {
+                    _ = HasRunFlag.Create();
+                }
+                else
+                {
+                    logger.LogWarning(
+                        "Dev Proxy couldn't ask whether to trust its root certificate, so it didn't trust it. To trust it, run 'devproxy cert ensure'.");
+                }
             }
         }
 
@@ -147,24 +160,32 @@ internal sealed class RootCertificateTrust(
         }
     }
 
+    /// <summary>
+    /// Gets the answer to the first-run trust question, or <c>null</c> when there's no
+    /// consent to trust. Unattended runs only get here when installCert was set
+    /// explicitly (otherwise it defaults to false), which counts as consent. When
+    /// Dev Proxy can't prompt (e.g. detached from a terminal), there's no answer.
+    /// </summary>
+    internal static string? GetFirstRunAnswer(bool isUnattended, bool canPrompt, Func<string?> prompt)
+    {
+        if (isUnattended)
+        {
+            return "y";
+        }
+
+        return canPrompt ? prompt() : null;
+    }
+
     internal static string? PromptForTrust(
         OutputFormat outputFormat,
         TextWriter stdout,
         TextWriter stderr,
-        TextReader input,
-        bool isNonInteractive)
+        TextReader input)
     {
         // In JSON mode stdout must stay pure JSONL, so route the human prompt to stderr.
         var output = outputFormat == OutputFormat.Json ? stderr : stdout;
         output.WriteLine();
         output.WriteLine("Dev Proxy uses a self-signed certificate to intercept and inspect HTTPS traffic.");
-
-        if (isNonInteractive)
-        {
-            // Non-interactive (CI / piped stdin): default to trusting.
-            return "y";
-        }
-
         output.Write("Update the certificate in your Keychain so that it's trusted by your browser? (Y/n): ");
         output.Flush();
         return input.ReadLine()?.Trim();

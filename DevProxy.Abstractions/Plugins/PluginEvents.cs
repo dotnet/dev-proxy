@@ -27,6 +27,14 @@ public class ThrottlerInfo(string throttlingKey, Func<IHttpRequest, string, Thro
     /// represents for example a portion of the API
     /// </summary>
     public string ThrottlingKey { get; private set; } = throttlingKey ?? throw new ArgumentNullException(nameof(throttlingKey));
+    /// <summary>
+    /// Optional function that returns whether the request matches the
+    /// throttling key, regardless of whether the throttling window already
+    /// reset. Takes the same arguments as <see cref="ShouldThrottle"/>.
+    /// When not set, a request matches when <see cref="ShouldThrottle"/>
+    /// returns a positive number of seconds.
+    /// </summary>
+    public Func<IHttpRequest, string, bool>? MatchesRequest { get; init; }
 }
 
 public class ThrottlingInfo(int throttleForSeconds, string retryAfterHeaderName)

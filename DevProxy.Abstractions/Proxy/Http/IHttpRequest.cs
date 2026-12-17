@@ -17,6 +17,22 @@ public interface IHttpRequest : IHttpMessage
     /// </summary>
     string Url { get; set; }
 
+    /// <summary>
+    /// The URL that identifies the request for URL matching (<c>urlsToWatch</c>) and
+    /// reporting. It's the URL the client requested and doesn't change when a plugin
+    /// sets <see cref="Url"/> to route the request elsewhere, so plugins keep treating
+    /// the request as targeting the original API. A plugin sets it only to make
+    /// another URL the request's identity.
+    /// </summary>
+    /// <remarks>
+    /// Implementations that don't track it separately return and set <see cref="Url"/>.
+    /// </remarks>
+    string OriginalUrl
+    {
+        get => Url;
+        set => Url = value;
+    }
+
     /// <summary>HTTP method (e.g. <c>GET</c>, <c>POST</c>), upper-cased.</summary>
     string Method { get; }
 

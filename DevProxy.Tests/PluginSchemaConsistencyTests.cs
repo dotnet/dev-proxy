@@ -32,7 +32,6 @@ public class PluginSchemaConsistencyTests(ITestOutputHelper output)
         "GraphSelectGuidancePlugin",
         "JsonReporter",
         "MarkdownReporter",
-        "MockGeneratorPlugin",
         "ODataPagingGuidancePlugin",
         "ODSPSearchGuidancePlugin",
         "OpenAIMockResponsePlugin",

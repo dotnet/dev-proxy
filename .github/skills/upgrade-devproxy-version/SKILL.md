@@ -64,6 +64,7 @@ Update `schemas/v<old>/` to `schemas/v<new>/` in:
 - `DevProxy.Plugins/Mocking/MockResponsePlugin.cs` - default schema URL
 - `DevProxy.Plugins/Mocking/MockStdioResponsePlugin.cs` - default schema URL
 - `DevProxy.Plugins/Mocking/WebSocketMockResponsePlugin.cs` - default schema URL
+- `DevProxy.Plugins/Generation/MockGeneratorPlugin.cs` - schema base URL for generated mock files
 - `tests/clients/devproxy/devproxyrc.json` - `$schema` URLs
 - `tests/clients/devproxy/mocks.json` - `$schema` URL
 - `DevProxy.Abstractions.Tests/Utils/ProxyUtilsSchemaValidationTests.cs` - `CurrentVersion` and schema URLs in test data

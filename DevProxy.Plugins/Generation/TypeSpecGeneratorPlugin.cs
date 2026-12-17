@@ -82,7 +82,7 @@ public sealed class TypeSpecGeneratorPlugin(
               string.Equals(request.Context.Session.Request.Method, "OPTIONS", StringComparison.OrdinalIgnoreCase) ||
               // TypeSpec's @http library has no verb decorator for QUERY, so it can't be represented
               string.Equals(request.Context.Session.Request.Method, "QUERY", StringComparison.OrdinalIgnoreCase) ||
-              !ProxyUtils.MatchesUrlToWatch(UrlsToWatch, request.Context.Session.Request.RequestUri.AbsoluteUri))
+              !ProxyUtils.MatchesUrlToWatch(UrlsToWatch, request.Context.Session.Request.OriginalUrl))
             {
                 continue;
             }

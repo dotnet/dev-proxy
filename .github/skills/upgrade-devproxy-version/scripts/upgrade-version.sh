@@ -70,7 +70,7 @@ for file in "$WORKSPACE_ROOT"/DevProxy/devproxyrc.json "$WORKSPACE_ROOT"/DevProx
 done
 
 # CS files with hardcoded schema URLs
-for cs in DevProxy.Plugins/Mocking/MockResponsePlugin.cs DevProxy.Plugins/Mocking/MockStdioResponsePlugin.cs DevProxy.Plugins/Mocking/WebSocketMockResponsePlugin.cs; do
+for cs in DevProxy.Plugins/Mocking/MockResponsePlugin.cs DevProxy.Plugins/Mocking/MockStdioResponsePlugin.cs DevProxy.Plugins/Mocking/WebSocketMockResponsePlugin.cs DevProxy.Plugins/Generation/MockGeneratorPlugin.cs; do
     if [[ -f "$WORKSPACE_ROOT/$cs" ]]; then
         sed -i '' "s|schemas/v$CURRENT_VERSION/|schemas/v$NEW_VERSION/|g" "$WORKSPACE_ROOT/$cs"
         echo "  Updated: $cs"

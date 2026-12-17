@@ -1,0 +1,8 @@
+[
+  { "rid": "osx-arm64", "os": "darwin", "cpu": "arm64" },
+  { "rid": "osx-x64", "os": "darwin", "cpu": "x64" },
+  { "rid": "linux-x64", "os": "linux", "cpu": "x64" },
+  { "rid": "linux-arm64", "os": "linux", "cpu": "arm64" },
+  { "rid": "win-x64", "os": "win32", "cpu": "x64" },
+  { "rid": "win-arm64", "os": "win32", "cpu": "arm64" }
+]

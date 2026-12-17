@@ -159,6 +159,42 @@ public sealed class GenerationAuthIntegrationTests
         Assert.DoesNotContain("secret-value", doc.ToJsonString(), StringComparison.Ordinal);
     }
 
+    // simulates RewritePlugin routing the request elsewhere: the request keeps its
+    // original URL as its identity while it's forwarded to the rewritten URL
+    private static RequestLog RewrittenExchange(string originalUrl, string rewrittenUrl)
+    {
+        var exchange = TestExchange
+            .Request("GET", originalUrl, headers: [("Accept", "application/json")])
+            .WithResponse(
+                HttpStatusCode.OK,
+                headers: [("Content-Type", "application/json")],
+                body: """[ { "id": 1, "name": "alpha" } ]""");
+        exchange.Session.Request.Url = rewrittenUrl;
+        return exchange.AsRequestLog(MessageType.InterceptedResponse);
+    }
+
+    [Fact]
+    public async Task OpenApiSpecGenerator_ApiKeyQueryRemovedByRewrite_EmitsApiKeyScheme()
+    {
+        var doc = await GenerateOpenApiJsonAsync([RewrittenExchange(
+            "https://api.contoso.com/users?code=secret-value",
+            "http://localhost:7071/users")]);
+
+        Assert.Equal("query", SecurityScheme(doc, "ApiKeyAuth_query_code")["in"]!.GetValue<string>());
+        Assert.Empty(RequirementScopes(Operation(doc), "ApiKeyAuth_query_code"));
+    }
+
+    [Fact]
+    public async Task OpenApiSpecGenerator_ApiKeyQueryAddedByRewrite_EmitsNoSecurity()
+    {
+        var doc = await GenerateOpenApiJsonAsync([RewrittenExchange(
+            "https://api.contoso.com/users",
+            "http://localhost:7071/users?code=secret-value")]);
+
+        Assert.Null(doc["components"]?["securitySchemes"]);
+        Assert.Null(Operation(doc)["security"]);
+    }
+
     [Fact]
     public async Task OpenApiSpecGenerator_BasicAuthorization_EmitsApiKeyHeaderScheme()
     {

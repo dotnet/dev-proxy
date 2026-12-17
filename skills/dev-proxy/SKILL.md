@@ -1,8 +1,8 @@
 ---
 name: dev-proxy
 metadata:
-  version: 1.1.0
-description: "Simulate API failures, mock responses, test rate limiting, and analyze API traffic using Dev Proxy's plugin-based proxy engine. WHEN: 'mock API responses', 'simulate API errors', 'test rate limiting', 'test error handling', 'mock OpenAI responses', 'test AI app', 'analyze API usage', 'configure Dev Proxy', 'install Dev Proxy', 'set up Dev Proxy', 'use Dev Proxy in CI/CD', 'chaos testing for APIs', 'run Dev Proxy in background', 'detached mode', 'run Dev Proxy detached'."
+  version: 1.2.0
+description: "Simulate API failures, mock responses, test rate limiting, and analyze API traffic using Dev Proxy's plugin-based proxy engine. WHEN: 'mock API responses', 'simulate API errors', 'test rate limiting', 'test error handling', 'mock OpenAI responses', 'test AI app', 'analyze API usage', 'configure Dev Proxy', 'install Dev Proxy', 'set up Dev Proxy', 'use Dev Proxy in CI/CD', 'chaos testing for APIs', 'run Dev Proxy in background', 'detached mode', 'run Dev Proxy detached', 'use Dev Proxy with an API emulator'."
 ---
 
 # Dev Proxy
@@ -20,8 +20,10 @@ STOP — Read [references/installation.md](references/installation.md) for platf
 Store all Dev Proxy files in `.devproxy/` in the workspace root. Start with:
 
 ```bash
-devproxy --config-file .devproxy/devproxyrc.json
+devproxy --config-file .devproxy/devproxyrc.json --as-system-proxy false --install-cert false
 ```
+
+These flags keep Dev Proxy from changing machine-wide settings. When started without a terminal (stdin redirected, as from a script or agent) or with `CI` set, Dev Proxy uses these defaults anyway. Point your app at Dev Proxy with `HTTPS_PROXY`/`HTTP_PROXY`. Only trust the root certificate (`devproxy cert ensure`) or register Dev Proxy as the system proxy when the user asks for it.
 
 STOP — Before creating or modifying any Dev Proxy configuration, read [references/best-practices.md](references/best-practices.md) for critical rules on file structure, plugin ordering, URL matching, and configuration patterns.
 
@@ -31,9 +33,9 @@ Identify the user's scenario and load the corresponding reference file for detai
 
 ### Mock API Responses
 
-Return predefined responses, simulate CRUD APIs, mock MCP servers, or simulate authentication.
+Return predefined responses, simulate CRUD APIs, mock MCP servers, simulate authentication, or simulate an OAuth 2.0 / OpenID Connect provider.
 
-**Plugins:** `MockResponsePlugin`, `CrudApiPlugin`, `GraphMockResponsePlugin`, `MockStdioResponsePlugin`, `AuthPlugin`
+**Plugins:** `MockResponsePlugin`, `CrudApiPlugin`, `GraphMockResponsePlugin`, `MockStdioResponsePlugin`, `AuthPlugin`, `OAuthProviderMockPlugin`
 
 STOP — Read [references/mock-api-responses.md](references/mock-api-responses.md) for mock file structure, matching rules, dynamic responses, CRUD API definitions, STDIO mocks, and auth simulation.
 
@@ -43,7 +45,7 @@ Simulate API failures, rate limits, throttling, and slow responses to verify err
 
 **Plugins:** `GenericRandomErrorPlugin`, `GraphRandomErrorPlugin`, `RateLimitingPlugin`, `RetryAfterPlugin`, `LatencyPlugin`
 
-STOP — Read [references/test-api-resilience.md](references/test-api-resilience.md) for error injection configs, rate limiting setup, throttling simulation, and latency testing.
+STOP — Read [references/test-api-resilience.md](references/test-api-resilience.md) for error injection configs, rate limiting setup, throttling simulation, latency testing, and adding faults in front of an API emulator (GitHub emulator, Azurite, LocalStack, WireMock).
 
 ### Test LLM Applications
 
@@ -109,7 +111,7 @@ A quick reference. All configuration details are in [references/configuration.md
 
 1. `RetryAfterPlugin` first (when simulating throttling)
 2. `LatencyPlugin` before mock/error plugins
-3. `AuthPlugin` before mock plugins
+3. `OAuthProviderMockPlugin` before `AuthPlugin`, `AuthPlugin` before mock plugins
 4. Response-simulating plugins (mocks, errors)
 5. Reporting plugins
 6. Reporters last (`MarkdownReporter`, `JsonReporter`, `PlainTextReporter`)

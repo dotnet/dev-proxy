@@ -1,0 +1,763 @@
+// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the MIT license.
+// See the LICENSE file in the project root for more information.
+
+using DevProxy.Abstractions.Plugins;
+using DevProxy.Abstractions.Proxy;
+using DevProxy.Abstractions.Proxy.Http;
+using DevProxy.Commands;
+using DevProxy.Plugins;
+using DevProxy.Plugins.Behavior;
+using DevProxy.Plugins.Reporters;
+using DevProxy.Plugins.Reporting;
+using DevProxy.Proxy;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using System.Globalization;
+using System.Reflection;
+using System.Text.RegularExpressions;
+using Xunit;
+
+namespace DevProxy.Tests;
+
+public sealed class RunRecorderTests
+{
+    [Fact]
+    public void GetSummary_SameTrafficWithAndWithoutChecks_DistinguishesPassedFromNotVerified()
+    {
+        var verified = new RunRecorder();
+        var unverified = new RunRecorder();
+        foreach (var recorder in new[] { verified, unverified })
+        {
+            recorder.RecordWatchedRequest();
+            recorder.RecordWatchedRequest();
+            recorder.RecordFault("GenericRandomErrorPlugin");
+        }
+        verified.RecordCheck("RetryAfterPlugin");
+
+        Assert.Equal("passed", verified.GetSummary().Verdict);
+        Assert.Equal("not-verified", unverified.GetSummary().Verdict);
+    }
+
+    [Fact]
+    public void GetSummary_NoWatchedRequests_ReturnsNoTraffic()
+    {
+        var summary = new RunRecorder().GetSummary();
+
+        Assert.Equal("no-traffic", summary.Verdict);
+        Assert.Equal(0, summary.WatchedRequests);
+    }
+
+    [Fact]
+    public void GetSummary_Violation_CountsAsFailedCheckAndWinsOverOtherVerdicts()
+    {
+        var recorder = new RunRecorder();
+        recorder.RecordWatchedRequest();
+        recorder.RecordFault("RateLimitingPlugin");
+        recorder.RecordViolation("RetryAfterPlugin");
+
+        var summary = recorder.GetSummary();
+
+        Assert.Equal("violations", summary.Verdict);
+        Assert.Equal(1, summary.Faults);
+        Assert.Equal(1, summary.Checks);
+        Assert.Equal(1, summary.Violations);
+        Assert.Equal(1, summary.Plugins["RetryAfterPlugin"].Violations);
+        Assert.Equal(1, summary.Plugins["RateLimitingPlugin"].Faults);
+    }
+
+    [Fact]
+    public void ExpectCheck_DeadlinePassedWithoutFurtherRequests_CountsOnePassedCheck()
+    {
+        var recorder = new RunRecorder();
+        recorder.RecordWatchedRequest();
+        var expectation = new object();
+        recorder.ExpectCheck("RetryAfterPlugin", expectation, DateTime.MinValue, () => DateTime.UtcNow.AddSeconds(-1));
+        recorder.ExpectCheck("RetryAfterPlugin", expectation, DateTime.MinValue, () => DateTime.UtcNow.AddSeconds(-1));
+
+        Assert.Equal("passed", recorder.GetSummary().Verdict);
+        Assert.Equal(1, recorder.GetSummary().Checks);
+    }
+
+    [Fact]
+    public void ExpectCheck_DeadlineNotPassed_IsNotCountedYet()
+    {
+        var recorder = new RunRecorder();
+        recorder.RecordWatchedRequest();
+        recorder.ExpectCheck("RetryAfterPlugin", new object(), DateTime.MinValue, () => DateTime.UtcNow.AddMinutes(1));
+
+        Assert.Equal("not-verified", recorder.GetSummary().Verdict);
+    }
+
+    [Fact]
+    public void ExpectCheck_Violated_DoesNotCountAsPassedCheck()
+    {
+        var recorder = new RunRecorder();
+        recorder.RecordWatchedRequest();
+        var expectation = new object();
+        var deadline = DateTime.UtcNow.AddMinutes(1);
+        recorder.ExpectCheck("RetryAfterPlugin", expectation, DateTime.MinValue, () => deadline);
+        recorder.RecordViolation("RetryAfterPlugin", expectation);
+        deadline = DateTime.UtcNow.AddSeconds(-1);
+        recorder.ExpectCheck("RetryAfterPlugin", expectation, DateTime.MinValue, () => deadline);
+
+        var summary = recorder.GetSummary();
+
+        Assert.Equal(1, summary.Checks);
+        Assert.Equal(1, summary.Violations);
+    }
+
+    [Fact]
+    public void RecordViolation_ExpectationAlreadyCountedAsPassed_CountsOnlyTheViolation()
+    {
+        // A buffered pipelined request is checked after the deadline passed
+        var recorder = new RunRecorder();
+        recorder.RecordWatchedRequest();
+        var expectation = new object();
+        recorder.ExpectCheck("RetryAfterPlugin", expectation, DateTime.MinValue, () => DateTime.UtcNow.AddSeconds(-1));
+        Assert.Equal(1, recorder.GetSummary().Checks);
+
+        recorder.RecordViolation("RetryAfterPlugin", expectation);
+        var summary = recorder.GetSummary();
+
+        Assert.Equal(1, summary.Checks);
+        Assert.Equal(1, summary.Violations);
+        Assert.Equal(1, summary.Plugins["RetryAfterPlugin"].Checks);
+    }
+
+    [Fact]
+    public void BeginRequestChecks_RequestReceivedBeforeMonitoredInterval_DoesNotKeepExpectationPending()
+    {
+        // A slow upload that started before the client was throttled
+        var recorder = new RunRecorder();
+        using var requestChecks = recorder.BeginRequestChecks(DateTime.UtcNow.AddSeconds(-10));
+        recorder.ExpectCheck("RetryAfterPlugin", new object(), DateTime.UtcNow.AddSeconds(-5), () => DateTime.UtcNow.AddSeconds(-1));
+
+        Assert.Equal(1, recorder.GetSummary().Checks);
+    }
+
+    [Fact]
+    public void StopMonitoring_DeadlineAfterStop_DoesNotCountAsPassed()
+    {
+        var recorder = new RunRecorder();
+        recorder.RecordWatchedRequest();
+        var deadline = DateTime.UtcNow.AddMinutes(1);
+        recorder.ExpectCheck("RetryAfterPlugin", new object(), DateTime.MinValue, () => deadline);
+
+        // The Retry-After period ends after Dev Proxy stopped monitoring
+        recorder.StopMonitoring();
+        Thread.Sleep(10);
+        deadline = DateTime.UtcNow;
+        var summary = recorder.GetSummary();
+
+        Assert.Equal(0, summary.Checks);
+        Assert.Equal(RunVerdict.NotVerified, summary.Verdict);
+    }
+
+    [Fact]
+    public void StopMonitoring_RequestStillInCheck_CanRecordViolation()
+    {
+        var recorder = new RunRecorder();
+        var expectation = new object();
+        recorder.ExpectCheck("RetryAfterPlugin", expectation, DateTime.MinValue, () => DateTime.UtcNow.AddMinutes(1));
+
+        recorder.StopMonitoring();
+        recorder.RecordViolation("RetryAfterPlugin", expectation);
+
+        Assert.Equal(1, recorder.GetSummary().Violations);
+    }
+
+    [Fact]
+    public void DiscardPendingChecks_AfterStopMonitoring_MonitorsNextRun()
+    {
+        var recorder = new RunRecorder();
+        recorder.StopMonitoring();
+        recorder.DiscardPendingChecks();
+        recorder.ExpectCheck("RetryAfterPlugin", new object(), DateTime.MinValue, () => DateTime.UtcNow.AddMilliseconds(-1));
+
+        Assert.Equal(1, recorder.GetSummary().Checks);
+    }
+
+    [Fact]
+    public void DiscardPendingChecks_DropsUnresolvedExpectationsOnly()
+    {
+        var recorder = new RunRecorder();
+        recorder.RecordWatchedRequest();
+        recorder.ExpectCheck("RetryAfterPlugin", new object(), DateTime.MinValue, () => DateTime.UtcNow.AddSeconds(-1));
+        var deadline = DateTime.UtcNow.AddMinutes(1);
+        recorder.ExpectCheck("RetryAfterPlugin", new object(), DateTime.MinValue, () => deadline);
+
+        recorder.DiscardPendingChecks();
+        deadline = DateTime.UtcNow.AddSeconds(-1);
+
+        Assert.Equal(1, recorder.GetSummary().Checks);
+    }
+
+    [Fact]
+    public async Task RetryAfterPlugin_EarlyRetryAnsweredByEarlierPlugin_RecordsViolation()
+    {
+        var recorder = new RunRecorder();
+        var plugin = new RetryAfterPlugin(
+            NullLogger<RetryAfterPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            recorder);
+        var throttler = new ThrottlerInfo("key", (_, _) => new(60, "Retry-After"), DateTime.Now.AddMinutes(1));
+        var throttledRequests = new List<ThrottlerInfo>();
+        var globalData = new Dictionary<string, object>
+        {
+            [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
+        };
+        var session = CreateSession("https://api.contoso.com/items", retryAfter: "60");
+        var sessionData = new Dictionary<string, object>();
+
+        await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        // A later plugin throttles the request
+        throttledRequests.Add(throttler);
+        // The throttled response registers the expectation
+        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        // A rate limiter earlier in the pipeline answers the early retry
+        await plugin.BeforeRequestAsync(new(session, new ResponseState { HasBeenSet = true }) { GlobalData = globalData }, CancellationToken.None);
+
+        var summary = recorder.GetSummary();
+
+        Assert.Equal(1, summary.Checks);
+        Assert.Equal(1, summary.Violations);
+    }
+
+    [Fact]
+    public async Task RetryAfterPlugin_ThrottlingOnRewrittenUrl_IsNotCountedAsCheck()
+    {
+        var recorder = new RunRecorder();
+        var plugin = new RetryAfterPlugin(
+            NullLogger<RetryAfterPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            recorder);
+        // Throttles requests to the host that a later plugin rewrote the URL to
+        var throttler = new ThrottlerInfo(
+            "api.fabrikam.com",
+            (request, _) => new(request.RequestUri.Host == "api.fabrikam.com" ? 60 : 0, "Retry-After"),
+            DateTime.Now.AddMinutes(1));
+        var throttledRequests = new List<ThrottlerInfo>();
+        var globalData = new Dictionary<string, object>
+        {
+            [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
+        };
+        var sessionData = new Dictionary<string, object>();
+
+        await plugin.BeforeRequestAsync(new(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        throttledRequests.Add(throttler);
+        await plugin.AfterResponseAsync(new(CreateSession("https://api.fabrikam.com/items", retryAfter: "1"), new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await Task.Delay(_retryAfterOneSecondElapsed);
+
+        // Retries to the original URL don't match the throttler, so the
+        // plugin can't verify that the client honored Retry-After
+        Assert.Equal(0, recorder.GetSummary().Checks);
+    }
+
+    [Fact]
+    public async Task RetryAfterPlugin_RequestSentBeforeThrottlingResponseWasDelivered_IsNotViolation()
+    {
+        // Rate limiting followed by latency: the rate limiter throttles a
+        // request, but latency delays the response, so the client sends
+        // another request before it learns about the Retry-After period
+        var recorder = new RunRecorder();
+        var plugin = new RetryAfterPlugin(
+            NullLogger<RetryAfterPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            recorder);
+        var throttler = new ThrottlerInfo("key", (_, _) => new(60, "Retry-After"), DateTime.Now.AddMinutes(1));
+        var throttledRequests = new List<ThrottlerInfo>();
+        var globalData = new Dictionary<string, object>
+        {
+            [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
+        };
+        var throttledSessionData = new Dictionary<string, object>();
+        var throttledSession = CreateSession("https://api.contoso.com/items", retryAfter: "1");
+
+        await plugin.BeforeRequestAsync(new(throttledSession, new ResponseState()) { GlobalData = globalData, SessionData = throttledSessionData }, CancellationToken.None);
+        throttledRequests.Add(throttler);
+        var inFlightRequest = new ProxyRequestArgs(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] };
+        await plugin.AfterResponseAsync(new(throttledSession, new ResponseState()) { GlobalData = globalData, SessionData = throttledSessionData }, CancellationToken.None);
+        await plugin.BeforeRequestAsync(inFlightRequest, CancellationToken.None);
+        await Task.Delay(_retryAfterOneSecondElapsed);
+
+        var summary = recorder.GetSummary();
+
+        // Throttled, but not counted against the client
+        Assert.True(inFlightRequest.ResponseState.HasBeenSet);
+        Assert.Equal(1, summary.Faults);
+        Assert.Equal(1, summary.Checks);
+        Assert.Equal(0, summary.Violations);
+    }
+
+    [Fact]
+    public async Task RetryAfterPlugin_EarlyRetryDelayedPastReset_RecordsViolation()
+    {
+        // Latency followed by Retry-After: the client retries before the
+        // Retry-After period ends, but latency delays the retry, so the
+        // plugin checks it after the period ended
+        var recorder = new RunRecorder();
+        var plugin = new RetryAfterPlugin(
+            NullLogger<RetryAfterPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            recorder);
+        ThrottlerInfo? throttler = null;
+        throttler = new ThrottlerInfo(
+            "key",
+            (_, _) => new((int)(throttler!.ResetTime - DateTime.Now).TotalSeconds, "Retry-After"),
+            DateTime.Now.AddMinutes(1))
+        {
+            MatchesRequest = (_, _) => true
+        };
+        var throttledRequests = new List<ThrottlerInfo>();
+        var globalData = new Dictionary<string, object>
+        {
+            [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
+        };
+        var session = CreateSession("https://api.contoso.com/items", retryAfter: "1");
+        var sessionData = new Dictionary<string, object>();
+
+        await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        throttledRequests.Add(throttler);
+        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        var earlyRetry = new ProxyRequestArgs(session, new ResponseState()) { GlobalData = globalData, SessionData = [] };
+        using (recorder.BeginRequestChecks(earlyRetry.RequestReceivedAt))
+        {
+            // The Retry-After period ends while the retry is delayed
+            throttler.ResetTime = DateTime.Now;
+            await Task.Delay(_retryAfterOneSecondElapsed);
+            Assert.Equal(0, recorder.GetSummary().Checks);
+
+            await plugin.BeforeRequestAsync(earlyRetry, CancellationToken.None);
+        }
+
+        var summary = recorder.GetSummary();
+
+        Assert.Equal(1, summary.Checks);
+        Assert.Equal(1, summary.Violations);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetryAfterPlugin_RetryWithinAdvertisedDelayAfterThrottlerReset_RecordsViolation(bool asHttpDate)
+    {
+        // The response advertises a longer wait than the throttler's window,
+        // for example because latency delayed the response
+        var recorder = new RunRecorder();
+        var plugin = new RetryAfterPlugin(
+            NullLogger<RetryAfterPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            recorder);
+        var throttler = new ThrottlerInfo("key", (_, _) => new(60, "Retry-After"), DateTime.Now.AddMinutes(1))
+        {
+            MatchesRequest = (_, _) => true
+        };
+        var throttledRequests = new List<ThrottlerInfo>();
+        var globalData = new Dictionary<string, object>
+        {
+            [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
+        };
+        var retryAfter = asHttpDate
+            ? DateTimeOffset.UtcNow.AddSeconds(60).ToString("r", CultureInfo.InvariantCulture)
+            : "60";
+        var session = CreateSession("https://api.contoso.com/items", retryAfter);
+        var sessionData = new Dictionary<string, object>();
+
+        await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        throttledRequests.Add(throttler);
+        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        throttler.ResetTime = DateTime.Now.AddSeconds(-1);
+        var retry = new ProxyRequestArgs(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] };
+        await plugin.BeforeRequestAsync(retry, CancellationToken.None);
+
+        var summary = recorder.GetSummary();
+
+        Assert.False(retry.ResponseState.HasBeenSet);
+        Assert.Equal(1, summary.Checks);
+        Assert.Equal(1, summary.Violations);
+    }
+
+    [Fact]
+    public async Task RetryAfterPlugin_RequestBetweenSeparatePeriods_IsNotViolation()
+    {
+        var recorder = new RunRecorder();
+        var plugin = new RetryAfterPlugin(
+            NullLogger<RetryAfterPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            recorder);
+        var throttler = new ThrottlerInfo("key", (_, _) => new(0, "Retry-After"), DateTime.Now.AddMinutes(1))
+        {
+            MatchesRequest = (_, _) => true
+        };
+        var throttledRequests = new List<ThrottlerInfo>();
+        var globalData = new Dictionary<string, object>
+        {
+            [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
+        };
+
+        async Task ThrottleAsync(string retryAfter)
+        {
+            var session = CreateSession("https://api.contoso.com/items", retryAfter);
+            var sessionData = new Dictionary<string, object>();
+            throttledRequests.Clear();
+            await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+            throttledRequests.Add(throttler);
+            await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        }
+
+        await ThrottleAsync("1");
+        await Task.Delay(_retryAfterOneSecondElapsed);
+        // Sent after the first period ended, but checked after the client
+        // received the next Retry-After period
+        var request = new ProxyRequestArgs(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] };
+        await ThrottleAsync("60");
+        await plugin.BeforeRequestAsync(request, CancellationToken.None);
+
+        var summary = recorder.GetSummary();
+
+        Assert.Equal(1, summary.Checks);
+        Assert.Equal(0, summary.Violations);
+    }
+
+    [Fact]
+    public async Task RetryAfterPlugin_ResponseWithoutRetryAfter_DoesNotRegisterConcurrentThrottling()
+    {
+        // Another request was throttled while this one was in flight, but
+        // this response doesn't tell the client to wait
+        var recorder = new RunRecorder();
+        var plugin = new RetryAfterPlugin(
+            NullLogger<RetryAfterPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            recorder);
+        var throttler = new ThrottlerInfo("key", (_, _) => new(0, "Retry-After"), DateTime.Now.AddMinutes(1))
+        {
+            MatchesRequest = (_, _) => true
+        };
+        var throttledRequests = new List<ThrottlerInfo>();
+        var globalData = new Dictionary<string, object>
+        {
+            [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
+        };
+        var session = CreateSession("https://api.contoso.com/items");
+        var sessionData = new Dictionary<string, object>();
+
+        await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        throttledRequests.Add(throttler);
+        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await plugin.BeforeRequestAsync(new(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] }, CancellationToken.None);
+
+        var summary = recorder.GetSummary();
+
+        Assert.Equal(0, summary.Checks);
+        Assert.Equal(0, summary.Violations);
+    }
+
+    [Fact]
+    public async Task RetryAfterPlugin_SecondEarlyRetryDuringSamePeriod_RecordsViolation()
+    {
+        // Two retries sent during the same Retry-After period, the second
+        // before the client received the response to the first
+        var recorder = new RunRecorder();
+        var plugin = new RetryAfterPlugin(
+            NullLogger<RetryAfterPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            recorder);
+        var throttler = new ThrottlerInfo("key", (_, _) => new(60, "Retry-After"), DateTime.Now.AddMinutes(1))
+        {
+            MatchesRequest = (_, _) => true
+        };
+        var throttledRequests = new List<ThrottlerInfo>();
+        var globalData = new Dictionary<string, object>
+        {
+            [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
+        };
+        var session = CreateSession("https://api.contoso.com/items", retryAfter: "60");
+        var sessionData = new Dictionary<string, object>();
+
+        await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        throttledRequests.Add(throttler);
+        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        var firstRetry = new ProxyRequestArgs(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] };
+        var secondRetry = new ProxyRequestArgs(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] };
+        await plugin.BeforeRequestAsync(firstRetry, CancellationToken.None);
+        await plugin.BeforeRequestAsync(secondRetry, CancellationToken.None);
+
+        var summary = recorder.GetSummary();
+
+        Assert.Equal(2, summary.Checks);
+        Assert.Equal(2, summary.Violations);
+    }
+
+    [Fact]
+    public async Task RetryAfterPlugin_ThrottlerRemovedBeforeDelayedResponseWasDelivered_RegistersPeriod()
+    {
+        // A later plugin throttles the request and latency delays the
+        // response past the throttler's reset. Meanwhile, another request
+        // removes the expired throttler.
+        var recorder = new RunRecorder();
+        var plugin = new RetryAfterPlugin(
+            NullLogger<RetryAfterPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            recorder);
+        var throttler = new ThrottlerInfo("key", (_, _) => new(0, "Retry-After"), DateTime.Now.AddSeconds(-1))
+        {
+            MatchesRequest = (_, _) => true
+        };
+        var throttledRequests = new List<ThrottlerInfo>();
+        var globalData = new Dictionary<string, object>
+        {
+            [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
+        };
+        var session = CreateSession("https://api.contoso.com/items", retryAfter: "60");
+        var sessionData = new Dictionary<string, object>();
+
+        await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        throttledRequests.Add(throttler);
+        await plugin.BeforeRequestAsync(new(CreateSession("https://api.contoso.com/other"), new ResponseState()) { GlobalData = globalData, SessionData = [] }, CancellationToken.None);
+        Assert.Empty(throttledRequests);
+        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await plugin.BeforeRequestAsync(new(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] }, CancellationToken.None);
+
+        var summary = recorder.GetSummary();
+
+        Assert.Equal(1, summary.Checks);
+        Assert.Equal(1, summary.Violations);
+    }
+
+    [Fact]
+    public async Task RetryAfterPlugin_RemovedThrottler_NotRegisteredAgainByLaterResponse()
+    {
+        // Another plugin, such as GenericRandomErrorPlugin, returns
+        // Retry-After on a later response after the throttler was removed
+        var recorder = new RunRecorder();
+        var plugin = new RetryAfterPlugin(
+            NullLogger<RetryAfterPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            recorder);
+        var throttler = new ThrottlerInfo("key", (_, _) => new(0, "Retry-After"), DateTime.Now.AddSeconds(-1))
+        {
+            MatchesRequest = (_, _) => true
+        };
+        var throttledRequests = new List<ThrottlerInfo> { throttler };
+        var globalData = new Dictionary<string, object>
+        {
+            [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
+        };
+
+        await plugin.BeforeRequestAsync(new(CreateSession("https://api.contoso.com/other"), new ResponseState()) { GlobalData = globalData, SessionData = [] }, CancellationToken.None);
+        Assert.Empty(throttledRequests);
+        var session = CreateSession("https://api.contoso.com/items", retryAfter: "60");
+        var sessionData = new Dictionary<string, object>();
+        await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await plugin.BeforeRequestAsync(new(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] }, CancellationToken.None);
+
+        var summary = recorder.GetSummary();
+
+        Assert.Equal(0, summary.Checks);
+        Assert.Equal(0, summary.Violations);
+    }
+
+    [Fact]
+    public void BeginRequestChecks_RequestReceivedBeforeDeadline_KeepsExpectationPendingUntilChecked()
+    {
+        var recorder = new RunRecorder();
+        var deadline = DateTime.UtcNow.AddSeconds(-1);
+        var requestChecks = recorder.BeginRequestChecks(deadline.AddSeconds(-1));
+        recorder.ExpectCheck("RetryAfterPlugin", new object(), DateTime.MinValue, () => deadline);
+
+        Assert.Equal(0, recorder.GetSummary().Checks);
+
+        requestChecks.Dispose();
+
+        Assert.Equal(1, recorder.GetSummary().Checks);
+    }
+
+    // Long enough for a Retry-After period of 1 second to end
+    private static readonly TimeSpan _retryAfterOneSecondElapsed = TimeSpan.FromMilliseconds(1100);
+
+    private static IProxySession CreateSession(string url, string? retryAfter = null)
+    {
+        var responseHeaders = new HeaderCollection();
+        if (retryAfter is not null)
+        {
+            responseHeaders.Add("Retry-After", retryAfter);
+        }
+        var response = FakeInterface<IHttpResponse>.Create(new()
+        {
+            [nameof(IHttpResponse.Headers)] = responseHeaders,
+        });
+        var request = FakeInterface<IHttpRequest>.Create(new()
+        {
+            [nameof(IHttpRequest.RequestUri)] = new Uri(url),
+            [nameof(IHttpRequest.Url)] = url,
+            [nameof(IHttpRequest.OriginalUrl)] = url,
+            [nameof(IHttpRequest.Method)] = "GET",
+            [nameof(IHttpRequest.Headers)] = new HeaderCollection(),
+        });
+        return FakeInterface<IProxySession>.Create(new()
+        {
+            [nameof(IProxySession.Request)] = request,
+            [nameof(IProxySession.Response)] = response,
+            [nameof(IProxySession.SessionId)] = "1",
+        });
+    }
+
+    [Theory]
+    [InlineData("violations", FailOn.None, 0)]
+    [InlineData("violations", FailOn.Violations, 3)]
+    [InlineData("no-traffic", FailOn.NoTraffic, 4)]
+    [InlineData("no-traffic", FailOn.NotVerified, 0)]
+    [InlineData("not-verified", FailOn.NotVerified, 5)]
+    [InlineData("not-verified", FailOn.Violations | FailOn.NoTraffic, 0)]
+    [InlineData("passed", FailOn.Violations | FailOn.NoTraffic | FailOn.NotVerified, 0)]
+    public void GetExitCode_OnlyFailsOnRequestedVerdicts(string verdict, FailOn failOn, int expected) =>
+        Assert.Equal(expected, RunRecorder.GetExitCode(verdict, failOn));
+
+    [Fact]
+    public void ParseFailOn_AcceptsRepeatedAndCommaSeparatedValues() =>
+        Assert.Equal(
+            FailOn.Violations | FailOn.NoTraffic | FailOn.NotVerified,
+            DevProxyCommand.ParseFailOn(["violations,No-Traffic", "not-verified"]));
+
+    [Theory]
+    [InlineData(",", false)]
+    [InlineData(" ", false)]
+    [InlineData(" , ", false)]
+    [InlineData("bogus", false)]
+    [InlineData("violations,", true)]
+    public void ValidateFailOn_RejectsValuesWithoutVerdicts(string value, bool valid)
+    {
+        var option = new System.CommandLine.Option<string[]>(DevProxyCommand.FailOnOptionName)
+        {
+            AllowMultipleArgumentsPerToken = true,
+            Arity = System.CommandLine.ArgumentArity.OneOrMore
+        };
+        option.Validators.Add(DevProxyCommand.ValidateFailOn);
+        var command = new System.CommandLine.RootCommand { option };
+
+        var result = command.Parse([DevProxyCommand.FailOnOptionName, value]);
+
+        Assert.Equal(valid, result.Errors.Count == 0);
+    }
+
+    [Fact]
+    public void ParseFailOn_NoValues_ReturnsNone() =>
+        Assert.Equal(FailOn.None, DevProxyCommand.ParseFailOn(null));
+
+    [Fact]
+    public void RunSummarySchema_ListsAllSummaryProperties()
+    {
+        var expected = typeof(RunSummary).GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Select(p => JsonNamingPolicyCamelCase(p.Name)).Order(StringComparer.Ordinal);
+
+        var schema = ApiEndpointSchemas.Get("GET", "/proxy/summary")!;
+        var properties = schema.Responses["200"]!["content"]![ApiEndpointSchemas.JsonContentType]!["schema"]!["properties"]!
+            .AsObject().Select(p => p.Key).Order(StringComparer.Ordinal);
+
+        Assert.Equal(expected, properties);
+    }
+
+    [Theory]
+    [InlineData("GenericRandomErrorPlugin")]
+    [InlineData("LatencyPlugin")]
+    [InlineData("LanguageModelFailurePlugin")]
+    public void PluginOrderLint_RetryAfterNotFirst_Warns(string firstPlugin)
+    {
+        var warning = Assert.Single(PluginOrderLint.GetWarnings(
+        [
+            new(0, firstPlugin, null),
+            new(2, "RetryAfterPlugin", typeof(RetryAfterPlugin))
+        ]));
+
+        Assert.Equal(2, warning.Index);
+        Assert.Contains(firstPlugin, warning.Message, StringComparison.Ordinal);
+        Assert.Contains("false pass", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PluginOrderLint_LogWarnings_LogsEachWarningWithItsIndex()
+    {
+        var logger = new CapturingLogger();
+
+        PluginOrderLint.LogWarnings(logger,
+        [
+            new(0, "LatencyPlugin", null),
+            new(1, "RetryAfterPlugin", typeof(RetryAfterPlugin))
+        ]);
+
+        var (level, message) = Assert.Single(logger.Entries);
+        Assert.Equal(LogLevel.Warning, level);
+        Assert.StartsWith("plugins[1]: RetryAfterPlugin comes after LatencyPlugin.", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PluginOrderLint_ReporterBeforeReportingPlugin_Warns()
+    {
+        var warning = Assert.Single(PluginOrderLint.GetWarnings(
+        [
+            new(0, "JsonReporter", typeof(JsonReporter)),
+            new(2, "ExecutionSummaryPlugin", typeof(ExecutionSummaryPlugin))
+        ]));
+
+        Assert.Equal(0, warning.Index);
+        Assert.Contains("ExecutionSummaryPlugin", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PluginOrderLint_RecommendedOrder_DoesNotWarn() =>
+        Assert.Empty(PluginOrderLint.GetWarnings(
+        [
+            new(0, "RetryAfterPlugin", typeof(RetryAfterPlugin)),
+            new(1, "GenericRandomErrorPlugin", null),
+            new(2, "ExecutionSummaryPlugin", typeof(ExecutionSummaryPlugin)),
+            new(3, "JsonReporter", typeof(JsonReporter)),
+            new(4, "MarkdownReporter", typeof(MarkdownReporter))
+        ]));
+
+    [Fact]
+    public void PluginOrderLint_DisabledPluginBeforeRetryAfter_DoesNotWarn() =>
+        Assert.Empty(PluginOrderLint.GetWarnings(
+        [
+            new(1, "RetryAfterPlugin", typeof(RetryAfterPlugin)),
+            new(2, "GenericRandomErrorPlugin", null)
+        ]));
+
+    private sealed class CapturingLogger : ILogger
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Entries.Add((logLevel, formatter(state, exception)));
+    }
+
+    private static string JsonNamingPolicyCamelCase(string name) =>
+        System.Text.Json.JsonNamingPolicy.CamelCase.ConvertName(name);
+}
+
+#pragma warning disable CA1852 // DispatchProxy requires an unsealed type
+internal class FakeInterface<T> : DispatchProxy where T : class
+#pragma warning restore CA1852
+{
+    private Dictionary<string, object?> _values = [];
+
+    public static T Create(Dictionary<string, object?> values)
+    {
+        var proxy = DispatchProxy.Create<T, FakeInterface<T>>();
+        ((FakeInterface<T>)(object)proxy)._values = values;
+        return proxy;
+    }
+
+    protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) =>
+        targetMethod?.Name.StartsWith("get_", StringComparison.Ordinal) == true &&
+        _values.TryGetValue(targetMethod.Name[4..], out var value)
+            ? value
+            : targetMethod?.ReturnType.IsValueType == true && targetMethod.ReturnType != typeof(void)
+                ? Activator.CreateInstance(targetMethod.ReturnType)
+                : null;
+}

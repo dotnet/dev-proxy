@@ -39,7 +39,8 @@ public sealed class LanguageModelRateLimitingPlugin(
     ILogger<LanguageModelRateLimitingPlugin> logger,
     ISet<UrlToWatch> urlsToWatch,
     IProxyConfiguration proxyConfiguration,
-    IConfigurationSection pluginConfigurationSection) :
+    IConfigurationSection pluginConfigurationSection,
+    IRunRecorder? runRecorder = null) :
     BasePlugin<LanguageModelRateLimitConfiguration>(
         httpClient,
         logger,
@@ -111,7 +112,8 @@ public sealed class LanguageModelRateLimitingPlugin(
         // check if we have tokens available
         if (window.PromptTokensRemaining <= 0 || window.CompletionTokensRemaining <= 0)
         {
-            Logger.LogRequest($"Exceeded token limit when calling {request.Url}. Request will be throttled", MessageType.Failed, new LoggingContext(e.ProxySession));
+            Logger.LogRequest($"Exceeded token limit when calling {request.Url}. Request will be throttled", MessageType.Chaos, new LoggingContext(e.ProxySession));
+            runRecorder?.RecordFault(Name);
 
             if (Configuration.WhenLimitExceeded == TokenLimitResponseWhenExceeded.Throttle)
             {
@@ -126,7 +128,10 @@ public sealed class LanguageModelRateLimitingPlugin(
                     BuildThrottleKey(request),
                     ShouldThrottle,
                     window.ResetTime
-                ));
+                )
+                {
+                    MatchesRequest = MatchesThrottleKey
+                });
                 ThrottleResponse(e, openAiRequest?.Model, window);
                 state.HasBeenSet = true;
             }
@@ -162,7 +167,10 @@ public sealed class LanguageModelRateLimitingPlugin(
                             BuildThrottleKey(request),
                             ShouldThrottle,
                             window.ResetTime
-                        ));
+                        )
+                        {
+                            MatchesRequest = MatchesThrottleKey
+                        });
                     }
 
                     string body = Configuration.CustomResponse.Body is not null ?
@@ -297,6 +305,9 @@ public sealed class LanguageModelRateLimitingPlugin(
         }
     }
 
+    private static bool MatchesThrottleKey(IHttpRequest request, string throttlingKey) =>
+        BuildThrottleKey(request) == throttlingKey;
+
     private ThrottlingInfo ShouldThrottle(IHttpRequest request, string throttlingKey)
     {
         var throttleKeyForRequest = BuildThrottleKey(request);
@@ -345,7 +356,7 @@ public sealed class LanguageModelRateLimitingPlugin(
         e.ProxySession.Respond(body, HttpStatusCode.TooManyRequests, [.. headers.Select(h => new HttpHeader(h.Name, h.Value))]);
     }
 
-    private static string BuildThrottleKey(IHttpRequest r) => r.RequestUri.Host;
+    private static string BuildThrottleKey(IHttpRequest r) => new Uri(r.OriginalUrl).Host;
 
     private readonly record struct TokenWindowSnapshot(
         DateTime ResetTime,

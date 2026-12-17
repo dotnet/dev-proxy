@@ -67,7 +67,13 @@ internal sealed class TestExchange
     public TestExchange WithResponse(
         HttpStatusCode statusCode,
         IEnumerable<(string Name, string Value)>? headers = null,
-        string? body = null)
+        string? body = null) =>
+        WithResponse(statusCode, headers, body is null ? ReadOnlyMemory<byte>.Empty : Encoding.UTF8.GetBytes(body));
+
+    public TestExchange WithResponse(
+        HttpStatusCode statusCode,
+        IEnumerable<(string Name, string Value)>? headers,
+        ReadOnlyMemory<byte> bodyBytes)
     {
         var collection = new HeaderCollection();
         if (headers is not null)
@@ -77,10 +83,6 @@ internal sealed class TestExchange
                 collection.Add(new HttpHeader(name, value));
             }
         }
-
-        ReadOnlyMemory<byte> bodyBytes = body is null
-            ? ReadOnlyMemory<byte>.Empty
-            : Encoding.UTF8.GetBytes(body);
 
         Session.SetOriginResponse(new MutableHttpResponse(
             statusCode,

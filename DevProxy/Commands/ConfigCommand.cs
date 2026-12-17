@@ -7,6 +7,7 @@ using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Utils;
 using DevProxy.Logging;
 using DevProxy.Plugins;
+using DevProxy.Proxy;
 using System.CommandLine;
 using System.CommandLine.Parsing;
 using System.Diagnostics;
@@ -39,7 +40,7 @@ sealed class GitHubTreeItem
 
 sealed class ConfigCommand : Command
 {
-    private enum ConfigFileFormat
+    internal enum ConfigFileFormat
     {
         Json,
         Yaml
@@ -50,6 +51,8 @@ sealed class ConfigCommand : Command
     private readonly HttpClient _httpClient;
     private readonly DevProxyConfigOptions _configOptions;
     private const string ConfigTemplatesFolder = "config-templates";
+    private const string NoEnabledPluginsWarning = "No enabled plugins configured. Dev Proxy will pass requests through without changing them";
+    private const string ProjectConfigFolderName = ".devproxy";
     private static readonly string[] configFilePatterns = ["*.json", "*.yaml", "*.yml"];
 
     public ConfigCommand(
@@ -189,7 +192,7 @@ sealed class ConfigCommand : Command
         var nameArgument = new Argument<string>("name")
         {
             Arity = ArgumentArity.ZeroOrOne,
-            Description = "Name of the configuration file. Defaults to devproxyrc.json (or devproxyrc.yaml with --format yaml)."
+            Description = "Name of the configuration file. Defaults to devproxyrc.json (or devproxyrc.yaml with --format yaml). A file name without a folder is created in .devproxy if that folder exists in the current folder."
         };
         var formatOption = new Option<ConfigFileFormat?>("--format")
         {
@@ -200,7 +203,7 @@ sealed class ConfigCommand : Command
         configNewCommand.SetAction(async (parseResult) =>
         {
             var format = parseResult.GetValue(formatOption);
-            var name = parseResult.GetValue(nameArgument) ?? GetDefaultConfigFileName(format);
+            var name = parseResult.GetValue(nameArgument);
             var outputFormat = parseResult.GetValueOrDefault<OutputFormat?>(DevProxyCommand.OutputOptionName) ?? OutputFormat.Text;
             return await CreateConfigFileAsync(name, format, outputFormat);
         });
@@ -484,17 +487,17 @@ sealed class ConfigCommand : Command
         }
     }
 
-    private async Task<int> CreateConfigFileAsync(string name, ConfigFileFormat? format, OutputFormat outputFormat)
+    private async Task<int> CreateConfigFileAsync(string? name, ConfigFileFormat? format, OutputFormat outputFormat)
     {
         try
         {
-            var selectedFormat = format ?? GetConfigFileFormatFromFileName(name);
+            var selectedFormat = format ?? (name is null ? ConfigFileFormat.Json : GetConfigFileFormatFromFileName(name));
             var templateFileName = selectedFormat == ConfigFileFormat.Yaml ? "devproxyrc.yaml" : "devproxyrc.json";
             var templateFilePath = Path.Combine(AppContext.BaseDirectory, ConfigTemplatesFolder, templateFileName);
             _logger.LogDebug("Reading config template from {TemplateFilePath}...", templateFilePath);
             var template = await File.ReadAllTextAsync(templateFilePath);
 
-            var targetFileName = GetTargetFileName(name);
+            var targetFileName = GetNewConfigFilePath(name, format, Directory.GetCurrentDirectory());
             await File.WriteAllTextAsync(targetFileName, template);
 
             if (outputFormat == OutputFormat.Json)
@@ -530,23 +533,58 @@ sealed class ConfigCommand : Command
         return extension is ".yaml" or ".yml" ? ConfigFileFormat.Yaml : ConfigFileFormat.Json;
     }
 
-    private string GetTargetFileName(string name)
+    /// <summary>
+    /// Returns the path, relative to <paramref name="workingDirectory"/>, of the
+    /// config file to create. A file name without a folder goes to the project's
+    /// .devproxy folder when it exists. Existing files are never overwritten;
+    /// a numbered copy is created in the same folder instead. When no name is
+    /// specified, the default name is also numbered if the new file would take
+    /// precedence over an existing config in the same folder during discovery.
+    /// </summary>
+    internal static string GetNewConfigFilePath(string? name, ConfigFileFormat? format, string workingDirectory)
     {
-        var originalNameWithoutExtension = Path.GetFileNameWithoutExtension(name);
-        var originalExtension = Path.GetExtension(name);
-        var counter = 1;
+        var isDefaultName = name is null;
+        name ??= GetDefaultConfigFileName(format);
 
-        while (true)
+        if (string.IsNullOrEmpty(Path.GetDirectoryName(name)) &&
+            Directory.Exists(Path.Combine(workingDirectory, ProjectConfigFolderName)))
         {
-            if (!File.Exists(name))
-            {
-                return name;
-            }
-
-            var newName = $"{originalNameWithoutExtension}-{++counter}{originalExtension}";
-            _logger.LogDebug("File {Name} already exists. Trying {NewName}...", name, newName);
-            name = newName;
+            name = Path.Combine(ProjectConfigFolderName, name);
         }
+
+        var folder = Path.GetDirectoryName(name) ?? string.Empty;
+        var nameWithoutExtension = Path.GetFileNameWithoutExtension(name);
+        var extension = Path.GetExtension(name);
+
+        if (!File.Exists(Path.Combine(workingDirectory, name)) &&
+            !(isDefaultName && WouldShadowDiscoverableConfig(name, workingDirectory)))
+        {
+            return name;
+        }
+
+        var counter = 1;
+        string newName;
+        do
+        {
+            newName = Path.Combine(folder, $"{nameWithoutExtension}-{++counter}{extension}");
+        }
+        while (File.Exists(Path.Combine(workingDirectory, newName)));
+
+        return newName;
+    }
+
+    // Dev Proxy uses the first existing config it finds, so a new default
+    // config shadows any config that is discovered after it in the same folder
+    private static bool WouldShadowDiscoverableConfig(string name, string workingDirectory)
+    {
+        var folder = Path.GetDirectoryName(name) ?? string.Empty;
+        var folderCandidates = ProxyUtils.GetConfigFileCandidates(null)
+            .OfType<string>()
+            .Where(c => string.Equals(Path.GetDirectoryName(c) ?? string.Empty, folder, StringComparison.Ordinal))
+            .ToList();
+        var index = folderCandidates.FindIndex(c => string.Equals(c, name, StringComparison.Ordinal));
+        return index >= 0 &&
+            folderCandidates.Skip(index).Any(c => File.Exists(Path.Combine(workingDirectory, c)));
     }
 
     private static string GetTargetFolderPath(string dataFolder, string configId)
@@ -700,18 +738,23 @@ sealed class ConfigCommand : Command
                 warnings.Add(new("$schema", "No schema URL found, skipping schema validation"));
             }
 
+            ValidateRequiredVersion(configDoc.RootElement, configuration, errors);
+
             var configFileDirectory = Path.GetDirectoryName(resolvedConfigFile) ?? ".";
 
             List<PluginEntry>? pluginEntries = null;
-            if (TryGetPropertyIgnoreCase(configDoc.RootElement, "plugins", out var pluginsElement) &&
-                pluginsElement.ValueKind == JsonValueKind.Array)
+            if (!TryGetPropertyIgnoreCase(configDoc.RootElement, "plugins", out var pluginsElement))
+            {
+                warnings.Add(new("plugins", NoEnabledPluginsWarning));
+            }
+            else if (pluginsElement.ValueKind == JsonValueKind.Array)
             {
                 pluginEntries = GetPluginEntries(pluginsElement, configuration);
-                ValidatePlugins(pluginEntries, configFileDirectory, errors, pluginNames);
+                ValidatePlugins(pluginEntries, configFileDirectory, errors, warnings, pluginNames);
             }
             else
             {
-                errors.Add(new("plugins", "No plugins configured"));
+                errors.Add(new("plugins", $"Expected an array but got {pluginsElement.ValueKind}"));
             }
 
             if (TryGetPropertyIgnoreCase(configDoc.RootElement, "urlsToWatch", out var urlsElement) &&
@@ -734,6 +777,27 @@ sealed class ConfigCommand : Command
         var isConfigValid = errors.Count == 0;
         WriteResults(isJsonOutput, resolvedConfigFile, errors, warnings, pluginNames, urlPatterns, logger);
         return isConfigValid ? 0 : 2;
+    }
+
+    private static void ValidateRequiredVersion(JsonElement root, IConfiguration? configuration, List<ValidationMessage> errors)
+    {
+        if (!TryGetPropertyIgnoreCase(root, VersionRequirement.ConfigKey, out var requiredVersionProp) ||
+            requiredVersionProp.ValueKind == JsonValueKind.Null)
+        {
+            return;
+        }
+
+        if (requiredVersionProp.ValueKind != JsonValueKind.String)
+        {
+            errors.Add(new(VersionRequirement.ConfigKey, $"Expected a string but got {requiredVersionProp.ValueKind}"));
+            return;
+        }
+
+        var requiredVersion = configuration?[VersionRequirement.ConfigKey] ?? requiredVersionProp.GetString();
+        if (VersionRequirement.GetError(requiredVersion, ProxyUtils.ProductVersion) is { } error)
+        {
+            errors.Add(new(VersionRequirement.ConfigKey, error));
+        }
     }
 
     private static void ValidateSchemaVersion(string schemaUrl, List<ValidationMessage> warnings)
@@ -795,9 +859,11 @@ sealed class ConfigCommand : Command
         List<PluginEntry> pluginEntries,
         string configFileDirectory,
         List<ValidationMessage> errors,
+        List<ValidationMessage> warnings,
         List<string> pluginNames)
     {
         var hasEnabledPlugins = false;
+        var enabledPlugins = new List<PluginOrderLint.PluginInfo>();
 
         foreach (var (i, _, name, enabled, pluginPath, _, error) in pluginEntries)
         {
@@ -820,6 +886,9 @@ sealed class ConfigCommand : Command
 
             hasEnabledPlugins = true;
             pluginNames.Add(name);
+            // Name-only checks still apply when the plugin assembly can't be loaded
+            var lintIndex = enabledPlugins.Count;
+            enabledPlugins.Add(new(i, name, null));
 
             if (string.IsNullOrEmpty(pluginPath))
             {
@@ -846,6 +915,7 @@ sealed class ConfigCommand : Command
                     new AssemblyName(Path.GetFileNameWithoutExtension(resolvedPluginPath)));
                 var pluginType = assembly.GetTypes()
                     .FirstOrDefault(t => t.Name == name && typeof(IPlugin).IsAssignableFrom(t));
+                enabledPlugins[lintIndex] = enabledPlugins[lintIndex] with { Type = pluginType };
                 if (pluginType is null)
                 {
                     errors.Add(new($"plugins[{i}].name",
@@ -859,9 +929,12 @@ sealed class ConfigCommand : Command
             }
         }
 
+        warnings.AddRange(PluginOrderLint.GetWarnings(enabledPlugins)
+            .Select(w => new ValidationMessage($"plugins[{w.Index}]", w.Message)));
+
         if (!hasEnabledPlugins)
         {
-            errors.Add(new("plugins", "No enabled plugins found"));
+            warnings.Add(new("plugins", NoEnabledPluginsWarning));
         }
     }
 

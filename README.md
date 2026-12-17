@@ -61,6 +61,12 @@ brew install dev-proxy
 bash -c "$(curl -sL https://aka.ms/devproxy/setup.sh)"
 ```
 
+**Any platform with Node.js** (runs Dev Proxy without installing it, or pin it in your project with `npm i -D @devproxy/cli` and run `npx devproxy`):
+
+```bash
+npx @devproxy/cli
+```
+
 **Dev containers and GitHub Codespaces** (installs Dev Proxy and trusts its certificate in the container, see [the Feature's docs](./features/src/dev-proxy/README.md)):
 
 ```json

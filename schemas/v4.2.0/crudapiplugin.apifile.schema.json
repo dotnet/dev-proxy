@@ -1,0 +1,285 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CRUD API plugin API definition",
+  "description": "API definition for use with the CRUD API Dev Proxy plugin",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "The JSON schema reference for validation."
+    },
+    "baseUrl": {
+      "type": "string",
+      "description": "Base URL where Dev Proxy exposes the API. Dev Proxy prepends this base URL to the URLs defined in actions."
+    },
+    "enableCors": {
+      "type": "boolean",
+      "description": "Set to true to enable CORS for the API. Default is true."
+    },
+    "dataFile": {
+      "type": "string",
+      "description": "Path to the file that contains the data for the API. The file must define a JSON array."
+    },
+    "actions": {
+      "type": "array",
+      "description": "List of actions that the API supports. Each action defines how Dev Proxy interacts with the data.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "create",
+              "getAll",
+              "getOne",
+              "getMany",
+              "merge",
+              "update",
+              "delete"
+            ],
+            "description": "Defines the type of action. Possible values: getAll, getOne, getMany, create, merge, update, delete."
+          },
+          "url": {
+            "type": "string",
+            "description": "URL where Dev Proxy exposes the action. Appended to the baseUrl. Can contain parameters in curly braces."
+          },
+          "query": {
+            "type": "string",
+            "description": "JSONPath query (using Newtonsoft.Json) that Dev Proxy uses to find the data in the data file. Parameters can be referenced using curly braces."
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "GET",
+              "POST",
+              "PUT",
+              "PATCH",
+              "DELETE",
+              "QUERY"
+            ],
+            "description": "HTTP method that Dev Proxy uses to expose the action. Defaults depend on the action type."
+          },
+          "auth": {
+            "type": "string",
+            "enum": [
+              "none",
+              "entra"
+            ],
+            "description": "Determines if the action is secured. Allowed values: none, entra. Default is none."
+          },
+          "entraAuthConfig": {
+            "type": "object",
+            "description": "Configuration for Microsoft Entra authentication for this action. Overrides the root entraAuthConfig if specified.",
+            "properties": {
+              "audience": {
+                "type": "string",
+                "description": "Valid audience for the token. If specified, the token's audience must match."
+              },
+              "issuer": {
+                "type": "string",
+                "description": "Valid token issuer. If specified, the token's issuer must match."
+              },
+              "scopes": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Array of valid scopes. At least one must be present in the token."
+              },
+              "roles": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Array of valid roles. At least one must be present in the token."
+              },
+              "validateLifetime": {
+                "type": "boolean",
+                "description": "Set to true to validate that the token hasn't expired."
+              },
+              "validateSigningKey": {
+                "type": "boolean",
+                "description": "Set to true to validate the token's signature."
+              }
+            }
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "generated": {
+      "type": "object",
+      "description": "Properties that Dev Proxy generates when it creates an item. Generated values override values sent by the client, and clients can't change them when updating an item. @sequence is one more than the highest value of the property in the data, @uuid is a new UUID and @now is the current UTC time in ISO 8601 format.",
+      "additionalProperties": {
+        "type": "string",
+        "enum": [
+          "@sequence",
+          "@uuid",
+          "@now"
+        ]
+      }
+    },
+    "defaults": {
+      "type": "object",
+      "description": "Default values for properties that the client doesn't send when it creates or replaces an item. String values @sequence, @uuid and @now are generated.",
+      "additionalProperties": true
+    },
+    "required": {
+      "type": "array",
+      "description": "Properties that the client must send when it creates or replaces an item. If a property is missing or null, Dev Proxy returns validationErrorStatus and doesn't store the item.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "validationErrorStatus": {
+      "type": "integer",
+      "minimum": 400,
+      "maximum": 599,
+      "default": 422,
+      "description": "HTTP status code that Dev Proxy returns when a required property is missing. Default is 422."
+    },
+    "updateRules": {
+      "type": "array",
+      "description": "Rules that set properties when the client updates (merge or update) an item. A rule without when always applies. A rule with when applies when the item matches all conditions after the update but didn't before it.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "when": {
+            "type": "object",
+            "description": "Property values that the updated item must have for the rule to apply.",
+            "additionalProperties": true
+          },
+          "set": {
+            "type": "object",
+            "description": "Property values to set when the rule applies. String values @sequence, @uuid and @now are generated.",
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "set"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "updateResponse": {
+      "type": "string",
+      "enum": [
+        "noContent",
+        "resource"
+      ],
+      "default": "noContent",
+      "description": "Response to merge and update actions. noContent returns 204 without a body. resource returns 200 with the updated item. Default is noContent."
+    },
+    "errors": {
+      "type": "object",
+      "description": "Response bodies for errors that Dev Proxy returns, keyed by HTTP status code, for example 401, 404 or 422. In string values, {message} is replaced with the default error message. In validation error bodies, {field} is replaced with the first missing property and {fields} with all missing properties.",
+      "propertyNames": {
+        "pattern": "^[45][0-9]{2}$"
+      },
+      "additionalProperties": true
+    },
+    "locationHeader": {
+      "type": "boolean",
+      "default": false,
+      "description": "Set to true to return a Location header with the URL of the created item. Dev Proxy builds the URL from the URL of the first getOne action. Default is false."
+    },
+    "pagination": {
+      "type": "object",
+      "description": "Paginates the responses of getAll and getMany actions.",
+      "properties": {
+        "style": {
+          "type": "string",
+          "enum": [
+            "link"
+          ],
+          "default": "link",
+          "description": "Pagination style. link returns a page of items and an RFC 8288 Link header with first, prev, next and last relations."
+        },
+        "pageSize": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 30,
+          "description": "Number of items on a page when the request doesn't specify it. Default is 30."
+        },
+        "pageParam": {
+          "type": "string",
+          "default": "page",
+          "description": "Name of the query parameter with the page number, starting at 1. Default is page."
+        },
+        "perPageParam": {
+          "type": "string",
+          "default": "per_page",
+          "description": "Name of the query parameter with the number of items on a page. Default is per_page."
+        }
+      },
+      "additionalProperties": false
+    },
+    "auth": {
+      "type": "string",
+      "enum": [
+        "none",
+        "entra",
+        "apiKey"
+      ],
+      "description": "Determines if the API is secured. Allowed values: none, entra, apiKey. Default is none."
+    },
+    "apiKeyAuthConfig": {
+      "type": "object",
+      "description": "Configuration for API Key authentication. Applies to all actions unless overridden at the action level.",
+      "properties": {
+        "apiKey": {
+          "type": "string",
+          "description": "The valid API key that must be present in the request."
+        },
+        "headerName": {
+          "type": "string",
+          "description": "The HTTP header name to read the API key from."
+        },
+        "queryParameterName": {
+          "type": "string",
+          "description": "The name of the query-string parameter to read the API key from."
+        }
+      },
+      "required": [
+        "apiKey"
+      ]
+    },
+    "entraAuthConfig": {
+      "type": "object",
+      "description": "Configuration for Microsoft Entra authentication. Applies to all actions unless overridden at the action level.",
+      "properties": {
+        "audience": {
+          "type": "string",
+          "description": "Valid audience for the token. If specified, the token's audience must match."
+        },
+        "issuer": {
+          "type": "string",
+          "description": "Valid token issuer. If specified, the token's issuer must match."
+        },
+        "scopes": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Array of valid scopes. At least one must be present in the token."
+        },
+        "roles": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Array of valid roles. At least one must be present in the token."
+        },
+        "validateLifetime": {
+          "type": "boolean",
+          "description": "Set to true to validate that the token hasn't expired. Default is false."
+        },
+        "validateSigningKey": {
+          "type": "boolean",
+          "description": "Set to true to validate the token's signature. Default is false."
+        }
+      }
+    }
+  },
+  "required": [
+    "baseUrl",
+    "dataFile",
+    "actions"
+  ],
+  "additionalProperties": true
+}

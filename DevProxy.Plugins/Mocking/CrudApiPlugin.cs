@@ -17,6 +17,7 @@ using Newtonsoft.Json.Linq;
 using System.Collections.Specialized;
 using System.IdentityModel.Tokens.Jwt;
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Security.Claims;
 using System.Text.Json.Serialization;
@@ -72,6 +73,32 @@ public sealed class CrudApiAction
     public string Url { get; set; } = string.Empty;
 }
 
+internal enum CrudApiUpdateResponse
+{
+    NoContent,
+    Resource
+}
+
+internal enum CrudApiPaginationStyle
+{
+    Link
+}
+
+internal sealed class CrudApiPagination
+{
+    public string PageParam { get; set; } = "page";
+    public int PageSize { get; set; } = 30;
+    public string PerPageParam { get; set; } = "per_page";
+    [System.Text.Json.Serialization.JsonConverter(typeof(JsonStringEnumConverter))]
+    public CrudApiPaginationStyle Style { get; set; } = CrudApiPaginationStyle.Link;
+}
+
+internal sealed class CrudApiUpdateRule
+{
+    public IReadOnlyDictionary<string, System.Text.Json.JsonElement> Set { get; set; } = new Dictionary<string, System.Text.Json.JsonElement>();
+    public IReadOnlyDictionary<string, System.Text.Json.JsonElement>? When { get; set; }
+}
+
 public sealed class CrudApiConfiguration
 {
     public IEnumerable<CrudApiAction> Actions { get; set; } = [];
@@ -84,6 +111,26 @@ public sealed class CrudApiConfiguration
     [JsonPropertyName("enableCors")]
     public bool EnableCORS { get; set; } = true;
     public CrudApiEntraAuth? EntraAuthConfig { get; set; }
+    // Loaded from the API file, which is the only place where resource rules can be defined
+    internal CrudApiResourceOptions Resource { get; set; } = new();
+}
+
+/// <summary>
+/// Rules that describe how the resource behaves on create, update and read.
+/// Defined at the root of the API definition file.
+/// </summary>
+internal sealed class CrudApiResourceOptions
+{
+    public IReadOnlyDictionary<string, System.Text.Json.JsonElement>? Defaults { get; set; }
+    public IReadOnlyDictionary<string, System.Text.Json.JsonElement>? Errors { get; set; }
+    public IReadOnlyDictionary<string, string>? Generated { get; set; }
+    public bool LocationHeader { get; set; }
+    public CrudApiPagination? Pagination { get; set; }
+    public IEnumerable<string> Required { get; set; } = [];
+    [System.Text.Json.Serialization.JsonConverter(typeof(JsonStringEnumConverter))]
+    public CrudApiUpdateResponse UpdateResponse { get; set; } = CrudApiUpdateResponse.NoContent;
+    public IEnumerable<CrudApiUpdateRule> UpdateRules { get; set; } = [];
+    public int ValidationErrorStatus { get; set; } = 422;
 }
 
 public sealed class CrudApiPlugin(
@@ -103,6 +150,7 @@ public sealed class CrudApiPlugin(
     private CrudApiDataLoader? _dataLoader;
     private JArray? _data;
     private OpenIdConnectConfiguration? _openIdConnectConfiguration;
+    private readonly Lock _dataLock = new();
 
     public override string Name => nameof(CrudApiPlugin);
 
@@ -154,7 +202,13 @@ public sealed class CrudApiPlugin(
         _dataLoader = ActivatorUtilities.CreateInstance<CrudApiDataLoader>(
             e.ServiceProvider,
             Configuration,
-            (Action<JArray?>)(data => _data = data)
+            (Action<JArray?>)(data =>
+            {
+                lock (_dataLock)
+                {
+                    _data = data;
+                }
+            })
         );
         await _dataLoader.InitFileWatcherAsync(cancellationToken);
 
@@ -409,6 +463,20 @@ public sealed class CrudApiPlugin(
             .Distinct());
 
         headers.Add(new HttpHeader("access-control-allow-methods", methods));
+
+        var exposeHeaders = new List<string>();
+        if (Configuration.Resource.LocationHeader)
+        {
+            exposeHeaders.Add("location");
+        }
+        if (Configuration.Resource.Pagination is not null)
+        {
+            exposeHeaders.Add("link");
+        }
+        if (exposeHeaders.Count > 0)
+        {
+            headers.Add(new HttpHeader("access-control-expose-headers", string.Join(", ", exposeHeaders)));
+        }
     }
 
     private bool AuthorizeRequest(ProxyRequestArgs e, CrudApiAction? action = null)
@@ -560,28 +628,44 @@ public sealed class CrudApiPlugin(
         return true;
     }
 
-    private void SendUnauthorizedResponse(IProxySession session)
+    private void SendUnauthorizedResponse(IProxySession session) =>
+        SendErrorResponse(HttpStatusCode.Unauthorized, "Unauthorized", null, session);
+
+    private void SendNotFoundResponse(IProxySession session) =>
+        SendErrorResponse(HttpStatusCode.NotFound, "Not found", null, session);
+
+    private void SendErrorResponse(HttpStatusCode statusCode, string message, IDictionary<string, string>? placeholders, IProxySession session)
     {
-        var body = new
+        string body;
+        if (Configuration.Resource.Errors is not null &&
+            Configuration.Resource.Errors.TryGetValue(((int)statusCode).ToString(CultureInfo.InvariantCulture), out var template))
         {
-            error = new
+            var token = CrudApiResourceRules.ToJToken(template);
+            var values = new Dictionary<string, string>(placeholders ?? new Dictionary<string, string>(), StringComparer.Ordinal)
             {
-                message = "Unauthorized"
-            }
-        };
-        SendJsonResponse(System.Text.Json.JsonSerializer.Serialize(body, ProxyUtils.JsonSerializerOptions), HttpStatusCode.Unauthorized, session);
+                ["message"] = message
+            };
+            ReplacePlaceholders(token, values);
+            body = JsonConvert.SerializeObject(token, Formatting.Indented);
+        }
+        else
+        {
+            body = System.Text.Json.JsonSerializer.Serialize(new { error = new { message } }, ProxyUtils.JsonSerializerOptions);
+        }
+        SendJsonResponse(body, statusCode, session);
     }
 
-    private void SendNotFoundResponse(IProxySession session)
+    private static void ReplacePlaceholders(JToken token, IDictionary<string, string> placeholders)
     {
-        var body = new
+        foreach (var value in (token is JContainer container ? container.DescendantsAndSelf() : [token]).OfType<JValue>().Where(v => v.Type == JTokenType.String).ToArray())
         {
-            error = new
+            var s = value.Value<string>()!;
+            foreach (var (name, replacement) in placeholders)
             {
-                message = "Not found"
+                s = s.Replace($"{{{name}}}", replacement, StringComparison.Ordinal);
             }
-        };
-        SendJsonResponse(System.Text.Json.JsonSerializer.Serialize(body, ProxyUtils.JsonSerializerOptions), HttpStatusCode.NotFound, session);
+            value.Value = s;
+        }
     }
 
     private void SendEmptyResponse(HttpStatusCode statusCode, IProxySession session)
@@ -591,18 +675,48 @@ public sealed class CrudApiPlugin(
         session.Respond("", statusCode, headers);
     }
 
-    private void SendJsonResponse(string body, HttpStatusCode statusCode, IProxySession session)
+    private void SendJsonResponse(string body, HttpStatusCode statusCode, IProxySession session, IEnumerable<HttpHeader>? additionalHeaders = null)
     {
         var headers = new List<HttpHeader> {
             new("content-type", "application/json; charset=utf-8")
         };
+        if (additionalHeaders is not null)
+        {
+            headers.AddRange(additionalHeaders);
+        }
         AddCORSHeaders(session.Request, headers);
         session.Respond(body, statusCode, headers);
     }
 
+    private void SendItems(ProxyRequestArgs e, Func<IEnumerable<JToken>?> selectItems)
+    {
+        var pagination = Configuration.Resource.Pagination;
+        string body;
+        string? linkHeader = null;
+        lock (_dataLock)
+        {
+            var items = selectItems();
+            if (pagination is null)
+            {
+                body = JsonConvert.SerializeObject(items, Formatting.Indented);
+            }
+            else
+            {
+                var allItems = items?.ToArray() ?? [];
+                var requestUri = e.ProxySession.Request.RequestUri;
+                var (page, perPage) = CrudApiResourceRules.GetPage(requestUri, pagination);
+                var pageItems = allItems.Skip((int)Math.Min((long)(page - 1) * perPage, int.MaxValue)).Take(perPage);
+                linkHeader = CrudApiResourceRules.BuildLinkHeader(requestUri, pagination, page, perPage, allItems.Length);
+                body = JsonConvert.SerializeObject(pageItems, Formatting.Indented);
+            }
+        }
+
+        SendJsonResponse(body, HttpStatusCode.OK, e.ProxySession, linkHeader is null ? null : [new("link", linkHeader)]);
+    }
+
     private void GetAll(ProxyRequestArgs e, CrudApiAction action, IDictionary<string, string> parameters)
     {
-        SendJsonResponse(JsonConvert.SerializeObject(_data, Formatting.Indented), HttpStatusCode.OK, e.ProxySession);
+        SendItems(e, () => _data);
         Logger.LogRequest($"200 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
     }
 
@@ -610,15 +724,24 @@ public sealed class CrudApiPlugin(
     {
         try
         {
-            if (!TryResolveQuery(action.Query, parameters, out var query) ||
-                SelectTokenSafe(query) is not JToken item)
+            string? body = null;
+            lock (_dataLock)
+            {
+                if (TryResolveQuery(action.Query, parameters, out var query) &&
+                    SelectTokenSafe(query) is JToken item)
+                {
+                    body = JsonConvert.SerializeObject(item, Formatting.Indented);
+                }
+            }
+
+            if (body is null)
             {
                 SendNotFoundResponse(e.ProxySession);
                 Logger.LogRequest($"404 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
                 return;
             }
 
-            SendJsonResponse(JsonConvert.SerializeObject(item, Formatting.Indented), HttpStatusCode.OK, e.ProxySession);
+            SendJsonResponse(body, HttpStatusCode.OK, e.ProxySession);
             Logger.LogRequest($"200 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
         }
         catch (Exception ex)
@@ -638,8 +761,7 @@ public sealed class CrudApiPlugin(
                 Logger.LogRequest($"200 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
                 return;
             }
-            var items = SelectTokensSafe(query);
-            SendJsonResponse(JsonConvert.SerializeObject(items, Formatting.Indented), HttpStatusCode.OK, e.ProxySession);
+            SendItems(e, () => SelectTokensSafe(query));
             Logger.LogRequest($"200 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
         }
         catch (Exception ex)
@@ -654,8 +776,27 @@ public sealed class CrudApiPlugin(
         try
         {
             var data = JObject.Parse(e.ProxySession.Request.BodyString);
-            _data?.Add(data);
-            SendJsonResponse(JsonConvert.SerializeObject(data, Formatting.Indented), HttpStatusCode.Created, e.ProxySession);
+            if (!ValidateRequired(e, action, data))
+            {
+                return;
+            }
+
+            List<HttpHeader>? headers = null;
+            string body;
+            lock (_dataLock)
+            {
+                CrudApiResourceRules.ApplyDefaults(data, Configuration.Resource.Defaults, _data);
+                CrudApiResourceRules.ApplyGenerated(data, Configuration.Resource.Generated, _data);
+                _data?.Add(data);
+
+                if (Configuration.Resource.LocationHeader && GetItemUrl(data, parameters) is string location)
+                {
+                    headers = [new("location", location)];
+                }
+                body = JsonConvert.SerializeObject(data, Formatting.Indented);
+            }
+
+            SendJsonResponse(body, HttpStatusCode.Created, e.ProxySession, headers);
             Logger.LogRequest($"201 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
         }
         catch (Exception ex)
@@ -669,17 +810,35 @@ public sealed class CrudApiPlugin(
     {
         try
         {
-            if (!TryResolveQuery(action.Query, parameters, out var query) ||
-                SelectTokenSafe(query) is not JToken item)
+            JToken? response = null;
+            lock (_dataLock)
+            {
+                if (TryResolveQuery(action.Query, parameters, out var query) &&
+                    SelectTokenSafe(query) is JToken item)
+                {
+                    var update = JObject.Parse(e.ProxySession.Request.BodyString);
+                    if (item is JObject existing)
+                    {
+                        var before = (JObject)existing.DeepClone();
+                        CrudApiResourceRules.PreserveGenerated(update, existing, Configuration.Resource.Generated);
+                        existing.Merge(update);
+                        CrudApiResourceRules.ApplyUpdateRules(existing, before, Configuration.Resource.UpdateRules, _data);
+                    }
+                    else
+                    {
+                        ((JContainer)item).Merge(update);
+                    }
+                    response = item.DeepClone();
+                }
+            }
+
+            if (response is null)
             {
                 SendNotFoundResponse(e.ProxySession);
                 Logger.LogRequest($"404 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
                 return;
             }
-            var update = JObject.Parse(e.ProxySession.Request.BodyString);
-            ((JContainer)item).Merge(update);
-            SendEmptyResponse(HttpStatusCode.NoContent, e.ProxySession);
-            Logger.LogRequest($"204 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
+            SendUpdateResponse(e, action, response);
         }
         catch (Exception ex)
         {
@@ -692,17 +851,35 @@ public sealed class CrudApiPlugin(
     {
         try
         {
-            if (!TryResolveQuery(action.Query, parameters, out var query) ||
-                SelectTokenSafe(query) is not JToken item)
+            JToken? response = null;
+            lock (_dataLock)
+            {
+                if (TryResolveQuery(action.Query, parameters, out var query) &&
+                    SelectTokenSafe(query) is JToken item)
+                {
+                    var update = JObject.Parse(e.ProxySession.Request.BodyString);
+                    if (!ValidateRequired(e, action, update))
+                    {
+                        return;
+                    }
+                    if (item is JObject existing)
+                    {
+                        CrudApiResourceRules.PreserveGenerated(update, existing, Configuration.Resource.Generated);
+                        CrudApiResourceRules.ApplyDefaults(update, Configuration.Resource.Defaults, _data);
+                        CrudApiResourceRules.ApplyUpdateRules(update, existing, Configuration.Resource.UpdateRules, _data);
+                    }
+                    item.Replace(update);
+                    response = update.DeepClone();
+                }
+            }
+
+            if (response is null)
             {
                 SendNotFoundResponse(e.ProxySession);
                 Logger.LogRequest($"404 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
                 return;
             }
-            var update = JObject.Parse(e.ProxySession.Request.BodyString);
-            ((JContainer)item).Replace(update);
-            SendEmptyResponse(HttpStatusCode.NoContent, e.ProxySession);
-            Logger.LogRequest($"204 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
+            SendUpdateResponse(e, action, response);
         }
         catch (Exception ex)
         {
@@ -711,19 +888,114 @@ public sealed class CrudApiPlugin(
         }
     }
 
+    private void SendUpdateResponse(ProxyRequestArgs e, CrudApiAction action, JToken item)
+    {
+        if (Configuration.Resource.UpdateResponse == CrudApiUpdateResponse.Resource)
+        {
+            SendJsonResponse(JsonConvert.SerializeObject(item, Formatting.Indented), HttpStatusCode.OK, e.ProxySession);
+            Logger.LogRequest($"200 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
+            return;
+        }
+
+        SendEmptyResponse(HttpStatusCode.NoContent, e.ProxySession);
+        Logger.LogRequest($"204 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
+    }
+
+    private bool ValidateRequired(ProxyRequestArgs e, CrudApiAction action, JObject item)
+    {
+        var missing = CrudApiResourceRules.GetMissingRequired(item, Configuration.Resource.Required);
+        if (missing.Length == 0)
+        {
+            return true;
+        }
+
+        var fields = string.Join(", ", missing);
+        SendErrorResponse(
+            (HttpStatusCode)Configuration.Resource.ValidationErrorStatus,
+            $"Missing required properties: {fields}",
+            new Dictionary<string, string>
+            {
+                ["field"] = missing[0],
+                ["fields"] = fields
+            },
+            e.ProxySession);
+        Logger.LogRequest($"{Configuration.Resource.ValidationErrorStatus} {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
+        return false;
+    }
+
+    /// <summary>
+    /// Builds the absolute URL of an item from the base URL and the first getOne action,
+    /// filling URL parameters from the request's route parameters and the item's properties.
+    /// A parameter maps to the property that the getOne query compares it with
+    /// (for example <c>@.id == {customer-id}</c>) or to the property with the same name.
+    /// </summary>
+    private string? GetItemUrl(JObject item, IDictionary<string, string> parameters)
+    {
+        var getOne = Configuration.Actions.FirstOrDefault(a => a.Action == CrudApiActionType.GetOne);
+        if (getOne is null)
+        {
+            Logger.LogWarning("Can't build the Location header because the API doesn't define a getOne action");
+            return null;
+        }
+
+        var propertiesByParameter = Regex.Matches(getOne.Query, @"@\.([A-Za-z_$][\w$-]*)\s*==\s*'?{([^}]+)}")
+            .GroupBy(m => m.Groups[2].Value, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First().Groups[1].Value, StringComparer.Ordinal);
+
+        var unresolved = false;
+        var url = Regex.Replace(Configuration.BaseUrl + getOne.Url, "{([^}]+)}", m =>
+        {
+            var name = m.Groups[1].Value;
+            // the stored item is authoritative for query-mapped properties, because generated values replace request values
+            if (propertiesByParameter.TryGetValue(name, out var mappedProperty) && item[mappedProperty] is JValue { Value: not null } mappedValue)
+            {
+                return Uri.EscapeDataString(Convert.ToString(mappedValue.Value, CultureInfo.InvariantCulture) ?? string.Empty);
+            }
+            if (parameters.TryGetValue(name.Replace('-', '_'), out var value))
+            {
+                return Uri.EscapeDataString(value);
+            }
+            if (item[name] is JValue { Value: not null } itemValue)
+            {
+                return Uri.EscapeDataString(Convert.ToString(itemValue.Value, CultureInfo.InvariantCulture) ?? string.Empty);
+            }
+            unresolved = true;
+            return m.Value;
+        });
+
+        if (unresolved)
+        {
+            Logger.LogWarning("Can't build the Location header because not all parameters in {Url} could be resolved", Configuration.BaseUrl + getOne.Url);
+            return null;
+        }
+
+        var queryIndex = url.IndexOf('?', StringComparison.Ordinal);
+        var path = queryIndex >= 0 ? url[..queryIndex] : url;
+        var queryString = queryIndex >= 0 ? url[queryIndex..] : string.Empty;
+        return path.Replace("//", "/", 8) + queryString;
+    }
+
     private void Delete(ProxyRequestArgs e, CrudApiAction action, IDictionary<string, string> parameters)
     {
         try
         {
-            if (!TryResolveQuery(action.Query, parameters, out var query) ||
-                SelectTokenSafe(query) is not JToken item)
+            JToken? item = null;
+            lock (_dataLock)
+            {
+                if (TryResolveQuery(action.Query, parameters, out var query))
+                {
+                    item = SelectTokenSafe(query);
+                    item?.Remove();
+                }
+            }
+
+            if (item is null)
             {
                 SendNotFoundResponse(e.ProxySession);
                 Logger.LogRequest($"404 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
                 return;
             }
 
-            item.Remove();
             SendEmptyResponse(HttpStatusCode.NoContent, e.ProxySession);
             Logger.LogRequest($"204 {action.Url}", MessageType.Mocked, new LoggingContext(e.ProxySession));
         }

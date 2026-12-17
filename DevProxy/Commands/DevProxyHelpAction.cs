@@ -58,6 +58,9 @@ sealed class DevProxyHelpAction(SynchronousCommandLineAction originalAction) : S
         output.WriteLine("  0  Success");
         output.WriteLine("  1  Runtime error");
         output.WriteLine("  2  Invalid input or usage");
+        output.WriteLine("  3  Run verdict violations, with --fail-on violations");
+        output.WriteLine("  4  Run verdict no-traffic, with --fail-on no-traffic");
+        output.WriteLine("  5  Run verdict not-verified, with --fail-on not-verified");
         output.WriteLine();
     }
 }
