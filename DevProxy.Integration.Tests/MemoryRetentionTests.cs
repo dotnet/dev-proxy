@@ -346,7 +346,7 @@ public sealed class MemoryRetentionTests(ITestOutputHelper output)
         }
         """;
 
-    private static string JsonEncodedPluginPath() =>
+    internal static string JsonEncodedPluginPath() =>
         System.Text.Json.JsonEncodedText.Encode(LocatePluginsDll()).ToString();
 
     /// <summary>
