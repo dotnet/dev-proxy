@@ -322,7 +322,7 @@ sealed class DevProxyCommand : RootCommand
                 return field;
             }
 
-            var args = Environment.GetCommandLineArgs();
+            var args = GetDevProxyArgs(Environment.GetCommandLineArgs());
             field = args.Contains("--detach") || args.Contains("-d");
             _isDetachedModeResolved = true;
             return field;
@@ -372,6 +372,16 @@ sealed class DevProxyCommand : RootCommand
         }
     }
 
+    /// <summary>
+    /// Returns the command line without the command that <c>devproxy run</c> runs, whose
+    /// arguments, such as <c>-d</c> or <c>--no-color</c>, aren't Dev Proxy options.
+    /// </summary>
+    /// <param name="commandLineArgs">The command line, including the program name.</param>
+    internal static string[] GetDevProxyArgs(string[] commandLineArgs) =>
+        commandLineArgs.Length > 1 && IsRunSubcommand(commandLineArgs[1..])
+            ? [commandLineArgs[0], .. RunCommand.SplitArgs(commandLineArgs[1..]).DevProxyArgs]
+            : commandLineArgs;
+
     // args excludes the program name.
     internal static bool IsRunSubcommand(string[] args) =>
         args.Length > 0 && string.Equals(args[0], RunCommand.CommandName, StringComparison.Ordinal);
@@ -390,7 +400,7 @@ sealed class DevProxyCommand : RootCommand
                 return field;
             }
 
-            var args = Environment.GetCommandLineArgs();
+            var args = GetDevProxyArgs(Environment.GetCommandLineArgs());
             field = args.Contains(InternalDaemonOptionName);
             _isInternalDaemonResolved = true;
             return field;
@@ -410,7 +420,7 @@ sealed class DevProxyCommand : RootCommand
                 return field;
             }
 
-            var args = Environment.GetCommandLineArgs();
+            var args = GetDevProxyArgs(Environment.GetCommandLineArgs());
             field = args.Contains(InternalUnattendedOptionName);
             _isInternalUnattendedResolved = true;
             return field;
@@ -450,7 +460,7 @@ sealed class DevProxyCommand : RootCommand
     }
 
     public static bool NoColor => ShouldDisableColor(
-        Environment.GetCommandLineArgs(),
+        GetDevProxyArgs(Environment.GetCommandLineArgs()),
         Environment.GetEnvironmentVariable("NO_COLOR"),
         Environment.GetEnvironmentVariable("TERM"));
 

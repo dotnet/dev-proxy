@@ -174,6 +174,22 @@ public class RunCommandTests
         Assert.Equal(expected, DevProxyCommand.IsRunSubcommand(args));
 
     [Fact]
+    public void GetDevProxyArgs_DropsTheCommandOfRun()
+    {
+        Assert.Equal(
+            ["devproxy", "run", "--no-color", "-c", "rc.json"],
+            DevProxyCommand.GetDevProxyArgs(["devproxy", "run", "--no-color", "-c", "rc.json", "--", "docker", "run", "-d", "--no-color", DevProxyCommand.InternalDaemonOptionName]));
+    }
+
+    [Fact]
+    public void GetDevProxyArgs_KeepsOtherCommandLinesUnchanged()
+    {
+        string[] args = ["devproxy", "--detach", "--", "run"];
+
+        Assert.Same(args, DevProxyCommand.GetDevProxyArgs(args));
+    }
+
+    [Fact]
     public void ApplyRunCommandSettings_StartsOwnedInstanceWithoutMachineWideChanges()
     {
         var config = new FakeProxyConfiguration
