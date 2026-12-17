@@ -11,6 +11,7 @@ using DevProxy.Plugins.Behavior;
 using DevProxy.Plugins.Reporters;
 using DevProxy.Plugins.Reporting;
 using DevProxy.Proxy;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Globalization;
@@ -723,6 +724,39 @@ public sealed class RunRecorderTests
             new(1, "RetryAfterPlugin", typeof(RetryAfterPlugin)),
             new(2, "GenericRandomErrorPlugin", null)
         ]));
+
+    private static IConfiguration ValidationConfig(string onInvalidRequest) =>
+        new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["validateRequests"] = "true",
+                ["onInvalidRequest"] = onInvalidRequest,
+            })
+            .Build();
+
+    [Fact]
+    public void PluginOrderLint_RejectingOpenApiValidationAfterMock_Warns()
+    {
+        var warning = Assert.Single(PluginOrderLint.GetWarnings(
+        [
+            new(0, "MockResponsePlugin", null),
+            new(1, "OpenApiValidationPlugin", typeof(OpenApiValidationPlugin), ValidationConfig("Reject"))
+        ]));
+
+        Assert.Equal(1, warning.Index);
+        Assert.Contains("MockResponsePlugin", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("report", true)]
+    [InlineData("reject", false)]
+    public void PluginOrderLint_OpenApiValidationThatCannotRejectOrComesFirst_DoesNotWarn(string onInvalidRequest, bool mockFirst)
+    {
+        PluginOrderLint.PluginInfo mock = new(mockFirst ? 0 : 1, "MockResponsePlugin", null);
+        PluginOrderLint.PluginInfo validation = new(mockFirst ? 1 : 0, "OpenApiValidationPlugin", typeof(OpenApiValidationPlugin), ValidationConfig(onInvalidRequest));
+
+        Assert.Empty(PluginOrderLint.GetWarnings(mockFirst ? [mock, validation] : [validation, mock]));
+    }
 
     private sealed class CapturingLogger : ILogger
     {

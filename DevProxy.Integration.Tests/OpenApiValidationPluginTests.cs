@@ -4,10 +4,12 @@
 
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Proxy.Http;
 using DevProxy.Abstractions.Utils;
 using DevProxy.Plugins.Reporting;
+using DevProxy.Proxy;
 using DevProxy.Proxy.Kestrel.Http;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -1856,5 +1858,299 @@ public sealed class OpenApiValidationPluginTests : IDisposable
 
         Assert.Empty(missing!.Issues);
         Assert.Equal("$: Missing required property 'name'", Assert.Single(Messages(unknown)));
+    }
+
+    private const string RequestValidationSpec = """
+        openapi: 3.0.3
+        info: { title: Items, version: '1.0' }
+        servers:
+          - url: https://api.contoso.com
+        paths:
+          /items:
+            get:
+              operationId: listItems
+              parameters:
+                - { name: q, in: query, required: true, schema: { type: string } }
+              responses:
+                '200':
+                  description: ok
+                  content:
+                    application/json:
+                      schema: { type: object }
+            post:
+              operationId: createItem
+              requestBody:
+                required: true
+                content:
+                  application/json:
+                    schema:
+                      type: object
+                      required: [ name ]
+                      properties:
+                        name: { type: string }
+              responses:
+                '201': { description: created }
+                '422':
+                  description: invalid item
+                  content:
+                    application/json:
+                      schema: { type: object }
+                      example: { code: invalid }
+        """;
+
+    private async Task<OpenApiValidationPlugin> CreateRequestValidationPluginAsync(string onInvalidRequest, RunRecorder runRecorder,
+        ILogger<OpenApiValidationPlugin>? logger = null, string spec = RequestValidationSpec, string host = "api.contoso.com")
+    {
+        await File.WriteAllTextAsync(Path.Combine(_dir.FullName, "items.yaml"), spec);
+
+        var proxyConfig = new TestProxyConfiguration
+        {
+            ConfigFile = Path.Combine(_dir.FullName, "devproxyrc.json"),
+        };
+        var plugin = new OpenApiValidationPlugin(
+            TestDefaults.HttpClient,
+            logger ?? NullLogger<OpenApiValidationPlugin>.Instance,
+            KestrelProxyHarness.BuildUrlsToWatch(host),
+            proxyConfig,
+            PluginConfig.FromJson($$"""
+                { "specFiles": [ "items.yaml" ], "validateRequests": true, "onInvalidRequest": "{{onInvalidRequest}}" }
+                """),
+            runRecorder);
+
+        using var pluginHost = new PluginTestHost(proxyConfig);
+        await plugin.InitializeAsync(pluginHost.CreateInitArgs(), CancellationToken.None);
+        return plugin;
+    }
+
+    private static TestExchange InvalidRequest(string kind) => kind switch
+    {
+        "path" => TestExchange.Request("GET", "https://api.contoso.com/unknown"),
+        "method" => TestExchange.Request("DELETE", "https://api.contoso.com/items"),
+        "query" => TestExchange.Request("GET", "https://api.contoso.com/items"),
+        "body" => TestExchange.Request("POST", "https://api.contoso.com/items",
+            headers: [("Content-Type", "application/json")], body: "{ invalid"),
+        _ => throw new ArgumentOutOfRangeException(nameof(kind))
+    };
+
+    [Theory]
+    [InlineData("path", "paths")]
+    [InlineData("method", "operation")]
+    [InlineData("query", "parameter.required")]
+    [InlineData("body", "requestBody.content.schema")]
+    public async Task ValidateRequests_ReportMode_ReportsOneViolationWithoutChangingTheResponse(string kind, string rule)
+    {
+        var runRecorder = new RunRecorder();
+        var logger = new RequestLogger();
+        var plugin = await CreateRequestValidationPluginAsync("report", runRecorder, logger);
+        var exchange = InvalidRequest(kind);
+
+        await plugin.BeforeRequestAsync(exchange.RequestArgs, CancellationToken.None);
+
+        Assert.False(exchange.State.HasBeenSet);
+        Assert.False(exchange.Session.HasResponse);
+        Assert.Equal(1, runRecorder.GetSummary().Violations);
+        var violation = Assert.Single(logger.Logs, l => l.MessageType == MessageType.Violation);
+        Assert.Contains($"(rule: {rule})", violation.Message, StringComparison.Ordinal);
+        var issue = Assert.Single(plugin.Validate(exchange.Session)!.Issues);
+        Assert.Equal(kind, issue.Part);
+        Assert.Equal(rule, issue.Rule);
+    }
+
+    [Theory]
+    [InlineData("path", HttpStatusCode.NotFound, "application/problem+json")]
+    [InlineData("method", HttpStatusCode.MethodNotAllowed, "application/problem+json")]
+    [InlineData("query", HttpStatusCode.BadRequest, "application/problem+json")]
+    [InlineData("body", HttpStatusCode.UnprocessableEntity, "application/json")]
+    public async Task ValidateRequests_RejectMode_RespondsWithDocumentedErrorOrFallback(string kind, HttpStatusCode statusCode, string contentType)
+    {
+        var runRecorder = new RunRecorder();
+        var plugin = await CreateRequestValidationPluginAsync("reject", runRecorder);
+        var exchange = InvalidRequest(kind);
+
+        await plugin.BeforeRequestAsync(exchange.RequestArgs, CancellationToken.None);
+
+        Assert.True(exchange.State.HasBeenSet);
+        var response = exchange.Session.Response!;
+        Assert.Equal(statusCode, response.StatusCode);
+        Assert.Equal(contentType, response.ContentType);
+        Assert.Equal(1, runRecorder.GetSummary().Violations);
+        if (kind == "body")
+        {
+            Assert.Equal("""{"code":"invalid"}""", response.BodyString.Replace(" ", "", StringComparison.Ordinal).Replace("\n", "", StringComparison.Ordinal));
+        }
+        else
+        {
+            using var problem = JsonDocument.Parse(response.BodyString);
+            Assert.Equal((int)statusCode, problem.RootElement.GetProperty("status").GetInt32());
+        }
+        if (kind == "method")
+        {
+            Assert.Equal("GET, POST", Assert.Single(response.Headers.GetAll("Allow")).Value);
+        }
+
+        // the rejection comes from the proxy, so it isn't validated as an API response
+        await plugin.AfterResponseAsync(exchange.ResponseArgs, CancellationToken.None);
+        Assert.All(plugin.Validate(exchange.Session)!.Issues, i => Assert.Equal(OpenApiValidationIssueLocation.Request, i.Location));
+    }
+
+    [Fact]
+    public async Task ValidateRequests_ValidRequest_RecordsCheck()
+    {
+        var runRecorder = new RunRecorder();
+        var plugin = await CreateRequestValidationPluginAsync("reject", runRecorder);
+        var exchange = TestExchange.Request("GET", "https://api.contoso.com/items?q=a");
+
+        await plugin.BeforeRequestAsync(exchange.RequestArgs, CancellationToken.None);
+
+        Assert.False(exchange.State.HasBeenSet);
+        var summary = runRecorder.GetSummary();
+        Assert.Equal(1, summary.Checks);
+        Assert.Equal(0, summary.Violations);
+    }
+
+    [Fact]
+    public async Task ValidateRequests_RejectMode_DoesNotOverrideResponseFromEarlierPlugin()
+    {
+        var runRecorder = new RunRecorder();
+        var plugin = await CreateRequestValidationPluginAsync("reject", runRecorder);
+        var exchange = InvalidRequest("query");
+        exchange.Session.Respond("mocked", HttpStatusCode.OK, []);
+        exchange.State.HasBeenSet = true;
+
+        await plugin.BeforeRequestAsync(exchange.RequestArgs, CancellationToken.None);
+
+        Assert.Equal(HttpStatusCode.OK, exchange.Session.Response!.StatusCode);
+        Assert.Equal(1, runRecorder.GetSummary().Violations);
+    }
+
+    [Fact]
+    public async Task ValidateRequests_Disabled_DoesNotValidateBeforeRequest()
+    {
+        var runRecorder = new RunRecorder();
+        var plugin = await CreatePluginAsync();
+        var exchange = TestExchange.Request("GET", "https://api.contoso.com/v1/unknown");
+
+        await plugin.BeforeRequestAsync(exchange.RequestArgs, CancellationToken.None);
+
+        Assert.False(exchange.State.HasBeenSet);
+        Assert.Equal(0, runRecorder.GetSummary().Violations);
+    }
+
+    [Fact]
+    public async Task ValidateRequests_ReportsBodyIssueWithJsonPointer()
+    {
+        var runRecorder = new RunRecorder();
+        var logger = new RequestLogger();
+        var plugin = await CreateRequestValidationPluginAsync("report", runRecorder, logger);
+        var exchange = TestExchange.Request("POST", "https://api.contoso.com/items",
+            headers: [("Content-Type", "application/json")], body: """{ "name": 1 }""");
+
+        await plugin.BeforeRequestAsync(exchange.RequestArgs, CancellationToken.None);
+
+        var issue = Assert.Single(plugin.Validate(exchange.Session)!.Issues);
+        Assert.Equal("/name", issue.JsonPointer);
+        var violation = Assert.Single(logger.Logs, l => l.MessageType == MessageType.Violation);
+        Assert.StartsWith("OpenAPI request violation of POST /items (createItem): body /name (rule: requestBody.content.schema):", violation.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("$", "")]
+    [InlineData("$.items[0].name", "/items/0/name")]
+    [InlineData("$[\"a/b~c\"]", "/a~1b~0c")]
+    [InlineData("$[\"x]y\"].z", "/x]y/z")]
+    [InlineData("tags[1]", "/1")]
+    public void ToJsonPointer_ConvertsValidatorPaths(string path, string pointer) =>
+        Assert.Equal(pointer, OpenApiValidationPlugin.ToJsonPointer(path, path.StartsWith('$') ? "$" : "tags"));
+
+    private static string EndToEndSpec(string host) => $$"""
+        openapi: 3.0.3
+        info: { title: Origin, version: '1.0' }
+        servers:
+          - url: http://{{host}}
+        paths:
+          /json:
+            get:
+              parameters:
+                - { name: q, in: query, required: true, schema: { type: string } }
+              responses:
+                '200':
+                  description: ok
+                  content:
+                    application/json:
+                      schema: { type: object }
+        """;
+
+    [Fact]
+    public async Task ValidateRequests_ReportMode_InvalidRequestAndResponse_ReportedSeparately()
+    {
+        await using var origin = await FakeOrigin.StartAsync();
+        var runRecorder = new RunRecorder();
+        var logger = new RequestLogger();
+        var plugin = await CreateRequestValidationPluginAsync("report", runRecorder, logger, EndToEndSpec(origin.Host), origin.Host);
+
+        await using (var proxy = await KestrelProxyHarness.StartAsync(origin.Host, [plugin]))
+        {
+            using var client = proxy.CreateHttpClient();
+            using var response = await client.GetAsync(new Uri($"http://{origin.Host}/json"));
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            await logger.WaitForAsync(l => l.MessageType == MessageType.Warning);
+        }
+
+        Assert.Single(origin.ReceivedRequests, r => r.PathAndQuery == "/json");
+        Assert.Single(logger.Logs, l => l.MessageType == MessageType.Violation);
+        var warning = Assert.Single(logger.Logs, l => l.MessageType == MessageType.Warning);
+        Assert.StartsWith("OpenAPI response validation:", warning.Message, StringComparison.Ordinal);
+        var summary = runRecorder.GetSummary();
+        // a violation counts as a failed check; the response finding isn't recorded
+        Assert.Equal(1, summary.Violations);
+        Assert.Equal(1, summary.Checks);
+    }
+
+    [Fact]
+    public async Task ValidateRequests_RejectMode_InvalidRequest_IsNotForwarded()
+    {
+        await using var origin = await FakeOrigin.StartAsync();
+        var runRecorder = new RunRecorder();
+        var plugin = await CreateRequestValidationPluginAsync("reject", runRecorder, spec: EndToEndSpec(origin.Host), host: origin.Host);
+
+        await using (var proxy = await KestrelProxyHarness.StartAsync(origin.Host, [plugin]))
+        {
+            using var client = proxy.CreateHttpClient();
+            using var response = await client.GetAsync(new Uri($"http://{origin.Host}/json"));
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        }
+
+        Assert.DoesNotContain(origin.ReceivedRequests, r => r.PathAndQuery.StartsWith("/json", StringComparison.Ordinal));
+        Assert.Equal(1, runRecorder.GetSummary().Violations);
+    }
+
+    private sealed class RequestLogger : ILogger<OpenApiValidationPlugin>
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<RequestLog> _logs = new();
+
+        public RequestLog[] Logs => [.. _logs];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (state is RequestLog log)
+            {
+                _logs.Enqueue(log);
+            }
+        }
+
+        // the pipeline calls AfterResponse after the response was sent to the client
+        public async Task WaitForAsync(Func<RequestLog, bool> predicate)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (!_logs.Any(predicate))
+            {
+                await Task.Delay(20, timeout.Token);
+            }
+        }
     }
 }
