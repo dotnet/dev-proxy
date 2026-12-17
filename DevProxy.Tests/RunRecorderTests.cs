@@ -31,12 +31,35 @@ public sealed class RunRecorderTests
         {
             recorder.RecordWatchedRequest();
             recorder.RecordWatchedRequest();
-            recorder.RecordFault("GenericRandomErrorPlugin");
+            recorder.RecordFault("GenericRandomErrorPlugin", "500 InternalServerError", "https://api.contoso.com/items");
         }
         verified.RecordCheck("RetryAfterPlugin");
 
         Assert.Equal("passed", verified.GetSummary().Verdict);
         Assert.Equal("not-verified", unverified.GetSummary().Verdict);
+    }
+
+    [Fact]
+    public void GetSummary_GroupsFindingsByPluginAndFinding_WithFirstUrlWithoutQuery()
+    {
+        var recorder = new RunRecorder();
+        recorder.RecordFault("GenericRandomErrorPlugin", "429 TooManyRequests", "https://api.contoso.com/items?id=1&key=secret#top");
+        recorder.RecordViolation("RetryAfterPlugin", "retried early", "https://api.contoso.com/orders");
+        recorder.RecordFault("GenericRandomErrorPlugin", "429 TooManyRequests", "https://api.contoso.com/other");
+        recorder.RecordFault("GenericRandomErrorPlugin", "500 InternalServerError", "https://api.contoso.com/items");
+        recorder.RecordFault("LatencyPlugin", "delayed request", null);
+
+        var findings = recorder.GetSummary().Findings;
+
+        Assert.Collection(findings,
+            f =>
+            {
+                Assert.Equal(("fault", "GenericRandomErrorPlugin", "429 TooManyRequests", 2L), (f.Type, f.Plugin, f.Finding, f.Count));
+                Assert.Equal("https://api.contoso.com/items", f.ExampleUrl);
+            },
+            f => Assert.Equal(("violation", "RetryAfterPlugin", "retried early", 1L, "https://api.contoso.com/orders"), (f.Type, f.Plugin, f.Finding, f.Count, f.ExampleUrl)),
+            f => Assert.Equal(("GenericRandomErrorPlugin", "500 InternalServerError"), (f.Plugin, f.Finding)),
+            f => Assert.Equal(("LatencyPlugin", (string?)null), (f.Plugin, f.ExampleUrl)));
     }
 
     [Fact]
@@ -53,8 +76,8 @@ public sealed class RunRecorderTests
     {
         var recorder = new RunRecorder();
         recorder.RecordWatchedRequest();
-        recorder.RecordFault("RateLimitingPlugin");
-        recorder.RecordViolation("RetryAfterPlugin");
+        recorder.RecordFault("RateLimitingPlugin", "rate limit exceeded", "https://api.contoso.com/items");
+        recorder.RecordViolation("RetryAfterPlugin", "retried early", "https://api.contoso.com/items");
 
         var summary = recorder.GetSummary();
 
@@ -97,7 +120,7 @@ public sealed class RunRecorderTests
         var expectation = new object();
         var deadline = DateTime.UtcNow.AddMinutes(1);
         recorder.ExpectCheck("RetryAfterPlugin", expectation, DateTime.MinValue, () => deadline);
-        recorder.RecordViolation("RetryAfterPlugin", expectation);
+        recorder.RecordViolation("RetryAfterPlugin", "retried early", "https://api.contoso.com/items", expectation);
         deadline = DateTime.UtcNow.AddSeconds(-1);
         recorder.ExpectCheck("RetryAfterPlugin", expectation, DateTime.MinValue, () => deadline);
 
@@ -117,7 +140,7 @@ public sealed class RunRecorderTests
         recorder.ExpectCheck("RetryAfterPlugin", expectation, DateTime.MinValue, () => DateTime.UtcNow.AddSeconds(-1));
         Assert.Equal(1, recorder.GetSummary().Checks);
 
-        recorder.RecordViolation("RetryAfterPlugin", expectation);
+        recorder.RecordViolation("RetryAfterPlugin", "retried early", "https://api.contoso.com/items", expectation);
         var summary = recorder.GetSummary();
 
         Assert.Equal(1, summary.Checks);
@@ -162,7 +185,7 @@ public sealed class RunRecorderTests
         recorder.ExpectCheck("RetryAfterPlugin", expectation, DateTime.MinValue, () => DateTime.UtcNow.AddMinutes(1));
 
         recorder.StopMonitoring();
-        recorder.RecordViolation("RetryAfterPlugin", expectation);
+        recorder.RecordViolation("RetryAfterPlugin", "retried early", "https://api.contoso.com/items", expectation);
 
         Assert.Equal(1, recorder.GetSummary().Violations);
     }

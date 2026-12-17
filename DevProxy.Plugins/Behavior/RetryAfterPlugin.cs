@@ -243,7 +243,7 @@ public sealed class RetryAfterPlugin(
             $"Calling {e.ProxySession.Request.Url} before waiting for the Retry-After period.{action} Throttling on {period.Throttler.ThrottlingKey}.",
             MessageType.Violation,
             new LoggingContext(e.ProxySession));
-        runRecorder?.RecordViolation(Name, period);
+        runRecorder?.RecordViolation(Name, "retried before the Retry-After period", e.ProxySession.Request.Url, period);
         // Keep the period, so that other retries sent during it count as
         // violations too
         period.Violated = true;
@@ -302,7 +302,7 @@ public sealed class RetryAfterPlugin(
                     // a violation
                     message = $"Request to {request.Url} was sent before the client received the Retry-After period. Request will be throttled. Throttling on {throttler.ThrottlingKey}.";
                     Logger.LogRequest(message, MessageType.Chaos, new LoggingContext(e.ProxySession));
-                    runRecorder?.RecordFault(Name);
+                    runRecorder?.RecordFault(Name, "throttled request sent before Retry-After was delivered", request.Url);
                 }
 
                 throttler.ResetTime = DateTime.Now.AddSeconds(throttleInfo.ThrottleForSeconds);

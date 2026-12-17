@@ -20,7 +20,10 @@ public interface IRunRecorder
     /// Records a fault that a plugin injected on purpose, such as an error
     /// response, throttling or latency.
     /// </summary>
-    void RecordFault(string pluginName);
+    /// <param name="pluginName">Name of the plugin that injected the fault.</param>
+    /// <param name="finding">Short, stable description of the fault, such as <c>429 TooManyRequests</c>. Faults with the same plugin and finding are reported together. Don't include request-specific values, such as URLs or IDs.</param>
+    /// <param name="url">URL of the affected request, or <see langword="null"/> when the fault doesn't apply to an HTTP request. The first URL is reported as an example, without its query string.</param>
+    void RecordFault(string pluginName, string finding, string? url);
 
     /// <summary>
     /// Records that a plugin evaluated an applicable expectation and the
@@ -59,5 +62,9 @@ public interface IRunRecorder
     /// passed check, also when it was already counted as passed because the
     /// request was checked after the deadline.
     /// </summary>
-    void RecordViolation(string pluginName, object? expectation = null);
+    /// <param name="pluginName">Name of the plugin that evaluated the expectation.</param>
+    /// <param name="finding">Short, stable description of the violation, such as <c>retried before Retry-After</c>. Violations with the same plugin and finding are reported together. Don't include request-specific values, such as URLs or IDs.</param>
+    /// <param name="url">URL of the request that violated the expectation, or <see langword="null"/> when it isn't an HTTP request. The first URL is reported as an example, without its query string.</param>
+    /// <param name="expectation">Object that identifies the expectation registered with <see cref="ExpectCheck"/>, if any.</param>
+    void RecordViolation(string pluginName, string finding, string? url, object? expectation = null);
 }
