@@ -625,11 +625,20 @@ internal sealed class SystemProxyManager : IConfirmingSystemProxyManager
         $"Dev Proxy is already running as system proxy (PID: {ownerPid}). Use 'devproxy stop' to stop it first.";
 
     /// <summary>
-    /// Reconciles system-proxy registrations left behind by crashed or killed instances.
-    /// Restores the OS proxy (unless a live instance still owns it) and removes
-    /// the stale state records. Safe to call when there are no orphans.
+    /// Returns the PIDs of crashed or killed instances whose system-proxy registration
+    /// wasn't restored, when no live instance owns the system proxy. Unlike
+    /// <see cref="ReconcileOrphanedSystemProxiesAsync"/>, doesn't change the OS proxy
+    /// settings or the state records.
     /// </summary>
-    public static async Task<OrphanReconciliation> ReconcileOrphanedSystemProxiesAsync(ILogger<SystemProxyManager> logger, CancellationToken cancellationToken = default)
+    internal static async Task<IReadOnlyList<int>> FindUnrestoredOrphanedSystemProxyPidsAsync(CancellationToken cancellationToken = default)
+    {
+        var orphanedPids = (await FindOrphansAsync(cancellationToken)).OrphanedPids;
+        return orphanedPids.Count > 0 && await FindLiveSystemProxyOwnerAsync(cancellationToken) is null
+            ? orphanedPids
+            : [];
+    }
+
+    private static async Task<(List<ProxyInstanceState> Orphans, SystemProxySnapshot? Snapshot, int? SnapshotOnlyPid, List<int> OrphanedPids)> FindOrphansAsync(CancellationToken cancellationToken)
     {
         var orphans = await StateManager.GetOrphanedSystemProxyStatesAsync(cancellationToken);
         var orphanedPids = orphans.Select(o => o.Pid).Distinct().ToList();
@@ -643,6 +652,18 @@ internal sealed class SystemProxyManager : IConfirmingSystemProxyManager
             snapshotOnlyPid = snapshot.Pid;
             orphanedPids.Add(snapshot.Pid);
         }
+
+        return (orphans, snapshot, snapshotOnlyPid, orphanedPids);
+    }
+
+    /// <summary>
+    /// Reconciles system-proxy registrations left behind by crashed or killed instances.
+    /// Restores the OS proxy (unless a live instance still owns it) and removes
+    /// the stale state records. Safe to call when there are no orphans.
+    /// </summary>
+    public static async Task<OrphanReconciliation> ReconcileOrphanedSystemProxiesAsync(ILogger<SystemProxyManager> logger, CancellationToken cancellationToken = default)
+    {
+        var (orphans, snapshot, snapshotOnlyPid, orphanedPids) = await FindOrphansAsync(cancellationToken);
 
         if (orphanedPids.Count == 0)
         {

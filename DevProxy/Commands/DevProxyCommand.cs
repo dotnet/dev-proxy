@@ -766,7 +766,15 @@ sealed class DevProxyCommand : RootCommand
         // the stale records it depends on. Detached daemons run it too, because only the
         // daemon knows whether the command line resolved to starting the proxy. The
         // parent process that spawned them echoes the outcome from the daemon's log.
-        await ReconcileOrphanedSystemProxiesAsync(cancellationToken);
+        // devproxy run doesn't change machine-wide settings, so it only reports them.
+        if (parseResult.CommandResult.Command is RunCommand)
+        {
+            await WarnAboutOrphanedSystemProxiesAsync(cancellationToken);
+        }
+        else
+        {
+            await ReconcileOrphanedSystemProxiesAsync(cancellationToken);
+        }
         if (VersionRequirement.GetError(_proxyConfiguration) is { } versionError)
         {
             _logger.LogError("{VersionError}", versionError);
@@ -1275,6 +1283,17 @@ sealed class DevProxyCommand : RootCommand
 
     // Shared by every startup recovery message so a detached parent can find them in the daemon's log.
     internal const string CrashedInstanceRecoveryMarker = "left by a crashed Dev Proxy instance";
+
+    private async Task WarnAboutOrphanedSystemProxiesAsync(CancellationToken cancellationToken)
+    {
+        var orphanedPids = await SystemProxyManager.FindUnrestoredOrphanedSystemProxyPidsAsync(cancellationToken);
+        if (orphanedPids.Count > 0)
+        {
+            _logger.LogWarning(
+                "The system proxy may still point to a crashed Dev Proxy instance (PID: {Pids}). devproxy run doesn't change the system proxy settings. To restore them, run 'devproxy system-proxy reset'.",
+                string.Join(", ", orphanedPids));
+        }
+    }
 
     private async Task ReconcileOrphanedSystemProxiesAsync(CancellationToken cancellationToken)
     {
