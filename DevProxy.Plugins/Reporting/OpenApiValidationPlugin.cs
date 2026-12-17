@@ -581,7 +581,7 @@ public sealed class OpenApiValidationPlugin(
         {
             return (Encoding.GetEncoding(mediaType.CharSet.Trim('"')).GetBytes(body), contentType);
         }
-        catch (ArgumentException)
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
         {
             mediaType.CharSet = "utf-8";
             return (Encoding.UTF8.GetBytes(body), mediaType.ToString());

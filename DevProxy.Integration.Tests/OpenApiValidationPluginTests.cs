@@ -1977,7 +1977,7 @@ public sealed class OpenApiValidationPluginTests : IDisposable
         Assert.Equal(1, runRecorder.GetSummary().Violations);
         if (kind == "body")
         {
-            Assert.Equal("""{"code":"invalid"}""", response.BodyString.Replace(" ", "", StringComparison.Ordinal).Replace("\n", "", StringComparison.Ordinal));
+            Assert.Equal("""{"code":"invalid"}""", response.BodyString.Replace(" ", "", StringComparison.Ordinal).Replace("\r", "", StringComparison.Ordinal).Replace("\n", "", StringComparison.Ordinal));
         }
         else
         {
@@ -2184,10 +2184,13 @@ public sealed class OpenApiValidationPluginTests : IDisposable
         return plugin;
     }
 
-    [Fact]
-    public async Task ValidateRequests_RejectMode_EncodesDocumentedBodyWithDeclaredCharset()
+    [Theory]
+    [InlineData("iso-8859-1", "text/plain; charset=iso-8859-1")]
+    [InlineData("windows-1252", "text/plain; charset=utf-8")]
+    [InlineData("x-unknown", "text/plain; charset=utf-8")]
+    public async Task ValidateRequests_RejectMode_EncodesDocumentedBodyWithDeclaredOrFallbackCharset(string charset, string expectedContentType)
     {
-        var plugin = await CreateRequestValidationPluginAsync("reject", new RunRecorder(), spec: """
+        var plugin = await CreateRequestValidationPluginAsync("reject", new RunRecorder(), spec: $$"""
             openapi: 3.0.3
             info: { title: Items, version: '1.0' }
             servers:
@@ -2202,7 +2205,7 @@ public sealed class OpenApiValidationPluginTests : IDisposable
                     '400':
                       description: invalid
                       content:
-                        text/plain; charset=iso-8859-1:
+                        text/plain; charset={{charset}}:
                           example: Ungültig
             """);
         var exchange = TestExchange.Request("GET", "https://api.contoso.com/items");
@@ -2211,8 +2214,9 @@ public sealed class OpenApiValidationPluginTests : IDisposable
 
         var response = exchange.Session.Response!;
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Equal("text/plain; charset=iso-8859-1", response.ContentType);
-        Assert.Equal(Encoding.Latin1.GetBytes("Ungültig"), response.Body.ToArray());
+        Assert.Equal(expectedContentType, response.ContentType);
+        var expectedEncoding = charset == "iso-8859-1" ? Encoding.Latin1 : Encoding.UTF8;
+        Assert.Equal(expectedEncoding.GetBytes("Ungültig"), response.Body.ToArray());
     }
 
     [Fact]
