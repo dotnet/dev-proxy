@@ -32,6 +32,7 @@ public sealed class RequestRewrite
 
 public sealed class RewritePluginConfiguration
 {
+    public bool MatchOriginalUrl { get; set; } = true;
     public IEnumerable<RequestRewrite> Rewrites { get; set; } = [];
     public string RewritesFile { get; set; } = "rewrites.json";
 }
@@ -140,6 +141,10 @@ public sealed partial class RewritePlugin(
                 {
                     Logger.LogRequest($"{rewrite.In.Url} > {newUrl}", MessageType.Processed, new LoggingContext(e.ProxySession));
                     request.Url = newUrl;
+                    if (!Configuration.MatchOriginalUrl)
+                    {
+                        request.OriginalUrl = newUrl;
+                    }
                 }
             }
 

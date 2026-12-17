@@ -142,7 +142,7 @@ public sealed class HttpFileGeneratorPlugin(
             if (request.MessageType != MessageType.InterceptedResponse ||
               request.Context is null ||
               request.Context.Session is null ||
-              !ProxyUtils.MatchesUrlToWatch(UrlsToWatch, request.Context.Session.Request.RequestUri.AbsoluteUri))
+              !ProxyUtils.MatchesUrlToWatch(UrlsToWatch, request.Context.Session.Request.OriginalUrl))
             {
                 continue;
             }
@@ -150,7 +150,7 @@ public sealed class HttpFileGeneratorPlugin(
             if (!Configuration.IncludeOptionsRequests &&
                 string.Equals(request.Context.Session.Request.Method, "OPTIONS", StringComparison.OrdinalIgnoreCase))
             {
-                Logger.LogDebug("Skipping OPTIONS request {Url}...", request.Context.Session.Request.RequestUri);
+                Logger.LogDebug("Skipping OPTIONS request {Url}...", request.Context.Session.Request.OriginalUrl);
                 continue;
             }
 

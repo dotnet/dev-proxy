@@ -116,7 +116,7 @@ public sealed class OpenApiSpecGeneratorPlugin(
             if (request.MessageType != MessageType.InterceptedResponse ||
               request.Context is null ||
               request.Context.Session is null ||
-              !ProxyUtils.MatchesUrlToWatch(UrlsToWatch, request.Context.Session.Request.RequestUri.AbsoluteUri))
+              !ProxyUtils.MatchesUrlToWatch(UrlsToWatch, request.Context.Session.Request.OriginalUrl))
             {
                 continue;
             }
@@ -124,7 +124,7 @@ public sealed class OpenApiSpecGeneratorPlugin(
             if (!Configuration.IncludeOptionsRequests &&
                 string.Equals(request.Context.Session.Request.Method, "OPTIONS", StringComparison.OrdinalIgnoreCase))
             {
-                Logger.LogDebug("Skipping OPTIONS request {Url}...", request.Context.Session.Request.RequestUri);
+                Logger.LogDebug("Skipping OPTIONS request {Url}...", request.Context.Session.Request.OriginalUrl);
                 continue;
             }
 
@@ -134,8 +134,9 @@ public sealed class OpenApiSpecGeneratorPlugin(
             try
             {
                 var detectedAuth = AuthDetector.Detect(request.Context.Session.Request, Logger);
+                var requestUri = new Uri(request.Context.Session.Request.OriginalUrl);
                 var pathItem = GetOpenApiPathItem(request.Context.Session);
-                var parametrizedPath = ParametrizePath(pathItem, request.Context.Session.Request.RequestUri);
+                var parametrizedPath = ParametrizePath(pathItem, requestUri);
                 if (pathItem.Operations is null)
                 {
                     Logger.LogDebug("No operations found for request {MethodAndUrlString}. Skipping...", methodAndUrlString);
@@ -144,17 +145,17 @@ public sealed class OpenApiSpecGeneratorPlugin(
                 var operationInfo = pathItem.Operations.First();
                 operationInfo.Value.OperationId = await GetOperationIdAsync(
                     operationInfo.Key.ToString(),
-                    request.Context.Session.Request.RequestUri.GetLeftPart(UriPartial.Authority),
+                    requestUri.GetLeftPart(UriPartial.Authority),
                     parametrizedPath,
                     cancellationToken
                 );
                 operationInfo.Value.Description = await GetOperationDescriptionAsync(
                     operationInfo.Key.ToString(),
-                    request.Context.Session.Request.RequestUri.GetLeftPart(UriPartial.Authority),
+                    requestUri.GetLeftPart(UriPartial.Authority),
                     parametrizedPath,
                     cancellationToken
                 );
-                AddOrMergePathItem(openApiDocs, pathItem, request.Context.Session.Request.RequestUri, parametrizedPath);
+                AddOrMergePathItem(openApiDocs, pathItem, requestUri, parametrizedPath);
                 AddOrMergeSecurity(openApiDocs, pathItem, request.Context.Session, parametrizedPath, detectedAuth, securityState);
             }
             catch (Exception ex)
@@ -252,7 +253,8 @@ public sealed class OpenApiSpecGeneratorPlugin(
         var request = session.Request;
         var response = session.Response!;
 
-        var resource = GetLastNonTokenSegment(request.RequestUri.Segments);
+        var requestUri = new Uri(request.OriginalUrl);
+        var resource = GetLastNonTokenSegment(requestUri.Segments);
         var path = new OpenApiPathItem
         {
             Operations = [],
@@ -280,7 +282,7 @@ public sealed class OpenApiSpecGeneratorPlugin(
             OperationId = $"{method}.{resource}",
             Parameters = []
         };
-        SetParametersFromQueryString(operation, HttpUtility.ParseQueryString(request.RequestUri.Query));
+        SetParametersFromQueryString(operation, HttpUtility.ParseQueryString(requestUri.Query));
         SetParametersFromRequestHeaders(operation, request.Headers);
         SetRequestBody(operation, request);
         SetResponseFromSession(operation, response);
@@ -576,7 +578,7 @@ public sealed class OpenApiSpecGeneratorPlugin(
         DetectedAuth? detectedAuth,
         SecurityState securityState)
     {
-        var serverUrl = session.Request.RequestUri.GetLeftPart(UriPartial.Authority);
+        var serverUrl = new Uri(session.Request.OriginalUrl).GetLeftPart(UriPartial.Authority);
         var openApiDoc = openApiDocs.FirstOrDefault(d => d.Servers?.Any(s => s.Url == serverUrl) == true);
         var method = pathItem.Operations?.FirstOrDefault().Key;
         if (openApiDoc is null ||

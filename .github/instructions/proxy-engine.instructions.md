@@ -29,7 +29,7 @@ excludeAgent: "cloud-agent"
 
 ## Plugin pipeline
 
-- Plugins run in config order; a plugin can mutate the request (for example `RewritePlugin` changes `RequestUri`). Check that URL matching, host watch lists and logging use the right (original vs. rewritten) URL.
+- Plugins run in config order; a plugin can mutate the request (for example `RewritePlugin` changes `RequestUri`). URL matching and reporting use `IHttpRequest.OriginalUrl`; forwarding uses `Url`/`RequestUri`. Check that new code uses the right one.
 - A plugin setting a mocked response must short-circuit the upstream call; later plugins must still see consistent state.
 - Exceptions thrown by a plugin must not tear down the connection silently.
 
