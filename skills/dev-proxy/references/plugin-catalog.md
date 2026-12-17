@@ -252,6 +252,7 @@ Generates a self-contained `mocks-<timestamp>/` folder in the current directory 
 - Repeated requests to the same URL replay in recorded order using `nth`. Repeats with identical responses (status, headers other than per-response ones like `Date`, and body) collapse into one mock. When a request was recorded with different responses, a request beyond the recorded count returns `502` instead of reaching the API. Requests recorded once, and repeats collapsed into one mock, replay any number of times. `200` responses without a body are skipped, unless the same request also got other responses, so that the sequence keeps its order.
 - By default, sensitive headers (`Authorization`, cookies, API keys) become `REDACTED` (`Set-Cookie` keeps its name and attributes), sensitive query parameter values become `*` (still matching on replay), sensitive parameters in `Location` and `Content-Location` URLs (query and fragment) become `REDACTED`, and token, secret and password properties in JSON bodies (matched case-insensitively) are redacted while keeping the JSON shape.
 - Redaction doesn't cover secrets in URL path segments or in non-JSON bodies. Review the folder before committing it.
+- With `matchRequestBody`, `bodyFragment` comes from the request body after request plugins ran. Record without plugins that change request bodies (such as LanguageModelFailurePlugin), or the mocks match the changed bodies and replay returns `502` for the original ones.
 
 ### ApiCenterOnboardingPlugin
 
