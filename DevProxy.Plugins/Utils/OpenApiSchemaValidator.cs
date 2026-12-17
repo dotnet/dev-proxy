@@ -39,6 +39,7 @@ internal static partial class OpenApiSchemaValidator
         public bool BudgetExceeded { get; set; }
         public bool StrictNullableEnums { get; init; }
         public Uri? DocumentUri { get; init; }
+        public bool OneOfAsAnyOf { get; init; }
         public Dictionary<(IOpenApiSchema Schema, string Path, int Depth), List<SchemaValidationError>> Memo { get; set; } = [];
     }
 
@@ -48,10 +49,11 @@ internal static partial class OpenApiSchemaValidator
         SchemaValidationDirection direction,
         string path = "$",
         bool strictNullableEnums = false,
-        Uri? documentUri = null)
+        Uri? documentUri = null,
+        bool oneOfAsAnyOf = false)
     {
         var errors = new List<SchemaValidationError>();
-        var state = new ValidationState { StrictNullableEnums = strictNullableEnums, DocumentUri = documentUri };
+        var state = new ValidationState { StrictNullableEnums = strictNullableEnums, DocumentUri = documentUri, OneOfAsAnyOf = oneOfAsAnyOf };
         ValidateCore(value, schema, direction, path, errors, state, 0);
         if (state.BudgetExceeded)
         {
@@ -66,10 +68,11 @@ internal static partial class OpenApiSchemaValidator
         SchemaValidationDirection direction,
         string path = "$",
         bool strictNullableEnums = false,
-        Uri? documentUri = null)
+        Uri? documentUri = null,
+        bool oneOfAsAnyOf = false)
     {
         using var doc = JsonDocument.Parse(value?.ToJsonString() ?? "null");
-        return Validate(doc.RootElement.Clone(), schema, direction, path, strictNullableEnums, documentUri);
+        return Validate(doc.RootElement.Clone(), schema, direction, path, strictNullableEnums, documentUri, oneOfAsAnyOf);
     }
 
     /// <summary>
@@ -83,8 +86,10 @@ internal static partial class OpenApiSchemaValidator
     /// branches), items are coerced using each of them. Other interpretations keep
     /// values as strings, treat values as scalars when the
     /// schema allows both arrays and scalars, and when <paramref name="decode"/> is set,
-    /// decode array items after splitting, so that encoded delimiters are kept in items, and
-    /// interpret each array item on its own as the first interpretation allowed by the items schema.
+    /// decode values before splitting arrays (array items are first decoded after splitting,
+    /// so that encoded delimiters are kept in items, except for space- and pipe-delimited
+    /// arrays, whose delimiters are typically encoded), and interpret each array item on its
+    /// own as the first interpretation allowed by the items schema.
     /// </summary>
     /// <param name="values">Raw values; when <paramref name="decode"/> is set, they're still encoded.</param>
     /// <param name="decode">Function to decode (e.g. URI-unescape) values, or null if they aren't encoded.</param>
@@ -106,10 +111,21 @@ internal static partial class OpenApiSchemaValidator
         {
             // e.g. anyOf: [{ type: array, items: { type: integer } }, { type: array, items: { type: boolean } }]
             var itemsSchemas = GetItemsSchemas(schema);
-            var splits = new List<Func<IEnumerable<string>>> { () => SplitArrayValues(decodedValues, name, style, explode) };
+            // splitting before decoding keeps encoded delimiters in items, so it's the most likely
+            // interpretation, except for space and pipe delimiters, which are typically sent encoded
+            var splits = new List<Func<IEnumerable<string>>>();
+            var decodeFirst = style is ParameterStyle.SpaceDelimited or ParameterStyle.PipeDelimited;
+            if (decodeFirst)
+            {
+                splits.Add(() => SplitArrayValues(decodedValues, name, style, explode));
+            }
             if (decode is not null)
             {
                 splits.Add(() => SplitArrayValues(values, name, style, explode).Select(decode));
+            }
+            if (!decodeFirst)
+            {
+                splits.Add(() => SplitArrayValues(decodedValues, name, style, explode));
             }
 
             foreach (var split in splits)
@@ -554,7 +570,7 @@ internal static partial class OpenApiSchemaValidator
             {
                 errors.Add(new(path, "Value doesn't match any of the schemas in 'oneOf'"));
             }
-            else if (matches > 1)
+            else if (matches > 1 && !state.OneOfAsAnyOf)
             {
                 errors.Add(new(path, $"Value matches {matches} schemas in 'oneOf' but must match exactly one"));
             }
@@ -639,6 +655,39 @@ internal static partial class OpenApiSchemaValidator
                 errors.Add(error);
             }
         }
+    }
+
+    /// <summary>
+    /// Gets the oneOf branch selected by the schema's discriminator for the value,
+    /// or null if the schema has no discriminator or the value doesn't select a branch.
+    /// </summary>
+    public static IOpenApiSchema? GetDiscriminatedBranch(JsonNode? value, IOpenApiSchema schema, Uri? documentUri)
+    {
+        if (schema.OneOf is not { Count: > 0 } oneOf ||
+            schema.Discriminator is not { PropertyName: { Length: > 0 } propertyName } discriminator ||
+            value is not JsonObject obj)
+        {
+            return null;
+        }
+
+        IOpenApiSchema? candidate;
+        if (!obj.TryGetPropertyValue(propertyName, out var discriminatorValue))
+        {
+            candidate = discriminator.DefaultMapping;
+        }
+        else if (discriminatorValue is JsonValue jsonValue && jsonValue.TryGetValue<string>(out var discriminatorName))
+        {
+            candidate = (discriminator.Mapping is not null &&
+                discriminator.Mapping.TryGetValue(discriminatorName, out var mapped)
+                ? mapped
+                : oneOf.FirstOrDefault(s => GetSchemaName(s) == discriminatorName)) ?? discriminator.DefaultMapping;
+        }
+        else
+        {
+            return null;
+        }
+
+        return candidate is null ? null : FindOneOfBranch(oneOf, candidate, documentUri);
     }
 
     // References are compared by their complete reference, including the

@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
+using System.Globalization;
 using System.Net;
 using System.Text.Json.Nodes;
 using DevProxy.Abstractions.LanguageModel;
@@ -479,6 +480,1199 @@ public sealed class OpenApiMockResponsePluginTests
         Assert.Equal(5m, properties["tags"]!["items"]!["minimum"]!.GetValue<decimal>());
     }
 
+    private const string ItemPathsYaml = """
+        /items/{id}:
+          get:
+            parameters:
+              - { name: id, in: path, required: true, schema: { type: integer } }
+            responses:
+              '200':
+                description: OK
+                content:
+                  application/json:
+                    schema: { $ref: '#/components/schemas/Item' }
+        /items:
+          get:
+            parameters:
+              - { name: status, in: query, schema: { type: string } }
+            responses:
+              '200':
+                description: OK
+                content:
+                  application/json:
+                    schema: { type: array, items: { $ref: '#/components/schemas/Item' } }
+          post:
+            responses:
+              '201':
+                description: Created
+                content:
+                  application/json:
+                    schema: { $ref: '#/components/schemas/Item' }
+        """;
+
+    private const string ItemComponentsYaml = """
+        schemas:
+          Item:
+            type: object
+            properties:
+              id: { type: integer, readOnly: true }
+              title: { type: string }
+              status: { type: string }
+              secret: { type: string, writeOnly: true }
+              count: { type: integer }
+        """;
+
+    [Fact]
+    public async Task PathParameter_IsReflectedPerRequest()
+    {
+        var results = await SendItemsAsync("", new DisabledLanguageModelClient(),
+            (HttpMethod.Get, "/items/41", null),
+            (HttpMethod.Get, "/items/42", null),
+            (HttpMethod.Get, "/items/41", null));
+
+        Assert.Equal([41, 42, 41], results.Select(r => JsonNode.Parse(r.Body)!["id"]!.GetValue<int>()));
+        Assert.All(results, r => Assert.False(r.OriginReceived));
+    }
+
+    [Fact]
+    public async Task PathParameterNotMatchingPropertyType_IsNotReflected()
+    {
+        var results = await SendItemsAsync("", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items/abc", null));
+
+        Assert.Equal(0, JsonNode.Parse(results[0].Body)!["id"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task ReflectRequestDisabled_ReturnsUnmodifiedBody()
+    {
+        var results = await SendItemsAsync("\"reflectRequest\": false", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items/42", null));
+
+        Assert.Equal(0, JsonNode.Parse(results[0].Body)!["id"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task RequestBodyFields_AreReflectedExceptReadOnlyWriteOnlyAndInvalid()
+    {
+        var results = await SendItemsAsync("", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/items", """{ "title": "x", "id": 7, "secret": "s", "count": "not a number", "unknown": 1 }"""));
+
+        var body = JsonNode.Parse(results[0].Body)!.AsObject();
+        Assert.Equal(HttpStatusCode.Created, results[0].Status);
+        Assert.Equal("x", body["title"]!.GetValue<string>());
+        Assert.Equal(0, body["id"]!.GetValue<int>());
+        Assert.False(body.ContainsKey("secret"));
+        Assert.Equal(0, body["count"]!.GetValue<int>());
+        Assert.False(body.ContainsKey("unknown"));
+    }
+
+    [Fact]
+    public async Task QueryParameter_IsNotReflectedInArrayItems()
+    {
+        var results = await SendItemsAsync("", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items?status=done", null));
+
+        Assert.Equal("string", JsonNode.Parse(results[0].Body)![0]!["status"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task QueryParameter_IsReflectedInExample()
+    {
+        var results = await SendAsync("""
+            /search:
+              get:
+                parameters:
+                  - { name: q, in: query, schema: { type: string } }
+                  - { name: limit, in: query, schema: { type: string } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            q: { type: string }
+                            limit: { type: integer }
+                            total: { type: integer }
+                        example: { q: example, limit: 10, total: 3 }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/search?q=dev%20proxy&limit=5", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "q": "dev proxy", "limit": 5, "total": 3 }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
+    public async Task MappedPathParameter_IsReflectedInNestedProperty()
+    {
+        var results = await SendAsync("""
+            /repos/{owner}/{repo}:
+              get:
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            name: { type: string }
+                            owner:
+                              type: object
+                              properties:
+                                login: { type: string }
+                                id: { type: integer }
+            """, null, "\"reflectRequestMappings\": { \"owner\": \"/owner/login\", \"repo\": \"/name\" }",
+            new DisabledLanguageModelClient(), (HttpMethod.Get, "/repos/dotnet/dev-proxy", null));
+
+        Assert.True(JsonNode.DeepEquals(
+            JsonNode.Parse("""{ "name": "dev-proxy", "owner": { "login": "dotnet", "id": 0 } }"""),
+            JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
+    public async Task NestedRequestBodyObject_ExcludesWriteOnlyAndKeepsReadOnlyChildren()
+    {
+        var results = await SendAsync("""
+            /users:
+              post:
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            profile:
+                              type: object
+                              properties:
+                                name: { type: string }
+                                password: { type: string, writeOnly: true }
+                                created: { type: string, readOnly: true }
+                        example: { profile: { name: example, created: '2024-01-01' } }
+            """, null, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/users", """{ "profile": { "name": "x", "password": "s", "created": "2000-01-01" } }"""));
+
+        Assert.True(JsonNode.DeepEquals(
+            JsonNode.Parse("""{ "profile": { "name": "x", "created": "2024-01-01" } }"""),
+            JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
+    public async Task RequestBodyField_IsReflectedInMatchingOneOfAlternative()
+    {
+        var results = await SendAsync("""
+            /pets:
+              post:
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema:
+                          oneOf:
+                            - { type: object, properties: { catName: { type: string } } }
+                            - { type: object, properties: { dogName: { type: string } } }
+                        example: { dogName: Rex }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Post, "/pets", """{ "dogName": "Fido" }"""));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "dogName": "Fido" }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
+    public async Task QueryArray_IsSplitBeforeDecoding()
+    {
+        var results = await SendAsync("""
+            /filter:
+              get:
+                parameters:
+                  - { name: tags, in: query, explode: false, schema: { type: array, items: { type: string } } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            tags: { type: array, items: { type: string } }
+                        example: { tags: [c] }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/filter?tags=a%2Cb,c", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "tags": ["a,b", "c"] }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
+    public async Task PathParameter_IsConvertedUsingAllAllOfDeclarations()
+    {
+        var results = await SendAsync("""
+            /items/{id}:
+              get:
+                parameters:
+                  - { name: id, in: path, required: true, schema: { type: string } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          allOf:
+                            - { properties: { id: { minimum: 1 } } }
+                            - { type: object, properties: { id: { type: integer } } }
+                        example: { id: 5 }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items/42", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "id": 42 }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
+    public async Task ValueInvalidatingEnclosingObject_IsNotReflected()
+    {
+        var results = await SendAsync("""
+            /items/{id}:
+              get:
+                parameters:
+                  - { name: id, in: path, required: true, schema: { type: integer } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          maxProperties: 1
+                          properties:
+                            id: { type: integer }
+                            title: { type: string }
+                        example: { title: sample }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items/42", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "title": "sample" }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
+    public async Task ValueInvalidatingEnclosingAnyOfBranch_IsNotReflected()
+    {
+        var results = await SendAsync("""
+            /items/{id}:
+              get:
+                parameters:
+                  - { name: id, in: path, required: true, schema: { type: integer } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          anyOf:
+                            - { type: object, maxProperties: 1, properties: { id: { type: integer }, title: { type: string } } }
+                        example: { title: sample }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items/42", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "title": "sample" }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
+    public async Task NumberOutOfDecimalRange_IsNotReflectedWhenConstrained()
+    {
+        var results = await SendAsync("""
+            /items/{id}:
+              get:
+                parameters:
+                  - { name: id, in: path, required: true, schema: { type: string } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            id: { type: integer, format: int64, maximum: 100 }
+                        example: { id: 5 }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items/1000000000000000000000000000000", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "id": 5 }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
+    public async Task ValueMatchingOneOfBranchByConstraints_IsReflected()
+    {
+        var results = await SendAsync("""
+            /items/{id}:
+              get:
+                parameters:
+                  - { name: id, in: path, required: true, schema: { type: integer } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            id:
+                              oneOf:
+                                - { type: integer, minimum: 1, maximum: 10 }
+                                - { type: integer, minimum: 100, maximum: 110 }
+                        example: { id: 5 }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items/105", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "id": 105 }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
+    public async Task SpaceDelimitedQueryArray_IsDecodedBeforeSplitting()
+    {
+        var results = await SendAsync("""
+            /filter:
+              get:
+                parameters:
+                  - { name: tags, in: query, style: spaceDelimited, explode: false, schema: { type: array, items: { type: string } } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            tags: { type: array, items: { type: string } }
+                        example: { tags: [c] }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/filter?tags=a%20b", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "tags": ["a", "b"] }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
+    public async Task NullParameterValue_IsReflectedForNullableProperty()
+    {
+        var results = await SendAsync("""
+            /items:
+              get:
+                parameters:
+                  - { name: parentId, in: query, schema: { type: integer, nullable: true } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            parentId: { type: integer, nullable: true }
+                        example: { parentId: 5 }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items?parentId=", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "parentId": null }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Fact]
+    public async Task ValueWithBoundOutOfDecimalRange_IsNotReflected()
+    {
+        var results = await SendAsync("""
+            /items/{id}:
+              get:
+                parameters:
+                  - { name: id, in: path, required: true, schema: { type: number } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            id: { type: number, minimum: 1e40 }
+                        example: { id: 1e41 }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items/42", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "id": 1e41 }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Theory]
+    [InlineData("""{ "kind": "Dog", "password": "secret", "score": 5 }""", """{ "kind": "Dog", "score": 5 }""")]
+    [InlineData("""{ "kind": "Narrow", "score": 50 }""", """{ "kind": "Narrow", "score": 1 }""")]
+    public async Task RequestBody_IsReflectedUsingDiscriminatedBranch(string requestBody, string expected)
+    {
+        var results = await SendAsync("""
+            /pets:
+              post:
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { $ref: '#/components/schemas/Pet' }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { $ref: '#/components/schemas/Pet' }
+                        example: EXAMPLE
+            """.Replace("EXAMPLE", requestBody.Contains("Dog", StringComparison.Ordinal) ? "{ kind: Dog, score: 5 }" : "{ kind: Narrow, score: 1 }", StringComparison.Ordinal), """
+            schemas:
+              Pet:
+                oneOf:
+                  - $ref: '#/components/schemas/Cat'
+                  - $ref: '#/components/schemas/Dog'
+                  - $ref: '#/components/schemas/Narrow'
+                discriminator: { propertyName: kind }
+              Cat:
+                type: object
+                properties: { kind: { type: string }, password: { type: string }, score: { type: integer } }
+              Dog:
+                type: object
+                properties: { kind: { type: string }, password: { type: string, writeOnly: true }, score: { type: integer } }
+              Narrow:
+                type: object
+                properties: { kind: { type: string }, score: { type: integer, maximum: 10 } }
+            """, "", new DisabledLanguageModelClient(), (HttpMethod.Post, "/pets", requestBody));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Theory]
+    [InlineData("{ $ref: '#/components/schemas/Pet' }", "{ kind: Cat, password: x }",
+        """{ "password": "secret", "kind": "Dog" }""", """{ "kind": "Dog", "password": "x" }""")]
+    [InlineData("{ type: object, properties: { pet: { $ref: '#/components/schemas/Pet' } } }", "{ pet: { kind: Cat, password: x } }",
+        """{ "pet": { "password": "secret", "kind": "Dog" } }""", """{ "pet": { "kind": "Dog", "password": "x" } }""")]
+    [InlineData("{ type: object, properties: { pets: { type: array, items: { $ref: '#/components/schemas/Pet' } } } }", "{ pets: [] }",
+        """{ "pets": [{ "password": "secret", "kind": "Dog" }] }""", """{ "pets": [{ "kind": "Dog" }] }""")]
+    public async Task ChangedDiscriminator_SelectsBranchForReflectedProperties(string schema, string example, string requestBody, string expected)
+    {
+        var results = await SendAsync($$"""
+            /pets:
+              post:
+                requestBody:
+                  content:
+                    application/json:
+                      schema: {{schema}}
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: {{schema}}
+                        example: {{example}}
+            """, """
+            schemas:
+              Pet:
+                oneOf:
+                  - $ref: '#/components/schemas/Cat'
+                  - $ref: '#/components/schemas/Dog'
+                discriminator: { propertyName: kind }
+              Cat:
+                type: object
+                properties: { kind: { type: string }, password: { type: string } }
+              Dog:
+                type: object
+                properties: { kind: { type: string }, password: { type: string, writeOnly: true } }
+            """, "", new DisabledLanguageModelClient(), (HttpMethod.Post, "/pets", requestBody));
+
+        Assert.DoesNotContain("secret", results[0].Body, StringComparison.Ordinal);
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(results[0].Body)), results[0].Body);
+    }
+
+    [Fact]
+    public async Task ParameterChangingNestedDiscriminator_RemovesWriteOnlyBodyValues()
+    {
+        var results = await SendAsync("""
+            /pets:
+              post:
+                parameters:
+                  - { name: kind, in: query, schema: { type: string } }
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { type: object, properties: { pet: { $ref: '#/components/schemas/Pet' } } }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { type: object, properties: { pet: { $ref: '#/components/schemas/Pet' } } }
+                        example: { pet: { kind: Cat } }
+            """, """
+            schemas:
+              Pet:
+                oneOf:
+                  - $ref: '#/components/schemas/Cat'
+                  - $ref: '#/components/schemas/Dog'
+                discriminator: { propertyName: kind }
+              Cat:
+                type: object
+                properties: { kind: { type: string }, password: { type: string } }
+              Dog:
+                type: object
+                properties: { kind: { type: string }, password: { type: string, writeOnly: true } }
+            """, "\"reflectRequestMappings\": { \"kind\": \"/pet/kind\" }", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/pets?kind=Dog", """{ "pet": { "password": "secret" } }"""));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "pet": { "kind": "Dog" } }"""), JsonNode.Parse(results[0].Body)), results[0].Body);
+    }
+
+    [Fact]
+    public async Task WriteOnlyPropertyInAnyOfAlongsideOneOf_IsNotReflected()
+    {
+        var results = await SendAsync("""
+            /users:
+              post:
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { $ref: '#/components/schemas/User' }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { $ref: '#/components/schemas/User' }
+                        example: { name: example }
+            """, """
+            schemas:
+              User:
+                oneOf:
+                  - type: object
+                    properties: { name: { type: string }, password: { type: string } }
+                anyOf:
+                  - type: object
+                    properties: { password: { type: string, writeOnly: true } }
+            """, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/users", """{ "name": "dev proxy", "password": "secret" }"""));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "name": "dev proxy" }"""), JsonNode.Parse(results[0].Body)), results[0].Body);
+    }
+
+    [Theory]
+    [InlineData("""{ "kind": "Dog", "value": 42 }""")]
+    [InlineData("""{ "value": 42, "kind": "Dog" }""")]
+    public async Task RelatedBodyFields_AreReflectedTogether(string requestBody)
+    {
+        var results = await SendAsync("""
+            /pets:
+              post:
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { $ref: '#/components/schemas/Pet' }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { $ref: '#/components/schemas/Pet' }
+                        example: { kind: Cat, value: sample }
+            """, """
+            schemas:
+              Pet:
+                oneOf:
+                  - $ref: '#/components/schemas/Cat'
+                  - $ref: '#/components/schemas/Dog'
+                discriminator: { propertyName: kind }
+              Cat:
+                type: object
+                required: [kind, value]
+                properties: { kind: { type: string, enum: [Cat] }, value: { type: string } }
+              Dog:
+                type: object
+                required: [kind, value]
+                properties: { kind: { type: string, enum: [Dog] }, value: { type: integer } }
+            """, "", new DisabledLanguageModelClient(), (HttpMethod.Post, "/pets", requestBody));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "kind": "Dog", "value": 42 }"""), JsonNode.Parse(results[0].Body)), results[0].Body);
+    }
+
+    [Theory]
+    [InlineData("2026-01-01", "2024-01-01T12:00:00Z")]
+    [InlineData("2026-01-01T08:00:00", "2024-01-01T12:00:00Z")]
+    [InlineData("2026-01-01T08:00:00.5+02:00", "2026-01-01T08:00:00.5+02:00")]
+    public async Task DateTimeValues_AreReflectedOnlyWhenRfc3339(string value, string expected)
+    {
+        var results = await SendAsync("""
+            /events:
+              post:
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { type: object, properties: { start: { type: string, format: date-time } } }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { type: object, properties: { start: { type: string, format: date-time } } }
+                        example: { start: '2024-01-01T12:00:00Z' }
+            """, null, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/events", $$"""{ "start": "{{value}}" }"""));
+
+        Assert.Equal(expected, JsonNode.Parse(results[0].Body)?["start"]?.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task MappedValueUnderObjectBecomingWriteOnly_IsRestored()
+    {
+        var results = await SendAsync("""
+            /pets:
+              get:
+                parameters:
+                  - { name: name, in: query, schema: { type: string } }
+                  - { name: kind, in: query, schema: { type: string } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema: { $ref: '#/components/schemas/Pet' }
+                        example: { kind: Cat, details: { name: Tom } }
+            """, """
+            schemas:
+              Pet:
+                oneOf:
+                  - $ref: '#/components/schemas/Cat'
+                  - $ref: '#/components/schemas/Dog'
+                discriminator: { propertyName: kind }
+              Details:
+                type: object
+                properties: { name: { type: string } }
+              Cat:
+                type: object
+                properties: { kind: { type: string }, details: { $ref: '#/components/schemas/Details' } }
+              Dog:
+                type: object
+                properties: { kind: { type: string }, details: { allOf: [{ $ref: '#/components/schemas/Details' }], writeOnly: true } }
+            """, "\"reflectRequestMappings\": { \"name\": \"/details/name\" }", new DisabledLanguageModelClient(),
+            (HttpMethod.Get, "/pets?name=Rex&kind=Dog", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "kind": "Dog", "details": { "name": "Tom" } }"""), JsonNode.Parse(results[0].Body)), results[0].Body);
+    }
+
+    [Fact]
+    public async Task BodyValueUndeclaredAfterDiscriminatorChange_IsRemoved()
+    {
+        var results = await SendAsync("""
+            /pets:
+              post:
+                parameters:
+                  - { name: kind, in: query, schema: { type: string } }
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { $ref: '#/components/schemas/Pet' }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { $ref: '#/components/schemas/Pet' }
+                        example: { kind: Cat }
+            """, """
+            schemas:
+              Pet:
+                oneOf:
+                  - $ref: '#/components/schemas/Cat'
+                  - $ref: '#/components/schemas/Dog'
+                discriminator: { propertyName: kind }
+              Cat:
+                type: object
+                properties: { kind: { type: string }, catName: { type: string } }
+              Dog:
+                type: object
+                properties: { kind: { type: string } }
+            """, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/pets?kind=Dog", """{ "catName": "Mittens" }"""));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "kind": "Dog" }"""), JsonNode.Parse(results[0].Body)), results[0].Body);
+    }
+
+    [Fact]
+    public async Task RequestBodyWithDuplicatePropertyNames_IsNotReflected()
+    {
+        var results = await SendItemsAsync("", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/items", """{ "title": "a", "title": "b" }"""));
+
+        Assert.Equal(HttpStatusCode.Created, results[0].Status);
+        Assert.False(results[0].OriginReceived);
+        Assert.DoesNotContain("\"a\"", results[0].Body, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("1.00000000000000000000000000001", "0.5")]
+    [InlineData("0.75", "0.75")]
+    public async Task NumbersRoundedByDecimal_AreNotReflected(string value, string expected)
+    {
+        var results = await SendAsync("""
+            /measurements:
+              post:
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { type: object, properties: { value: { type: number, maximum: 1 } } }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { type: object, properties: { value: { type: number, maximum: 1 } } }
+                        example: { value: 0.5 }
+            """, null, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/measurements", $$"""{ "value": {{value}} }"""));
+
+        Assert.Equal(expected, JsonNode.Parse(results[0].Body)?["value"]?.ToJsonString());
+    }
+
+    [Fact]
+    public async Task FlagsComposedThroughAllOf_AreHonored()
+    {
+        var results = await SendAsync("""
+            /users:
+              post:
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { $ref: '#/components/schemas/User' }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { $ref: '#/components/schemas/User' }
+                        example: { id: 1, name: Jane }
+            """, """
+            schemas:
+              User:
+                type: object
+                properties:
+                  id: { allOf: [{ type: integer, readOnly: true }] }
+                  name: { type: string }
+                  password: { allOf: [{ type: string, writeOnly: true }] }
+            """, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/users", """{ "id": 2, "name": "John", "password": "secret" }"""));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "id": 1, "name": "John" }"""), JsonNode.Parse(results[0].Body)), results[0].Body);
+    }
+
+    [Fact]
+    public async Task GeneratedBodyWithDuplicatePropertyNames_IsReturnedWithoutReflection()
+    {
+        var client = new FakeLanguageModelClient("""{ "title": "a", "title": "b" }""");
+
+        var results = await SendItemsAsync("", client, (HttpMethod.Get, "/items/42", null));
+
+        Assert.Equal(HttpStatusCode.OK, results[0].Status);
+        Assert.False(results[0].OriginReceived);
+        Assert.DoesNotContain("42", results[0].Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ParameterSelectingDifferentAnyOfBranch_IsReflected()
+    {
+        var results = await SendAsync("""
+            /items:
+              get:
+                parameters:
+                  - { name: title, in: query, schema: { type: string } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          anyOf:
+                            - { type: object, maxProperties: 1, properties: { id: { type: integer }, title: { type: string } } }
+                            - { type: object, minProperties: 2, properties: { id: { type: integer }, title: { type: string } } }
+                        example: { id: 5 }
+            """, null, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Get, "/items?title=Foo", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "id": 5, "title": "Foo" }"""), JsonNode.Parse(results[0].Body)), results[0].Body);
+    }
+
+    [Theory]
+    [InlineData("42", "5")]
+    [InlineData("7", "7")]
+    public async Task ValuesMatchingNegatedSchema_AreNotReflected(string id, string expected)
+    {
+        var results = await SendAsync("""
+            /items/{id}:
+              get:
+                parameters:
+                  - { name: id, in: path, required: true, schema: { type: integer } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema: { type: object, properties: { id: { type: integer, not: { enum: [42] } } } }
+                        example: { id: 5 }
+            """, null, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Get, $"/items/{id}", null));
+
+        Assert.Equal(expected, JsonNode.Parse(results[0].Body)?["id"]?.ToJsonString());
+    }
+
+    [Theory]
+    [InlineData("[1e30, 10e29]", "[1]")]
+    [InlineData("[1e30, 2e30]", "[1e30,2e30]")]
+    public async Task UniqueItems_AreComparedByExactNumericValue(string values, string expected)
+    {
+        var results = await SendAsync("""
+            /measurements:
+              post:
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { type: object, properties: { values: { type: array, uniqueItems: true, items: { type: number } } } }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { type: object, properties: { values: { type: array, uniqueItems: true, items: { type: number } } } }
+                        example: { values: [1] }
+            """, null, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/measurements", $$"""{ "values": {{values}} }"""));
+
+        Assert.Equal(expected, JsonNode.Parse(results[0].Body)?["values"]?.ToJsonString());
+    }
+
+    [Theory]
+    [InlineData("""{ "password": "secret" }""", "{}")]
+    [InlineData("""{ "password": 5 }""", """{"password":5}""")]
+    [InlineData("""{ "nested": { "password": "secret" } }""", """{"nested":{}}""")]
+    public async Task BodyValuesSelectingWriteOnlyAlternative_AreNotReflected(string body, string expected)
+    {
+        var results = await SendAsync("""
+            /users:
+              post:
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { $ref: '#/components/schemas/User' }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { $ref: '#/components/schemas/User' }
+                        example: {}
+            """, """
+            schemas:
+              Password:
+                oneOf:
+                  - { type: string, writeOnly: true }
+                  - { type: integer }
+              User:
+                type: object
+                properties:
+                  password: { $ref: '#/components/schemas/Password' }
+                  nested: { type: object, properties: { password: { $ref: '#/components/schemas/Password' } } }
+            """, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/users", body));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(results[0].Body)), results[0].Body);
+    }
+
+    [Fact]
+    public async Task ParameterSelectingWriteOnlyAlternative_IsNotReflected()
+    {
+        var results = await SendAsync("""
+            /users:
+              get:
+                parameters:
+                  - { name: password, in: query, schema: { type: string } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            password:
+                              oneOf:
+                                - { type: string, writeOnly: true }
+                                - { type: integer }
+                        example: {}
+            """, null, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Get, "/users?password=secret", null));
+
+        Assert.Equal("{}", JsonNode.Parse(results[0].Body)?.ToJsonString());
+    }
+
+    [Fact]
+    public async Task MappingUnderObjectSelectingWriteOnlyAlternative_IsNotReflected()
+    {
+        var results = await SendAsync("""
+            /users:
+              get:
+                parameters:
+                  - { name: name, in: query, schema: { type: string } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            details:
+                              oneOf:
+                                - type: object
+                                  writeOnly: true
+                                  required: [name]
+                                  properties: { name: { type: string } }
+                                - type: object
+                                  required: [id]
+                                  properties: { id: { type: integer } }
+                        example: { details: { name: Tom } }
+            """, null, "\"reflectRequestMappings\": { \"name\": \"/details/name\" }", new DisabledLanguageModelClient(),
+            (HttpMethod.Get, "/users?name=Rex", null));
+
+        Assert.Equal("Tom", JsonNode.Parse(results[0].Body)?["details"]?["name"]?.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task ParameterOverwritingBodyValue_IsNotRestoredByBodyRestrictions()
+    {
+        var results = await SendAsync("""
+            /items:
+              post:
+                parameters:
+                  - { name: id, in: query, schema: { type: integer } }
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { $ref: '#/components/schemas/Item' }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { $ref: '#/components/schemas/Item' }
+                        example: { id: sample }
+            """, """
+            schemas:
+              Item:
+                type: object
+                properties:
+                  id:
+                    oneOf:
+                      - { type: string }
+                      - { type: integer, readOnly: true }
+            """, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/items?id=42", """{ "id": "body" }"""));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "id": 42 }"""), JsonNode.Parse(results[0].Body)), results[0].Body);
+    }
+
+    [Fact]
+    public async Task ManyUndeclaredBodyFields_AreEvaluatedWithinBudget()
+    {
+        var body = new JsonObject { ["title"] = "Foo" };
+        for (var i = 0; i < 20_000; i++)
+        {
+            body[$"field{i}"] = i;
+        }
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+
+        var results = await SendAsync("""
+            /items:
+              post:
+                requestBody:
+                  content:
+                    application/json:
+                      schema: { $ref: '#/components/schemas/Item' }
+                responses:
+                  '201':
+                    description: Created
+                    content:
+                      application/json:
+                        schema: { $ref: '#/components/schemas/Item' }
+                        example: { title: Bar }
+            """, """
+            schemas:
+              Item:
+                anyOf:
+                  - { type: object, properties: { title: { type: string } } }
+            """, "", new DisabledLanguageModelClient(),
+            (HttpMethod.Post, "/items", body.ToJsonString()));
+
+        // without caching and charging structural validation, this takes minutes
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(20), stopwatch.Elapsed.ToString());
+        Assert.Equal(HttpStatusCode.Created, results[0].Status);
+        Assert.False(results[0].OriginReceived);
+    }
+
+    [Fact]
+    public async Task RepeatedSchemaReferences_AreEvaluatedOnce()
+    {
+        var components = new System.Text.StringBuilder("schemas:\n");
+        for (var i = 0; i < 30; i++)
+        {
+            _ = components.Append(CultureInfo.InvariantCulture, $"  S{i}: {{ allOf: [{{ $ref: '#/components/schemas/S{i + 1}' }}, {{ $ref: '#/components/schemas/S{i + 1}' }}] }}\n");
+        }
+        _ = components.Append("  S30: { type: object, properties: { id: { type: integer, minimum: 0 } } }\n");
+
+        var results = await SendAsync("""
+            /items/{id}:
+              get:
+                parameters:
+                  - { name: id, in: path, required: true, schema: { type: integer } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema: { $ref: '#/components/schemas/S0' }
+                        example: { id: 5 }
+            """, components.ToString(), "", new DisabledLanguageModelClient(), (HttpMethod.Get, "/items/42", null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{ "id": 42 }"""), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Theory]
+    [InlineData("/things/0?code=AB", """{ "id": 5, "code": "AB" }""")]
+    [InlineData("/things/7?code=ab", """{ "id": 7, "code": "XY" }""")]
+    public async Task ValuesViolatingConstraints_AreNotReflected(string pathAndQuery, string expected)
+    {
+        var results = await SendAsync("""
+            /things/{id}:
+              get:
+                parameters:
+                  - { name: id, in: path, required: true, schema: { type: integer } }
+                  - { name: code, in: query, schema: { type: string } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          properties:
+                            id: { type: integer, minimum: 1 }
+                            code: { type: string, pattern: '^[A-Z]{2}$' }
+                        example: { id: 5, code: XY }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, pathAndQuery, null));
+
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(results[0].Body)));
+    }
+
+    [Theory]
+    [InlineData("draft", "published")]
+    [InlineData("published", "published")]
+    public async Task Value_MustSatisfyAllAllOfDeclarations(string status, string expected)
+    {
+        var results = await SendAsync("""
+            /posts:
+              get:
+                parameters:
+                  - { name: status, in: query, schema: { type: string } }
+                responses:
+                  '200':
+                    description: OK
+                    content:
+                      application/json:
+                        schema:
+                          allOf:
+                            - { type: object, properties: { status: { type: string, enum: [draft, published] } } }
+                            - { type: object, properties: { status: { type: string, enum: [published] } } }
+                        example: { status: published }
+            """, null, "", new DisabledLanguageModelClient(), (HttpMethod.Get, $"/posts?status={status}", null));
+
+        Assert.Equal(expected, JsonNode.Parse(results[0].Body)!["status"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task UseLanguageModelDisabled_ProducesIdenticalResponsesWithoutCallingModel()
+    {
+        var firstClient = new FakeLanguageModelClient("{ \"title\": \"generated\" }");
+        var secondClient = new FakeLanguageModelClient("{ \"title\": \"generated\" }");
+        (HttpMethod, string, string?)[] requests =
+        [
+            (HttpMethod.Get, "/items/42", null),
+            (HttpMethod.Get, "/items?status=done", null),
+            (HttpMethod.Post, "/items", """{ "title": "x" }""")
+        ];
+
+        var first = await SendItemsAsync("\"useLanguageModel\": false", firstClient, requests);
+        var second = await SendItemsAsync("\"useLanguageModel\": false", secondClient, requests);
+
+        Assert.Equal(first.Select(r => r.Body), second.Select(r => r.Body));
+        Assert.Equal(0, firstClient.CompletionCount);
+        Assert.Equal(0, secondClient.CompletionCount);
+    }
+
+    [Fact]
+    public void TryBuildDocumentedResponse_UsesExactRangeAndDefaultResponses()
+    {
+        var operation = ParseOperation("""
+            responses:
+              '200': { description: OK }
+              '404':
+                description: Not found
+                content:
+                  application/json:
+                    example: { message: not found }
+              4XX:
+                description: Client error
+                content:
+                  application/json:
+                    schema: { type: object, properties: { error: { type: string } } }
+              default:
+                description: Error
+                content:
+                  text/plain:
+                    schema: { type: string }
+            """);
+
+        Assert.True(OpenApiResponseBuilder.TryBuildDocumentedResponse(operation, HttpStatusCode.NotFound, out var notFound));
+        AssertDocumentedResponse(HttpStatusCode.NotFound, "application/json", """{"message":"not found"}""", notFound);
+
+        Assert.True(OpenApiResponseBuilder.TryBuildDocumentedResponse(operation, HttpStatusCode.UnprocessableEntity, out var invalid));
+        AssertDocumentedResponse(HttpStatusCode.UnprocessableEntity, "application/json", """{"error":"string"}""", invalid);
+
+        Assert.True(OpenApiResponseBuilder.TryBuildDocumentedResponse(operation, HttpStatusCode.InternalServerError, out var serverError));
+        Assert.Equal(new OpenApiDocumentedResponse(HttpStatusCode.InternalServerError, "text/plain", "string"), serverError);
+    }
+
+    private static void AssertDocumentedResponse(HttpStatusCode statusCode, string contentType, string jsonBody, OpenApiDocumentedResponse? response)
+    {
+        Assert.NotNull(response);
+        Assert.Equal(statusCode, response.StatusCode);
+        Assert.Equal(contentType, response.ContentType);
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(jsonBody), JsonNode.Parse(response.Body!)), response.Body);
+    }
+
+    [Fact]
+    public void TryBuildDocumentedResponse_ReturnsFalseForUndocumentedStatus()
+    {
+        var operation = ParseOperation("""
+            responses:
+              '200': { description: OK }
+            """);
+
+        Assert.False(OpenApiResponseBuilder.TryBuildDocumentedResponse(operation, HttpStatusCode.NotFound, out var response));
+        Assert.Null(response);
+    }
+
+    private static Task<List<(HttpStatusCode Status, string Body, bool OriginReceived)>> SendItemsAsync(
+        string configJson, ILanguageModelClient languageModelClient, params (HttpMethod, string, string?)[] requests) =>
+        SendAsync(ItemPathsYaml, ItemComponentsYaml, configJson, languageModelClient, requests);
+
+    private static OpenApiOperation ParseOperation(string operationYaml)
+    {
+        var spec = string.Join('\n', [
+            "openapi: 3.0.1",
+            "info: { title: Test, version: '1.0' }",
+            "paths:",
+            "  /test:",
+            "    get:",
+            .. Indent(operationYaml, 6)
+        ]);
+        var settings = new OpenApiReaderSettings();
+        settings.AddYamlReader();
+        var document = OpenApiDocument.Parse(spec, null, settings).Document!;
+        return document.Paths["/test"].Operations![HttpMethod.Get];
+    }
+
     private static JsonNode? Generate(IOpenApiSchema schema)
     {
         Assert.True(OpenApiSchemaSampleGenerator.TryGenerateSample(schema, out var sample));
@@ -511,6 +1705,21 @@ public sealed class OpenApiMockResponsePluginTests
     private static async Task<List<(HttpStatusCode Status, string Body, bool OriginReceived)>> GetAsync(
         string path, string responseYaml, ILanguageModelClient languageModelClient, int requestCount = 1)
     {
+        var pathsYaml = string.Join('\n', [
+            $"{path}:",
+            "  get:",
+            "    responses:",
+            "      '200':",
+            "        description: OK",
+            .. Indent(responseYaml, 8)
+        ]);
+        return await SendAsync(pathsYaml, null, "", languageModelClient, [.. Enumerable.Repeat((HttpMethod.Get, path, (string?)null), requestCount)]);
+    }
+
+    private static async Task<List<(HttpStatusCode Status, string Body, bool OriginReceived)>> SendAsync(
+        string pathsYaml, string? componentsYaml, string configJson, ILanguageModelClient languageModelClient,
+        params (HttpMethod Method, string PathAndQuery, string? JsonBody)[] requests)
+    {
         await using var origin = await FakeOrigin.StartAsync();
 
         var dir = Directory.CreateTempSubdirectory("devproxy-openapimock-");
@@ -521,21 +1730,23 @@ public sealed class OpenApiMockResponsePluginTests
                 "openapi: 3.0.1",
                 "info: { title: Test, version: '1.0' }",
                 "servers:",
-                $"  - url: http://{origin.Host}",
+                $"  - url: http://{origin.Host}/api",
                 "paths:",
-                $"  {path}:",
-                "    get:",
-                "      responses:",
-                "        '200':",
-                "          description: OK",
-                .. Indent(responseYaml, 10)
+                .. Indent(pathsYaml, 2),
+                .. componentsYaml is null ? [] : new[] { "components:" }.Concat(Indent(componentsYaml, 2))
             ]));
 
             var proxyConfig = new TestProxyConfiguration
             {
                 ConfigFile = Path.Combine(dir.FullName, "devproxyrc.json"),
             };
-            var config = PluginConfig.FromJson($$"""{ "specFile": "{{specFile.Replace("\\", "\\\\", StringComparison.Ordinal)}}" }""");
+            var specFileJson = specFile.Replace("\\", "\\\\", StringComparison.Ordinal);
+            // most tests cover reflection, which is off by default
+            if (!configJson.Contains("\"reflectRequest\"", StringComparison.Ordinal))
+            {
+                configJson = string.IsNullOrEmpty(configJson) ? "\"reflectRequest\": true" : "\"reflectRequest\": true, " + configJson;
+            }
+            var config = PluginConfig.FromJson($$"""{ "specFile": "{{specFileJson}}", {{configJson}} }""");
 
             using var plugin = new OpenApiMockResponsePlugin(
                 TestDefaults.HttpClient,
@@ -552,11 +1763,16 @@ public sealed class OpenApiMockResponsePluginTests
             using var client = proxy.CreateHttpClient();
 
             var results = new List<(HttpStatusCode, string, bool)>();
-            for (var i = 0; i < requestCount; i++)
+            foreach (var (method, pathAndQuery, jsonBody) in requests)
             {
-                using var httpResponse = await client.GetAsync(new Uri($"http://{origin.Host}{path}"));
+                using var request = new HttpRequestMessage(method, new Uri($"http://{origin.Host}/api{pathAndQuery}"));
+                if (jsonBody is not null)
+                {
+                    request.Content = new StringContent(jsonBody, System.Text.Encoding.UTF8, "application/json");
+                }
+                using var httpResponse = await client.SendAsync(request);
                 var body = await httpResponse.Content.ReadAsStringAsync();
-                results.Add((httpResponse.StatusCode, body, origin.ReceivedRequests.Any(r => r.PathAndQuery == path)));
+                results.Add((httpResponse.StatusCode, body, origin.ReceivedRequests.Any(r => r.PathAndQuery == $"/api{pathAndQuery}")));
             }
             return results;
         }

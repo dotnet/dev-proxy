@@ -9,6 +9,7 @@ using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Proxy.Http;
 using DevProxy.Abstractions.Utils;
 using DevProxy.Plugins.Behavior;
+using DevProxy.Plugins.Reporting;
 using DevProxy.Plugins.Utils;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -20,15 +21,21 @@ using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace DevProxy.Plugins.Mocking;
 
 public sealed class OpenApiMockResponsePluginConfiguration
 {
     public string SpecFile { get; set; } = string.Empty;
+    public bool UseLanguageModel { get; set; } = true;
+    public bool ReflectRequest { get; set; }
+#pragma warning disable CA2227 // needed for configuration binding
+    public Dictionary<string, string> ReflectRequestMappings { get; set; } = [];
+#pragma warning restore CA2227
 }
 
-public sealed class OpenApiMockResponsePlugin(
+public sealed partial class OpenApiMockResponsePlugin(
     HttpClient httpClient,
     ILogger<OpenApiMockResponsePlugin> logger,
     ISet<UrlToWatch> urlsToWatch,
@@ -120,9 +127,9 @@ public sealed class OpenApiMockResponsePlugin(
             return;
         }
 
-        var (statusCode, response) = GetMockResponse(operation);
-        var (contentType, mediaType) = GetMediaType(response);
-        if (mediaType is not null && contentType is not null && !CanGenerateBody(contentType, mediaType))
+        var (statusCode, response) = OpenApiResponseBuilder.GetSuccessResponse(operation);
+        var (contentType, mediaType) = OpenApiResponseBuilder.GetMediaType(response);
+        if (mediaType is not null && contentType is not null && !OpenApiResponseBuilder.CanGenerateBody(contentType, mediaType))
         {
             Logger.LogRequest($"Can't generate {contentType} response without an example in the OpenAPI spec", MessageType.Skipped, new LoggingContext(e.ProxySession));
             return;
@@ -151,6 +158,14 @@ public sealed class OpenApiMockResponsePlugin(
                 _ = snapshot.ResponseCache.TryRemove(new(cacheKey, lazyBody));
                 Logger.LogError(ex, "Failed to generate response for {Method} {Path}", method.Method, pathTemplate);
                 return;
+            }
+
+            // the cache holds unmodified bodies shared by all requests to the
+            // operation, so request values are applied to a copy
+            if (Configuration.ReflectRequest && body is not null && mediaType.Schema is not null &&
+                OpenApiResponseBuilder.IsJsonContentType(contentType!))
+            {
+                body = ReflectRequest(snapshot, request, pathTemplate, pathItemValue, operation, mediaType.Schema, body);
             }
         }
 
@@ -268,131 +283,138 @@ public sealed class OpenApiMockResponsePlugin(
         document.Paths = orderedPaths;
     }
 
-    private static (HttpStatusCode StatusCode, IOpenApiResponse? Response) GetMockResponse(OpenApiOperation operation)
-    {
-        var responses = operation.Responses;
-        if (responses is null || responses.Count == 0)
-        {
-            return (HttpStatusCode.OK, null);
-        }
-
-        var successResponse = responses
-            .Where(r => r.Key.StartsWith('2', StringComparison.Ordinal))
-            .OrderBy(r => r.Key, StringComparer.Ordinal)
-            .FirstOrDefault();
-        if (successResponse.Value is not null)
-        {
-            var statusCode = int.TryParse(successResponse.Key, NumberStyles.None, CultureInfo.InvariantCulture, out var code) ? code : 200;
-            return ((HttpStatusCode)statusCode, successResponse.Value);
-        }
-
-        return responses.TryGetValue("default", out var defaultResponse) ?
-            (HttpStatusCode.OK, defaultResponse) :
-            (HttpStatusCode.OK, null);
-    }
-
-    private static (string? ContentType, IOpenApiMediaType? MediaType) GetMediaType(IOpenApiResponse? response)
-    {
-        if (response?.Content is null || response.Content.Count == 0)
-        {
-            return (null, null);
-        }
-
-        var media = response.Content.FirstOrDefault(c => IsJsonContentType(c.Key));
-        if (media.Value is null)
-        {
-            media = response.Content.First();
-        }
-
-        // wildcard content types aren't valid response content types
-        var contentType = media.Key.Contains('*', StringComparison.Ordinal) ? "application/json" : media.Key;
-        return (contentType, media.Value);
-    }
-
-    // JSON bodies can be generated from any schema. Text bodies only from
-    // string schemas. For other media types, eg. XML, and text with non-string
-    // schemas, only string examples from the spec can be used as-is
-    private static bool CanGenerateBody(string contentType, IOpenApiMediaType mediaType)
-    {
-        if (IsJsonContentType(contentType))
-        {
-            return true;
-        }
-
-        var example = GetExample(mediaType);
-        if (example is not null)
-        {
-            return example is JsonValue value && value.GetValueKind() == JsonValueKind.String;
-        }
-
-        return contentType.StartsWith("text/", StringComparison.OrdinalIgnoreCase) &&
-            OpenApiSchemaSampleGenerator.IsStringSchema(mediaType.Schema);
-    }
-
-    private static bool IsJsonContentType(string contentType) =>
-        contentType.Contains("json", StringComparison.OrdinalIgnoreCase) ||
-        contentType.Contains('*', StringComparison.Ordinal);
-
     private async Task<GeneratedBody?> GenerateBodyAsync(SpecSnapshot snapshot, string method, string pathTemplate, OpenApiOperation operation, string contentType, IOpenApiMediaType mediaType, CancellationToken cancellationToken)
     {
-        var isJson = IsJsonContentType(contentType);
-
-        var example = GetExample(mediaType);
-        if (example is not null)
+        if (OpenApiResponseBuilder.GetExample(mediaType) is not null)
         {
             Logger.LogDebug("Using example from the OpenAPI spec for {Method} {Path}", method, pathTemplate);
-            return new(Serialize(example, isJson));
         }
-
-        if (mediaType.Schema is null)
+        else if (mediaType.Schema is not null)
         {
-            return new(null);
-        }
-
-        if (isJson)
-        {
-            var generated = await GenerateWithLanguageModelAsync(snapshot, method, pathTemplate, operation, mediaType.Schema, cancellationToken);
-            if (generated is not null)
+            if (Configuration.UseLanguageModel && OpenApiResponseBuilder.IsJsonContentType(contentType))
             {
-                return new(generated);
+                var generated = await GenerateWithLanguageModelAsync(snapshot, method, pathTemplate, operation, mediaType.Schema, cancellationToken);
+                if (generated is not null)
+                {
+                    return new(generated);
+                }
             }
+
+            Logger.LogDebug("Generating response for {Method} {Path} from schema", method, pathTemplate);
         }
 
-        Logger.LogDebug("Generating response for {Method} {Path} from schema", method, pathTemplate);
-        if (!OpenApiSchemaSampleGenerator.TryGenerateSample(mediaType.Schema, out var sample))
+        if (!OpenApiResponseBuilder.TryGenerateBody(contentType, mediaType, out var body))
         {
             Logger.LogWarning("Response for {Method} {Path} defined in the OpenAPI spec exceeds the maximum size of {MaxSize} nodes and characters. Not mocking it", method, pathTemplate, OpenApiSchemaSampleGenerator.MaxSampleSize);
             return null;
         }
-        if (sample is null)
-        {
-            // schema allows only null, which is a valid JSON body
-            return new(isJson ? "null" : null);
-        }
-        return new(Serialize(sample, isJson));
+        return new(body);
     }
 
-    private static JsonNode? GetExample(IOpenApiMediaType mediaType)
+    private string ReflectRequest(SpecSnapshot snapshot, IHttpRequest request, string pathTemplate, IOpenApiPathItem pathItem, OpenApiOperation operation, IOpenApiSchema schema, string body)
     {
-        if (mediaType.Example is not null)
+        JsonObject responseBody;
+        try
         {
-            return mediaType.Example;
+            if (JsonNode.Parse(body) is not JsonObject obj)
+            {
+                // reflecting request values in array items, eg. a filter
+                // value, could produce inconsistent results
+                return body;
+            }
+            responseBody = obj;
+        }
+        catch (JsonException)
+        {
+            return body;
         }
 
-        return mediaType.Examples?.Values
-            .Select(e => e?.Value)
-            .FirstOrDefault(v => v is not null);
+        JsonObject? requestBody = null;
+        if (request.Method is "POST" or "PUT" or "PATCH" && request.HasBody &&
+            request.ContentType?.Contains("json", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            try
+            {
+                requestBody = JsonNode.Parse(request.BodyString) as JsonObject;
+            }
+            catch (JsonException)
+            {
+                Logger.LogDebug("Request body isn't valid JSON. Not reflecting it in the response");
+            }
+        }
+
+        var parameters = GetRequestParameters(request.RequestUri, pathTemplate, pathItem, operation);
+        if (!OpenApiRequestReflector.Reflect(responseBody, schema, parameters, requestBody,
+            Configuration.ReflectRequestMappings, snapshot.StrictNullableEnums, snapshot.DocumentUri))
+        {
+            return body;
+        }
+
+        return responseBody.ToJsonString(ProxyUtils.JsonSerializerOptions);
     }
 
-    private static string Serialize(JsonNode node, bool isJson)
+    private static List<ReflectedParameter> GetRequestParameters(Uri requestUri, string pathTemplate, IOpenApiPathItem pathItem, OpenApiOperation operation)
     {
-        if (!isJson && node is JsonValue value && value.TryGetValue<string>(out var stringValue))
+        // operation-level parameters override path-level parameters with the same name and location
+        var definitions = (operation.Parameters ?? [])
+            .Concat(pathItem.Parameters ?? [])
+            .Where(p => p?.Name is not null && p.In is ParameterLocation.Path or ParameterLocation.Query)
+            .DistinctBy(p => (p.Name, p.In))
+            .ToList();
+
+        var parameters = new List<ReflectedParameter>();
+
+        var pathValues = GetPathParameterValues(requestUri, pathTemplate);
+        foreach (var (name, value) in pathValues)
         {
-            return stringValue;
+            var definition = definitions.FirstOrDefault(p => p.In == ParameterLocation.Path && p.Name == name);
+            parameters.Add(new(name, [value], definition?.Style ?? ParameterStyle.Simple, definition?.Explode ?? false, Uri.UnescapeDataString));
         }
 
-        return node.ToJsonString(ProxyUtils.JsonSerializerOptions);
+        var query = OpenApiValidationPlugin.ParseQueryString(requestUri.Query);
+        foreach (var definition in definitions.Where(p => p.In == ParameterLocation.Query))
+        {
+            var style = definition.Style ?? ParameterStyle.Form;
+            if (style == ParameterStyle.DeepObject)
+            {
+                continue;
+            }
+            if (query.TryGetValue(definition.Name!, out var values))
+            {
+                parameters.Add(new(definition.Name!, values, style, definition.Explode, OpenApiValidationPlugin.Unescape));
+            }
+        }
+
+        return parameters;
     }
+
+    // the request matched the path template, including the server URL, so
+    // matching the template against the end of the request path is enough
+    private static List<(string Name, string Value)> GetPathParameterValues(Uri requestUri, string pathTemplate)
+    {
+        var names = new List<string>();
+        var pattern = PathParameterRegex().Replace(Regex.Escape(pathTemplate), m =>
+        {
+            names.Add(Regex.Unescape(m.Groups[1].Value));
+            return "([^/]+)";
+        });
+        if (names.Count == 0)
+        {
+            return [];
+        }
+
+        var match = Regex.Match(requestUri.AbsolutePath, $"{pattern}$", RegexOptions.None, TimeSpan.FromSeconds(1));
+        if (!match.Success)
+        {
+            return [];
+        }
+
+        // values are decoded after splitting arrays, so that encoded delimiters are kept in items
+        return [.. names.Select((name, i) => (name, match.Groups[i + 1].Value))];
+    }
+
+    [GeneratedRegex(@"\\\{([^}]+)\}")]
+    private static partial Regex PathParameterRegex();
 
     private async Task<string?> GenerateWithLanguageModelAsync(SpecSnapshot snapshot, string method, string pathTemplate, OpenApiOperation operation, IOpenApiSchema schema, CancellationToken cancellationToken)
     {
