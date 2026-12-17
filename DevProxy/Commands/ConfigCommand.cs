@@ -743,7 +743,7 @@ sealed class ConfigCommand : Command
                 pluginsElement.ValueKind == JsonValueKind.Array)
             {
                 pluginEntries = GetPluginEntries(pluginsElement, configuration);
-                ValidatePlugins(pluginEntries, configFileDirectory, errors, pluginNames);
+                ValidatePlugins(pluginEntries, configFileDirectory, errors, warnings, pluginNames);
             }
             else
             {
@@ -831,9 +831,11 @@ sealed class ConfigCommand : Command
         List<PluginEntry> pluginEntries,
         string configFileDirectory,
         List<ValidationMessage> errors,
+        List<ValidationMessage> warnings,
         List<string> pluginNames)
     {
         var hasEnabledPlugins = false;
+        var enabledPlugins = new List<PluginOrderLint.PluginInfo>();
 
         foreach (var (i, _, name, enabled, pluginPath, _, error) in pluginEntries)
         {
@@ -856,6 +858,9 @@ sealed class ConfigCommand : Command
 
             hasEnabledPlugins = true;
             pluginNames.Add(name);
+            // Name-only checks still apply when the plugin assembly can't be loaded
+            var lintIndex = enabledPlugins.Count;
+            enabledPlugins.Add(new(i, name, null));
 
             if (string.IsNullOrEmpty(pluginPath))
             {
@@ -882,6 +887,7 @@ sealed class ConfigCommand : Command
                     new AssemblyName(Path.GetFileNameWithoutExtension(resolvedPluginPath)));
                 var pluginType = assembly.GetTypes()
                     .FirstOrDefault(t => t.Name == name && typeof(IPlugin).IsAssignableFrom(t));
+                enabledPlugins[lintIndex] = enabledPlugins[lintIndex] with { Type = pluginType };
                 if (pluginType is null)
                 {
                     errors.Add(new($"plugins[{i}].name",
@@ -894,6 +900,9 @@ sealed class ConfigCommand : Command
                     $"Failed to load plugin assembly: {ex.Message}"));
             }
         }
+
+        warnings.AddRange(PluginOrderLint.GetWarnings(enabledPlugins)
+            .Select(w => new ValidationMessage($"plugins[{w.Index}]", w.Message)));
 
         if (!hasEnabledPlugins)
         {

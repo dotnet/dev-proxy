@@ -74,6 +74,27 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
+    public async Task WarnsWhenRetryAfterPluginIsNotFirst()
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
+            {
+              "plugins": [
+                { "name": "RetryAfterPlugin", "enabled": false, "pluginPath": {{RealPluginPath}} },
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} },
+                { "name": "RetryAfterPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        var warning = Assert.Single(result.GetProperty("warnings").EnumerateArray(),
+            w => w.GetProperty("path").GetString() == "plugins[2]");
+        Assert.Contains("RetryAfterPlugin comes after LatencyPlugin", warning.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Equal(0, exitCode);
+        Assert.True(result.GetProperty("valid").GetBoolean());
+    }
+
+    [Fact]
     public async Task DoesNotReportPluginUrlsWhenGlobalUrlsConfigured()
     {
         var result = await ValidateAsync("""

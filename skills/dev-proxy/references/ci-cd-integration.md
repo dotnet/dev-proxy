@@ -389,7 +389,8 @@ done
 |----------|--------|-------------|
 | `/proxy` | GET | Get proxy status (`recording`, `configFile`) |
 | `/proxy` | POST | Start/stop recording: `{"recording": true/false}`. Stopping responds after plugins and reporters finish and returns the absolute paths of the written report files in `reports` |
-| `/proxy/stopProxy` | POST | Graceful shutdown |
+| `/proxy/stopProxy` | POST | Graceful shutdown. Returns the run summary |
+| `/proxy/summary` | GET | Get the run summary: `verdict`, `watchedRequests`, `faults`, `checks`, `violations`, per-plugin counts and `exitCode` |
 | `/proxy/jwtToken` | POST | Generate JWT for testing |
 | `/proxy/mockRequest` | POST | Trigger mock request (equivalent of pressing `w`) |
 | `/proxy/rootCertificate` | GET | Download root cert in PEM format (optional `format`: `crt` (default) or `pem`) |

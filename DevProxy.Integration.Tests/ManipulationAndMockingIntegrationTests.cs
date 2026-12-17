@@ -207,7 +207,7 @@ public sealed class ManipulationAndMockingIntegrationTests
         Assert.Equal(HttpStatusCode.TooManyRequests, throttled.StatusCode);
         Assert.Equal(HttpStatusCode.TooManyRequests, retry.StatusCode);
         Assert.Contains(
-            loggerFactory.LogsOfType(MessageType.Failed),
+            loggerFactory.LogsOfType(MessageType.Violation),
             l => l.Message.Contains("before waiting for the Retry-After period", StringComparison.Ordinal));
     }
 

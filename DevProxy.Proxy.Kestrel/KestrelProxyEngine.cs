@@ -31,7 +31,8 @@ public sealed class KestrelProxyEngine(
     ILoggerFactory loggerFactory,
     IRootCertificateTrust? rootCertificateTrust = null,
     ISystemProxyManager? systemProxyManager = null,
-    IHostApplicationLifetime? hostApplicationLifetime = null) : BackgroundService
+    IHostApplicationLifetime? hostApplicationLifetime = null,
+    IRunRecorder? runRecorder = null) : BackgroundService
 {
     private readonly ILogger _logger = loggerFactory.CreateLogger<KestrelProxyEngine>();
 
@@ -102,7 +103,8 @@ public sealed class KestrelProxyEngine(
             urlsToWatch,
             configuration,
             globalData,
-            loggerFactory.CreateLogger<KestrelProxyEngine>());
+            loggerFactory.CreateLogger<KestrelProxyEngine>(),
+            runRecorder);
         // --timeout / timeoutSeconds: stop Dev Proxy after a period without intercepted
         // requests. Each incoming proxy request resets the countdown.
         using var inactivityTimer = configuration.TimeoutSeconds is { } timeoutSeconds && hostApplicationLifetime is not null

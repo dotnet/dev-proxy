@@ -1,0 +1,370 @@
+// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the MIT license.
+// See the LICENSE file in the project root for more information.
+
+using DevProxy.Abstractions.Proxy;
+using System.Runtime.CompilerServices;
+
+namespace DevProxy.Proxy;
+
+/// <summary>
+/// Conditions that make Dev Proxy exit with a non-zero exit code when it stops.
+/// </summary>
+[Flags]
+#pragma warning disable CA1515 // required for the API controller
+public enum FailOn
+#pragma warning restore CA1515
+{
+    None = 0,
+    Violations = 1,
+    NoTraffic = 2,
+    NotVerified = 4
+}
+
+static class RunVerdict
+{
+    public const string Passed = "passed";
+    public const string Violations = "violations";
+    public const string NoTraffic = "no-traffic";
+    public const string NotVerified = "not-verified";
+}
+
+static class RunExitCodes
+{
+    public const int Violations = 3;
+    public const int NoTraffic = 4;
+    public const int NotVerified = 5;
+}
+
+#pragma warning disable CA1515 // required for the API controller
+public sealed class PluginRunSummary
+#pragma warning restore CA1515
+{
+    public long Faults { get; init; }
+    public long Checks { get; init; }
+    public long Violations { get; init; }
+}
+
+#pragma warning disable CA1515 // required for the API controller
+public sealed class RunSummary
+#pragma warning restore CA1515
+{
+    public required string Verdict { get; init; }
+    public long WatchedRequests { get; init; }
+    public long Faults { get; init; }
+    public long Checks { get; init; }
+    public long Violations { get; init; }
+    public Dictionary<string, PluginRunSummary> Plugins { get; init; } = [];
+    /// <summary>
+    /// The exit code Dev Proxy exits with for this verdict, given --fail-on.
+    /// 0 when --fail-on isn't set or the verdict doesn't match it.
+    /// </summary>
+    public int ExitCode { get; init; }
+}
+
+/// <summary>
+/// Process-wide record of the run. Survives hot reloads, so the summary covers
+/// the whole time Dev Proxy ran.
+/// </summary>
+#pragma warning disable CA1515 // required for the API controller
+public sealed class RunRecorder : IRunRecorder
+#pragma warning restore CA1515
+{
+    // Counters are updated and read together, so that a summary never
+    // shows a violation's check without the violation
+    private readonly Lock _countersLock = new();
+    private long _watchedRequests;
+    private readonly Dictionary<string, PluginCounters> _plugins = new(StringComparer.Ordinal);
+    private volatile bool _stopRequested;
+    // Registering, violating and resolving an expectation are synchronized,
+    // so that each expectation counts once, as either passed or failed
+    private readonly Lock _expectationsLock = new();
+    private readonly Dictionary<object, PendingCheck> _pendingChecks = new(ReferenceEqualityComparer.Instance);
+    // Expectations that were registered or violated
+    private readonly ConditionalWeakTable<object, object> _seenExpectations = [];
+    // Requests that plugins are still checking
+    // Expectations counted as passed, with the plugin that registered them
+    private readonly ConditionalWeakTable<object, string> _passedExpectations = [];
+    private readonly HashSet<RequestChecks> _requestsInCheck = new(ReferenceEqualityComparer.Instance);
+    private DateTime? _monitoringStoppedAt;
+
+    public FailOn FailOn { get; set; }
+
+    /// <summary>
+    /// True once the proxy started listening. A run that failed to start
+    /// doesn't have a summary.
+    /// </summary>
+    public bool Started { get; private set; }
+
+    /// <summary>
+    /// True once a client asked Dev Proxy to stop through the API, so that
+    /// Dev Proxy stores its final summary for that client to read.
+    /// </summary>
+    public bool StopRequested => _stopRequested;
+
+    public void MarkStopRequested() => _stopRequested = true;
+
+    /// <summary>
+    /// Marks when Dev Proxy stopped accepting requests, for example on
+    /// shutdown or hot reload. Expectations whose deadline is later than this
+    /// time don't count as passed, but requests that Dev Proxy is still
+    /// handling can still violate them.
+    /// </summary>
+    public void StopMonitoring()
+    {
+        lock (_expectationsLock)
+        {
+            _monitoringStoppedAt ??= DateTime.UtcNow;
+        }
+    }
+
+    /// <summary>
+    /// Output format of the run, so that the summary printed when Dev Proxy
+    /// exits matches the rest of the output.
+    /// </summary>
+    public OutputFormat Output { get; private set; }
+
+    public void MarkStarted(OutputFormat output)
+    {
+        Output = output;
+        Started = true;
+    }
+
+    public void RecordWatchedRequest()
+    {
+        lock (_countersLock)
+        {
+            _watchedRequests++;
+        }
+    }
+
+    public void RecordFault(string pluginName)
+    {
+        lock (_countersLock)
+        {
+            GetCounters(pluginName).Faults++;
+        }
+    }
+
+    public void RecordCheck(string pluginName)
+    {
+        lock (_countersLock)
+        {
+            GetCounters(pluginName).Checks++;
+        }
+    }
+
+    public void ExpectCheck(string pluginName, object expectation, DateTime monitoredFrom, Func<DateTime> deadline)
+    {
+        ArgumentNullException.ThrowIfNull(expectation);
+        ArgumentNullException.ThrowIfNull(deadline);
+
+        lock (_expectationsLock)
+        {
+            if (_seenExpectations.TryAdd(expectation, expectation))
+            {
+                _pendingChecks[expectation] = new(pluginName, ToUtc(monitoredFrom), () => ToUtc(deadline()));
+            }
+            ResolvePendingChecks();
+        }
+    }
+
+    public IDisposable BeginRequestChecks(DateTime requestReceivedAt)
+    {
+        var requestChecks = new RequestChecks(this, ToUtc(requestReceivedAt));
+        lock (_expectationsLock)
+        {
+            _ = _requestsInCheck.Add(requestChecks);
+        }
+        return requestChecks;
+    }
+
+    private void EndRequestChecks(RequestChecks requestChecks)
+    {
+        lock (_expectationsLock)
+        {
+            _ = _requestsInCheck.Remove(requestChecks);
+        }
+    }
+
+    public void RecordViolation(string pluginName, object? expectation = null)
+    {
+        if (expectation is not null)
+        {
+            lock (_expectationsLock)
+            {
+                _ = _seenExpectations.TryAdd(expectation, expectation);
+                _ = _pendingChecks.Remove(expectation);
+                // A request that was buffered before plugins started checking
+                // it can violate an expectation already counted as passed
+                if (_passedExpectations.TryGetValue(expectation, out var passedPluginName))
+                {
+                    _ = _passedExpectations.Remove(expectation);
+                    lock (_countersLock)
+                    {
+                        GetCounters(passedPluginName).Checks--;
+                    }
+                }
+            }
+        }
+
+        lock (_countersLock)
+        {
+            var counters = GetCounters(pluginName);
+            // A violation is a check the client failed
+            counters.Checks++;
+            counters.Violations++;
+        }
+    }
+
+    public RunSummary GetSummary()
+    {
+        lock (_expectationsLock)
+        {
+            ResolvePendingChecks();
+        }
+
+        Dictionary<string, PluginRunSummary> plugins;
+        long watchedRequests;
+        lock (_countersLock)
+        {
+            plugins = _plugins
+                .OrderBy(p => p.Key, StringComparer.Ordinal)
+                .ToDictionary(
+                    p => p.Key,
+                    p => new PluginRunSummary
+                    {
+                        Faults = p.Value.Faults,
+                        Checks = p.Value.Checks,
+                        Violations = p.Value.Violations
+                    },
+                    StringComparer.Ordinal);
+            watchedRequests = _watchedRequests;
+        }
+        var checks = plugins.Values.Sum(p => p.Checks);
+        var violations = plugins.Values.Sum(p => p.Violations);
+        var verdict = GetVerdict(watchedRequests, checks, violations);
+
+        return new()
+        {
+            Verdict = verdict,
+            WatchedRequests = watchedRequests,
+            Faults = plugins.Values.Sum(p => p.Faults),
+            Checks = checks,
+            Violations = violations,
+            Plugins = plugins,
+            ExitCode = GetExitCode(verdict, FailOn)
+        };
+    }
+
+    internal static string GetVerdict(long watchedRequests, long checks, long violations) =>
+        violations > 0 ? RunVerdict.Violations
+        : watchedRequests == 0 ? RunVerdict.NoTraffic
+        : checks == 0 ? RunVerdict.NotVerified
+        : RunVerdict.Passed;
+
+    internal static int GetExitCode(string verdict, FailOn failOn) => verdict switch
+    {
+        RunVerdict.Violations when failOn.HasFlag(FailOn.Violations) => RunExitCodes.Violations,
+        RunVerdict.NoTraffic when failOn.HasFlag(FailOn.NoTraffic) => RunExitCodes.NoTraffic,
+        RunVerdict.NotVerified when failOn.HasFlag(FailOn.NotVerified) => RunExitCodes.NotVerified,
+        _ => 0
+    };
+
+    /// <summary>
+    /// Drops expectations that weren't resolved yet, without counting them as
+    /// passed or failed, for example because the state needed to verify them
+    /// was lost on restart.
+    /// </summary>
+    public void DiscardPendingChecks()
+    {
+        lock (_expectationsLock)
+        {
+            ResolvePendingChecks();
+            _pendingChecks.Clear();
+            // The next run monitors requests again
+            _monitoringStoppedAt = null;
+        }
+    }
+
+    // Call while holding _expectationsLock
+    private void ResolvePendingChecks()
+    {
+        var now = DateTime.UtcNow;
+        if (_monitoringStoppedAt < now)
+        {
+            now = _monitoringStoppedAt.Value;
+        }
+        // A request that arrived during the monitored interval can still
+        // violate the expectation until plugins checked it
+        var requestsReceivedAt = _requestsInCheck.Select(r => r.RequestReceivedAt).ToArray();
+        foreach (var (expectation, pending) in _pendingChecks
+            .Where(p => p.Value.Deadline() is var deadline && deadline <= now &&
+                !requestsReceivedAt.Any(receivedAt => receivedAt >= p.Value.MonitoredFrom && receivedAt < deadline))
+            .ToArray())
+        {
+            _ = _pendingChecks.Remove(expectation);
+            _passedExpectations.AddOrUpdate(expectation, pending.PluginName);
+            RecordCheck(pending.PluginName);
+        }
+    }
+
+    private sealed record PendingCheck(string PluginName, DateTime MonitoredFrom, Func<DateTime> Deadline);
+
+    // Times are compared as UTC. Convert local times that plugins pass.
+    private static DateTime ToUtc(DateTime value) =>
+        value.Kind == DateTimeKind.Local ? value.ToUniversalTime() : value;
+
+    private sealed class RequestChecks(RunRecorder recorder, DateTime requestReceivedAt) : IDisposable
+    {
+        public DateTime RequestReceivedAt { get; } = requestReceivedAt;
+
+        public void Dispose() => recorder.EndRequestChecks(this);
+    }
+
+    // Call while holding _countersLock
+    private PluginCounters GetCounters(string pluginName)
+    {
+        if (!_plugins.TryGetValue(pluginName, out var counters))
+        {
+            counters = new();
+            _plugins[pluginName] = counters;
+        }
+        return counters;
+    }
+
+    private sealed class PluginCounters
+    {
+        public long Faults;
+        public long Checks;
+        public long Violations;
+    }
+}
+
+static class RunSummaryFormatter
+{
+    public static string FormatText(RunSummary summary)
+    {
+        ArgumentNullException.ThrowIfNull(summary);
+
+        var sb = new System.Text.StringBuilder();
+        _ = sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"Run verdict: {summary.Verdict}");
+        _ = sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"  Watched requests: {summary.WatchedRequests}");
+        _ = sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"  Injected faults:  {summary.Faults}");
+        _ = sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"  Checks:           {summary.Checks}");
+        _ = sb.Append(System.Globalization.CultureInfo.InvariantCulture, $"  Violations:       {summary.Violations}");
+        var hint = GetHint(summary.Verdict);
+        if (hint is not null)
+        {
+            _ = sb.AppendLine().Append("  ").Append(hint);
+        }
+        return sb.ToString();
+    }
+
+    private static string? GetHint(string verdict) => verdict switch
+    {
+        RunVerdict.NoTraffic => "No requests matched the URLs to watch. Check that your app uses Dev Proxy and that urlsToWatch matches the URLs it calls.",
+        RunVerdict.NotVerified => "Dev Proxy intercepted requests but no plugin verified how your app handled them. Injected faults alone don't prove that your app handles them correctly.",
+        _ => null
+    };
+}

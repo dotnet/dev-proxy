@@ -38,6 +38,47 @@ public class StateManagerPidReuseTests
     }
 
     [Fact]
+    public async Task ReadRunSummary_KeepsSummaryForConcurrentStopCallers()
+    {
+        var path = StateManager.GetRunSummaryFilePath(Environment.ProcessId);
+        var state = new ProxyInstanceState { Pid = Environment.ProcessId, ProcessStartTime = StateManager.GetCurrentProcessStartTime() };
+        try
+        {
+            await StateManager.StoreRunSummaryAsync(new Proxy.RunRecorder().GetSummary());
+
+            Assert.NotNull(await StateManager.ReadRunSummaryAsync(state));
+            Assert.NotNull(await StateManager.ReadRunSummaryAsync(state));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(0, true)]
+    public void DeleteStaleRunSummaries_DeletesOnlyStaleSummariesOfExitedInstances(int ageMinutes, bool kept)
+    {
+        var pid = Random.Shared.Next(int.MaxValue / 2, int.MaxValue);
+        var path = StateManager.GetRunSummaryFilePath(pid);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        try
+        {
+            File.WriteAllText(path, "{}");
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow - TimeSpan.FromMinutes(ageMinutes));
+
+            StateManager.DeleteStaleRunSummaries(Path.GetDirectoryName(path)!);
+
+            Assert.Equal(kept, File.Exists(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void ProcessStartTime_RoundTripsThroughJson()
     {
         var startTime = new DateTimeOffset(2026, 1, 2, 3, 4, 5, 678, TimeSpan.Zero);

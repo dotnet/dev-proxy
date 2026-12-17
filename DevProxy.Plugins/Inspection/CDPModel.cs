@@ -265,6 +265,7 @@ public class Entry
             MessageType.Tip => "info",
             MessageType.Failed => "error",
             MessageType.Chaos => "error",
+            MessageType.Violation => "error",
             MessageType.Mocked => "info",
             MessageType.InterceptedResponse => "info",
             _ => "info"

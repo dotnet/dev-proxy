@@ -33,6 +33,7 @@ sealed class JsonConsoleFormatter : ConsoleFormatter
         [MessageType.Warning] = "warning",
         [MessageType.Mocked] = "mock",
         [MessageType.Failed] = "error",
+        [MessageType.Violation] = "violation",
         [MessageType.Tip] = "tip",
         [MessageType.Skipped] = "skip",
         [MessageType.Processed] = "processed",

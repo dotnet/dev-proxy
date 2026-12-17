@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
+using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Utils;
 using DevProxy.Commands;
 using DevProxy.Proxy;
@@ -68,7 +69,8 @@ static class ProxyHost
         ProcessEnvironment environment,
         HttpProxyEnvironment proxyEnvironment,
         SystemProxySession systemProxySession,
-        Action<IServiceCollection>? configureServices = null)
+        Action<IServiceCollection>? configureServices = null,
+        RunRecorder? runRecorder = null)
     {
         // Don't pass command-line args to WebApplication.CreateBuilder because:
         // 1. Dev Proxy uses System.CommandLine for CLI parsing, not ASP.NET Core's CommandLineConfigurationProvider
@@ -78,7 +80,7 @@ static class ProxyHost
         _ = builder.Configuration.ConfigureDevProxyConfig(options);
         try
         {
-            return BuildApplicationCore(builder, options, environment, proxyEnvironment, systemProxySession, configureServices);
+            return BuildApplicationCore(builder, options, environment, proxyEnvironment, systemProxySession, configureServices, runRecorder);
         }
         catch
         {
@@ -95,7 +97,8 @@ static class ProxyHost
         ProcessEnvironment environment,
         HttpProxyEnvironment proxyEnvironment,
         SystemProxySession systemProxySession,
-        Action<IServiceCollection>? configureServices = null)
+        Action<IServiceCollection>? configureServices = null,
+        RunRecorder? runRecorder = null)
     {
         environment.Apply(builder.Configuration, options.Env);
         var changedProxyVariables = proxyEnvironment.GetChangedVariables();
@@ -103,6 +106,10 @@ static class ProxyHost
         _ = builder.Logging.ConfigureDevProxyLogging(builder.Configuration, options);
         var allowedOrigins = ApiSecurity.GetAllowedOrigins(builder.Configuration);
         _ = builder.Services.AddSingleton(systemProxySession);
+        // Process-wide so that the run summary covers hot reloads
+        runRecorder ??= new();
+        _ = builder.Services.AddSingleton(runRecorder);
+        _ = builder.Services.AddSingleton<IRunRecorder>(runRecorder);
         _ = builder.Services.ConfigureDevProxyServices(builder.Configuration, options, allowedOrigins);
         configureServices?.Invoke(builder.Services);
 

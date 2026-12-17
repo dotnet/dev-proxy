@@ -162,6 +162,45 @@ Plugin-specific override:
 | `installCert` | `true` (`false` when `CI` is set) | `--install-cert` | Install and trust the root certificate |
 | — | off | `--detach` | Run in detached (background) mode |
 | — | `text` | `--output` | Output format: `text` or `json` |
+| — | — | `--fail-on` | Exit with a non-zero code for these run verdicts: `violations`, `no-traffic`, `not-verified`. Repeat or comma-separate values |
+
+## Run Verdict
+
+When Dev Proxy stops, it prints a run summary. The summary separates what Dev Proxy did from what it found:
+
+- **Watched requests**: requests that matched `urlsToWatch`
+- **Injected faults**: errors, throttling and latency that plugins like `GenericRandomErrorPlugin`, `RateLimitingPlugin` and `LatencyPlugin` simulated. Faults are expected and don't fail the run
+- **Checks**: times a plugin like `RetryAfterPlugin` verified how your app behaved. A `Retry-After` period that hadn't ended when Dev Proxy stopped or reloaded its configuration isn't counted as a check
+- **Violations**: checks your app failed, for example retrying before the `Retry-After` period ended. Requests your app sent before it received the throttling response don't count. Throttling announced inside a Microsoft Graph `$batch` response isn't checked. Logged with the `violation` message type
+
+The verdict is the first that applies:
+
+| Verdict | When | Exit code with `--fail-on` |
+|---------|------|----------------------------|
+| `violations` | At least one check failed | `3` (`--fail-on violations`) |
+| `no-traffic` | No request matched `urlsToWatch` | `4` (`--fail-on no-traffic`) |
+| `not-verified` | Requests were watched but no plugin checked them | `5` (`--fail-on not-verified`) |
+| `passed` | At least one check passed and none failed | `0` |
+
+Without `--fail-on`, the verdict doesn't change the exit code. In a pipeline, use `--fail-on violations,no-traffic,not-verified` so that a run that didn't verify anything doesn't pass silently.
+
+With `--output json`, the summary is a JSONL record:
+
+```json
+{"type":"summary","data":{"verdict":"violations","watchedRequests":4,"faults":1,"checks":2,"violations":2,"plugins":{"RateLimitingPlugin":{"faults":1,"checks":0,"violations":0},"RetryAfterPlugin":{"faults":0,"checks":2,"violations":2}},"exitCode":3},"timestamp":"2026-03-05T14:22:42.0000000Z"}
+```
+
+`devproxy stop` includes the summary of each instance it stops in its output and exits with the summary's exit code. `GET /proxy/summary` returns the summary while Dev Proxy runs.
+
+Put `RetryAfterPlugin` first in the plugins list. It checks for early retries when a request arrives, so a plugin before it, such as `LatencyPlugin`, can delay a request that the client then cancels, or fail it, before `RetryAfterPlugin` sees it. The early retry goes unnoticed and the verdict can report a false pass.
+
+Dev Proxy also can't check an early retry when your app cancels it while sending the request body. Dev Proxy drops the request before any plugin sees it, so the verdict can report a pass.
+
+The same applies to an early retry whose request body takes more than 5 minutes after the `Retry-After` period ends to upload. By the time plugins check the request, `RetryAfterPlugin` no longer tracks that period, so the verdict can report a pass.
+
+Dev Proxy starts tracking a `Retry-After` period only after it has written the whole throttled response. If your app reads `Retry-After` from the headers of a large injected `429` response, stops the download and retries right away, Dev Proxy counts the retry as another fault, not a violation, so the verdict can report a pass.
+
+`devproxy config validate` and startup warn about plugin orders that keep plugins from checking or reporting: `RetryAfterPlugin` that isn't the first enabled plugin, or a reporter before a plugin that produces a report.
 
 ## API Authentication and Binding
 
@@ -278,7 +317,7 @@ devproxy --detach --config-file .devproxy/devproxyrc.json
 | `devproxy status` | Show all running instances |
 | `devproxy status --pid 6456` | Show status of a specific instance |
 | `devproxy stop` | Stop all running instances |
-| `devproxy stop --pid 6456` | Stop a specific instance |
+| `devproxy stop --pid 6456` | Stop a specific instance and print its run summary |
 | `devproxy stop --force` | Forcefully terminate all instances |
 
 ### Log Files
