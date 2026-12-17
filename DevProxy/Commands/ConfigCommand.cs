@@ -674,7 +674,11 @@ sealed class ConfigCommand : Command
     internal static string ToDisplayPath(string path)
     {
         var displayPath = path.Replace('\\', '/');
-        return displayPath.Contains(' ', StringComparison.Ordinal) ? $"\"{displayPath}\"" : displayPath;
+        // Quote paths with characters that shells interpret, so that commands
+        // that include them can be copied and run as-is
+        return displayPath.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' or '/' or ':' or '~' or '+' or '@' or ',' or '=')
+            ? displayPath
+            : $"\"{displayPath}\"";
     }
 
     /// <summary>

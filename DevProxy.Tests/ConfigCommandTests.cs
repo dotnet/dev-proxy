@@ -213,6 +213,14 @@ public sealed class ConfigCommandTests : IDisposable
         Assert.Equal("This project has a Dev Proxy config at .devproxy/devproxyrc.json. To start Dev Proxy with it, run `devproxy --config-file .devproxy/devproxyrc.json`.", instruction);
     }
 
+    [Theory]
+    [InlineData(".devproxy/devproxyrc.json", ".devproxy/devproxyrc.json")]
+    [InlineData("it's/devproxyrc.json", "\"it's/devproxyrc.json\"")]
+    [InlineData("a&b/devproxyrc.json", "\"a&b/devproxyrc.json\"")]
+    [InlineData("my configs/devproxyrc.json", "\"my configs/devproxyrc.json\"")]
+    public void ToDisplayPath_QuotesPathsWithShellCharacters(string path, string expected) =>
+        Assert.Equal(expected, ConfigCommand.ToDisplayPath(path));
+
     [Fact]
     public void GetRunInstruction_MultipleConfigs_ListsEachCommand()
     {
