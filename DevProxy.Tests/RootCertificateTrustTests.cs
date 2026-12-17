@@ -10,16 +10,14 @@ namespace DevProxy.Tests;
 
 public sealed class RootCertificateTrustTests
 {
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void PromptForTrust_JsonOutput_WritesNothingToStdout(bool isNonInteractive)
+    [Fact]
+    public void PromptForTrust_JsonOutput_WritesNothingToStdout()
     {
         using var stdout = new StringWriter();
         using var stderr = new StringWriter();
         using var input = new StringReader("y\n");
 
-        _ = RootCertificateTrust.PromptForTrust(OutputFormat.Json, stdout, stderr, input, isNonInteractive);
+        _ = RootCertificateTrust.PromptForTrust(OutputFormat.Json, stdout, stderr, input);
 
         Assert.Empty(stdout.ToString());
         Assert.Contains("self-signed certificate", stderr.ToString(), StringComparison.Ordinal);
@@ -32,7 +30,7 @@ public sealed class RootCertificateTrustTests
         using var stderr = new StringWriter();
         using var input = new StringReader(" n \n");
 
-        var answer = RootCertificateTrust.PromptForTrust(OutputFormat.Json, stdout, stderr, input, isNonInteractive: false);
+        var answer = RootCertificateTrust.PromptForTrust(OutputFormat.Json, stdout, stderr, input);
 
         Assert.Equal("n", answer);
         Assert.Empty(stdout.ToString());
@@ -46,7 +44,7 @@ public sealed class RootCertificateTrustTests
         using var stderr = new StringWriter();
         using var input = new StringReader("y\n");
 
-        var answer = RootCertificateTrust.PromptForTrust(OutputFormat.Text, stdout, stderr, input, isNonInteractive: false);
+        var answer = RootCertificateTrust.PromptForTrust(OutputFormat.Text, stdout, stderr, input);
 
         Assert.Equal("y", answer);
         Assert.Empty(stderr.ToString());
@@ -55,15 +53,39 @@ public sealed class RootCertificateTrustTests
     }
 
     [Fact]
-    public void PromptForTrust_NonInteractive_DefaultsToTrustWithoutReadingInput()
+    public void GetFirstRunAnswer_Unattended_TrustsWithoutPrompting()
+    {
+        // Unattended runs only reach the trust step when installCert was set explicitly.
+        var answer = RootCertificateTrust.GetFirstRunAnswer(isUnattended: true, canPrompt: false, () => throw new InvalidOperationException("Prompted"));
+
+        Assert.Equal("y", answer);
+    }
+
+    [Fact]
+    public void GetFirstRunAnswer_CantPrompt_ReturnsNoAnswer()
+    {
+        var answer = RootCertificateTrust.GetFirstRunAnswer(isUnattended: false, canPrompt: false, () => throw new InvalidOperationException("Prompted"));
+
+        Assert.Null(answer);
+    }
+
+    [Fact]
+    public void GetFirstRunAnswer_Interactive_ReturnsPromptAnswer()
+    {
+        var answer = RootCertificateTrust.GetFirstRunAnswer(isUnattended: false, canPrompt: true, () => "n");
+
+        Assert.Equal("n", answer);
+    }
+
+    [Fact]
+    public void PromptForTrust_EndOfInput_ReturnsNoAnswer()
     {
         using var stdout = new StringWriter();
         using var stderr = new StringWriter();
-        using var input = new StringReader("n\n");
+        using var input = new StringReader("");
 
-        var answer = RootCertificateTrust.PromptForTrust(OutputFormat.Text, stdout, stderr, input, isNonInteractive: true);
+        var answer = RootCertificateTrust.PromptForTrust(OutputFormat.Text, stdout, stderr, input);
 
-        Assert.Equal("y", answer);
-        Assert.DoesNotContain("(Y/n)", stdout.ToString(), StringComparison.Ordinal);
+        Assert.Null(answer);
     }
 }

@@ -34,7 +34,10 @@ internal sealed class StopCommand : Command
                 JSON output: one result event per outcome, with pid, status, message and,
                 when applicable, hint. Status is one of: notRunning, stopped, stopTimeout,
                 failed, forceStopped, alreadyStopped, refused, systemProxyRestored,
-                staleRecordRemoved.
+                staleRecordRemoved. A stopped event includes the run summary (verdict and
+                counts) in summary.
+
+                Exits with the exit code the stopped instance's --fail-on maps its verdict to.
                 """)
     {
         _logger = logger;
@@ -174,6 +177,7 @@ internal sealed class StopCommand : Command
 
             if (response.IsSuccessStatusCode || response.StatusCode == System.Net.HttpStatusCode.Accepted)
             {
+                var summary = await ReadRunSummaryAsync(response, cancellationToken);
                 reporter.Progress($"Stopping Dev Proxy (PID: {state.Pid})...");
 
                 // Wait for process to exit
@@ -192,6 +196,10 @@ internal sealed class StopCommand : Command
                     return 1;
                 }
 
+                // Prefer the summary the instance stored after it finished in-flight
+                // requests, which can still record violations after the stop request
+                summary = await StateManager.ReadRunSummaryAsync(state, cancellationToken) ?? summary;
+
                 // The instance deletes its own state once it has removed the system proxy.
                 // A system-proxy record it kept marks a registration it couldn't remove,
                 // so leave it for orphan recovery.
@@ -200,13 +208,14 @@ internal sealed class StopCommand : Command
                 {
                     reporter.Report(state.Pid, "stopped",
                         $"Dev Proxy (PID: {state.Pid}) stopped, but it couldn't remove the system proxy.",
-                        "Run devproxy stop to restore the system proxy.");
-                    return 0;
+                        "Run devproxy stop to restore the system proxy.",
+                        summary);
+                    return summary?.ExitCode ?? 0;
                 }
 
                 await StateManager.DeleteStateAsync(state, cancellationToken);
-                reporter.Report(state.Pid, "stopped", $"Dev Proxy (PID: {state.Pid}) stopped.");
-                return 0;
+                reporter.Report(state.Pid, "stopped", $"Dev Proxy (PID: {state.Pid}) stopped.", summary: summary);
+                return summary?.ExitCode ?? 0;
             }
 
             reporter.Report(state.Pid, "failed", $"Failed to stop Dev Proxy (PID: {state.Pid}): {response.StatusCode}", forceHint);
@@ -221,6 +230,22 @@ internal sealed class StopCommand : Command
         {
             reporter.Report(state.Pid, "failed", $"Timeout waiting for Dev Proxy (PID: {state.Pid}) to respond.", forceHint);
             return 1;
+        }
+    }
+
+    // Instances from versions without run summaries return an empty body
+    private static async Task<RunSummary?> ReadRunSummaryAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            return string.IsNullOrWhiteSpace(body)
+                ? null
+                : JsonSerializer.Deserialize<RunSummary>(body, ProxyUtils.JsonSerializerOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 
@@ -341,11 +366,11 @@ internal sealed class StopCommand : Command
             }
         }
 
-        public void Report(int? pid, string status, string message, string? hint = null)
+        public void Report(int? pid, string status, string message, string? hint = null, RunSummary? summary = null)
         {
             if (outputFormat == OutputFormat.Json)
             {
-                logger.LogStructuredOutput(JsonSerializer.Serialize(new { pid, status, message, hint }, ProxyUtils.JsonSerializerOptions));
+                logger.LogStructuredOutput(JsonSerializer.Serialize(new { pid, status, message, hint, summary }, ProxyUtils.JsonSerializerOptions));
                 return;
             }
 
@@ -353,6 +378,10 @@ internal sealed class StopCommand : Command
             if (hint is not null)
             {
                 Console.WriteLine(hint);
+            }
+            if (summary is not null)
+            {
+                Console.WriteLine(RunSummaryFormatter.FormatText(summary));
             }
         }
     }

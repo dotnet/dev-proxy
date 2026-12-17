@@ -11,6 +11,26 @@ namespace DevProxy.Tests;
 
 public class DevProxyCommandTests
 {
+    [Theory]
+    [InlineData(0, 0, 0, false)]
+    [InlineData(1, 0, 0, true)]
+    [InlineData(1, 0, 1, true)]
+    [InlineData(1, 1, 1, false)]
+    public void GetPluginStartupError_RequiresUrlsAndLoadedPluginsOnlyWhenPluginsAreEnabled(int enabledPluginDeclarations, int registeredPlugins, int urlsToWatch, bool fails)
+    {
+        var error = DevProxyCommand.GetPluginStartupError(enabledPluginDeclarations, registeredPlugins, urlsToWatch);
+
+        Assert.Equal(fails, error is not null);
+    }
+
+    [Fact]
+    public void GetPluginStartupError_EnabledPluginWithoutUrls_ReportsUrls()
+    {
+        var error = DevProxyCommand.GetPluginStartupError(1, 0, 0);
+
+        Assert.Contains("URLs to watch", error, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ApplyDiscoverOption_True_EnablesRecording()
     {

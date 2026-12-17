@@ -45,6 +45,7 @@ internal sealed class PluginPipeline
     private readonly ILogger _logger;
     private readonly Dictionary<string, object> _globalData;
     private readonly HostWatchList _hosts;
+    private readonly IRunRecorder? _runRecorder;
     private readonly ConcurrentDictionary<string, Dictionary<string, object>> _sessionData = new(StringComparer.Ordinal);
 
     public PluginPipeline(
@@ -52,7 +53,8 @@ internal sealed class PluginPipeline
         ISet<UrlToWatch> urlsToWatch,
         IProxyConfiguration config,
         Dictionary<string, object> globalData,
-        ILogger logger)
+        ILogger logger,
+        IRunRecorder? runRecorder = null)
     {
         ArgumentNullException.ThrowIfNull(plugins);
         ArgumentNullException.ThrowIfNull(urlsToWatch);
@@ -65,6 +67,7 @@ internal sealed class PluginPipeline
         _config = config;
         _globalData = globalData;
         _logger = logger;
+        _runRecorder = runRecorder;
         _hosts = HostWatchList.FromUrls(urlsToWatch);
     }
 
@@ -73,6 +76,15 @@ internal sealed class PluginPipeline
     /// non-watched host is blind-tunnelled byte-for-byte.
     /// </summary>
     public bool IsProxiedHost(string host) => _hosts.IsWatched(host);
+
+    /// <summary>
+    /// Keeps expectations pending until plugins checked the request that
+    /// arrived at <paramref name="requestReceivedAt"/>. Call it before
+    /// buffering the request body, so that a request that arrived before a
+    /// deadline can still violate the expectation while its body uploads.
+    /// </summary>
+    public IDisposable? BeginRequestChecks(Uri requestUri, DateTime requestReceivedAt) =>
+        IsProxiedHost(requestUri.Host) ? _runRecorder?.BeginRequestChecks(requestReceivedAt) : null;
 
     public async Task<RequestPhase> RunRequestAsync(CanonicalProxySession session, CancellationToken ct)
     {
@@ -88,6 +100,7 @@ internal sealed class PluginPipeline
         {
             SessionData = sessionData,
             GlobalData = _globalData,
+            RequestReceivedAt = session.RequestReceivedAt,
         };
 
         if (!args.HasRequestUrlMatch(_urlsToWatch))
@@ -96,6 +109,7 @@ internal sealed class PluginPipeline
             return RequestPhase.NotWatched;
         }
 
+        _runRecorder?.RecordWatchedRequest();
         var loggingContext = new LoggingContext(session);
 
         // Open the requestId scope for the whole request phase so that plugin logs
@@ -140,19 +154,18 @@ internal sealed class PluginPipeline
         => RunResponseCoreAsync(session, betweenPhases: null, ct);
 
     /// <summary>
-    /// Runs the response lifecycle for a streamed (chunked) response. Identical to
-    /// <see cref="RunResponseAsync"/> except <paramref name="betweenPhases"/> — which
-    /// writes the response head and pumps the body to the client — runs AFTER
-    /// <c>BeforeResponse</c> (so plugins can mutate status/headers before they go on the
-    /// wire) and BEFORE <c>AfterResponse</c> (so read-only inspectors see the accumulated
+    /// Runs the response lifecycle for a response that Dev Proxy writes to the client.
+    /// <paramref name="writeResponse"/> — which writes the response to the client — runs
+    /// AFTER <c>BeforeResponse</c> (so plugins can mutate status/headers before they go on
+    /// the wire) and BEFORE <c>AfterResponse</c> (so read-only inspectors see a streamed
     /// body, and observe the response only after it has been delivered — matching the
     /// Titanium engine's "after the response is sent" semantics).
     /// </summary>
-    public Task RunStreamingResponseAsync(
-        CanonicalProxySession session, Func<CancellationToken, Task> betweenPhases, CancellationToken ct)
+    public Task RunResponseAsync(
+        CanonicalProxySession session, Func<CancellationToken, Task> writeResponse, CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(betweenPhases);
-        return RunResponseCoreAsync(session, betweenPhases, ct);
+        ArgumentNullException.ThrowIfNull(writeResponse);
+        return RunResponseCoreAsync(session, writeResponse, ct);
     }
 
     private async Task RunResponseCoreAsync(
@@ -198,7 +211,7 @@ internal sealed class PluginPipeline
 
                     if (betweenPhases is not null)
                     {
-                        // Streamed response: write the head + pump the body to the client now.
+                        // Write the response to the client now.
                         await betweenPhases(ct).ConfigureAwait(false);
                     }
 

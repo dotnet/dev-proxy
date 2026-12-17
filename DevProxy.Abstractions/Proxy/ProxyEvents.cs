@@ -30,6 +30,12 @@ public class ProxyRequestArgs(IProxySession proxySession, ResponseState response
     public ResponseState ResponseState { get; } = responseState ??
         throw new ArgumentNullException(nameof(responseState));
 
+    /// <summary>
+    /// UTC time when Dev Proxy received the request, before any plugin,
+    /// such as one that simulates latency, delayed it.
+    /// </summary>
+    public DateTime RequestReceivedAt { get; init; } = DateTime.UtcNow;
+
     public bool ShouldExecute(ISet<UrlToWatch> watchedUrls) =>
         !ResponseState.HasBeenSet
         && HasRequestUrlMatch(watchedUrls);

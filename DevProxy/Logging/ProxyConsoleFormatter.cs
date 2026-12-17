@@ -51,6 +51,7 @@ sealed class ProxyConsoleFormatter : ConsoleFormatter
         [MessageType.Warning] = "warn",
         [MessageType.Mocked] = "mock",
         [MessageType.Failed] = "fail",
+        [MessageType.Violation] = "viol",
         [MessageType.Tip] = "tip",
         [MessageType.Skipped] = "skip",
         [MessageType.Processed] = "proc",
@@ -67,6 +68,7 @@ sealed class ProxyConsoleFormatter : ConsoleFormatter
         [MessageType.Warning] = (ConsoleColor.DarkYellow, Console.ForegroundColor),
         [MessageType.Mocked] = (ConsoleColor.DarkMagenta, Console.ForegroundColor),
         [MessageType.Failed] = (ConsoleColor.DarkRed, Console.ForegroundColor),
+        [MessageType.Violation] = (ConsoleColor.DarkRed, Console.ForegroundColor),
         [MessageType.Tip] = (ConsoleColor.DarkBlue, Console.ForegroundColor),
         [MessageType.Timestamp] = (Console.BackgroundColor, ConsoleColor.Gray)
     };

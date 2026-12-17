@@ -289,6 +289,28 @@ internal sealed class ProxyConnectionHandler(
             return false;
         }
 
+        var requestReceivedAt = reader.HeadReceivedAt;
+        var requestChecks = pipeline.BeginRequestChecks(requestUri, requestReceivedAt);
+        try
+        {
+            return await ExchangeCoreAsync(reader, clientStream, head, absoluteUrl, requestUri, requestReceivedAt, requestChecks, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            requestChecks?.Dispose();
+        }
+    }
+
+    private async Task<bool> ExchangeCoreAsync(
+        Http1ConnectionReader reader,
+        Stream clientStream,
+        ParsedRequestHead head,
+        string absoluteUrl,
+        Uri requestUri,
+        DateTime requestReceivedAt,
+        IDisposable? requestChecks,
+        CancellationToken ct)
+    {
         var framing = Http1RequestReader.DetectBodyFraming(head.Headers);
         if (framing is RequestBodyFraming.Conflicting or RequestBodyFraming.Invalid)
         {
@@ -354,7 +376,10 @@ internal sealed class ProxyConnectionHandler(
             Guid.NewGuid().ToString("n"),
             request,
             processId: null,
-            requestId: Interlocked.Increment(ref _requestCounter));
+            requestId: Interlocked.Increment(ref _requestCounter))
+        {
+            RequestReceivedAt = requestReceivedAt
+        };
 
         RequestPhase phase;
         try
@@ -373,14 +398,16 @@ internal sealed class ProxyConnectionHandler(
             await WriteErrorAsync(clientStream, HttpStatusCode.BadGateway, "Plugin pipeline error", ct).ConfigureAwait(false);
             return false;
         }
+        // Plugins checked the request, so expectations no longer wait for it
+        requestChecks?.Dispose();
 
         // Mocked: a plugin produced the response during the request phase. Skip the
         // upstream forward, but still run the response pipeline so reporters/loggers
         // observe the mock and the console formatter flushes its buffered request log.
         if (phase == RequestPhase.Mocked)
         {
-            await pipeline.RunResponseAsync(session, ct).ConfigureAwait(false);
-            await ResponseWriter.WriteAsync(clientStream, session.MutableResponse!, keepAlive, head.Method, ct).ConfigureAwait(false);
+            await pipeline.RunResponseAsync(session, innerCt =>
+                ResponseWriter.WriteAsync(clientStream, session.MutableResponse!, keepAlive, head.Method, innerCt), ct).ConfigureAwait(false);
             return keepAlive;
         }
 
@@ -466,9 +493,8 @@ internal sealed class ProxyConnectionHandler(
                 {
                     session.SetOriginResponse(new MutableHttpResponse(
                         HttpStatusCode.BadGateway, HttpVersion.Version11, new HeaderCollection(), ReadOnlyMemory<byte>.Empty));
-                    await pipeline.RunResponseAsync(session, ct).ConfigureAwait(false);
-                    await ResponseWriter.WriteAsync(
-                        clientStream, session.MutableResponse!, keepAlive: false, head.Method, ct).ConfigureAwait(false);
+                    await pipeline.RunResponseAsync(session, innerCt =>
+                        ResponseWriter.WriteAsync(clientStream, session.MutableResponse!, keepAlive: false, head.Method, innerCt), ct).ConfigureAwait(false);
                 }
                 else
                 {
@@ -515,8 +541,8 @@ internal sealed class ProxyConnectionHandler(
             if (phase == RequestPhase.Watched)
             {
                 session.SetOriginResponse(origin.Response);
-                await pipeline.RunResponseAsync(session, ct).ConfigureAwait(false);
-                await ResponseWriter.WriteAsync(clientStream, session.MutableResponse!, keepAlive, head.Method, ct).ConfigureAwait(false);
+                await pipeline.RunResponseAsync(session, innerCt =>
+                    ResponseWriter.WriteAsync(clientStream, session.MutableResponse!, keepAlive, head.Method, innerCt), ct).ConfigureAwait(false);
             }
             else
             {
@@ -595,7 +621,7 @@ internal sealed class ProxyConnectionHandler(
         if (phase == RequestPhase.Watched)
         {
             session.SetOriginResponse(origin.Response);
-            await pipeline.RunStreamingResponseAsync(session, async innerCt =>
+            await pipeline.RunResponseAsync(session, async innerCt =>
             {
                 var (accumulated, truncated) = await StreamingResponseWriter.WriteAsync(
                     clientStream, session.MutableResponse!, origin.BodyStream!, keepAlive, accumulateCap, innerCt)

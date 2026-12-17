@@ -3,6 +3,7 @@
 // See the LICENSE file in the project root for more information.
 
 using DevProxy;
+using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Utils;
 using DevProxy.Commands;
 using DevProxy.Proxy;
@@ -82,12 +83,7 @@ static async Task<int> StartDetachedProcessAsync(string[] args)
     StateManager.CleanupOldLogs();
 
     // Build the arguments for the daemon process
-    // Replace --detach/-d with --_internal-daemon. Prepend it so that a trailing
-    // option missing its value (like a bare --report-dir) doesn't consume it.
-    var daemonArgs = args
-        .Where(a => a is not "--detach" and not "-d")
-        .Prepend(DevProxyCommand.InternalDaemonOptionName)
-        .ToArray();
+    var daemonArgs = DevProxyCommand.BuildDaemonArgs(args, Console.IsInputRedirected);
 
     var executablePath = Environment.ProcessPath;
     if (string.IsNullOrEmpty(executablePath))
@@ -173,9 +169,6 @@ static async Task<int> StartDetachedProcessAsync(string[] args)
             if (state is { Port: > 0 } && !string.IsNullOrEmpty(state.ApiUrl) && !state.ApiUrl.EndsWith(":0", StringComparison.Ordinal))
             {
                 var proxyUrl = state.ProxyUrl;
-                var token = ApiSecurity.ShouldDisplayTokenFor(state) ?
-                    (await File.ReadAllTextAsync(ApiSecurity.GetTokenFilePath(state.Pid))).Trim() : null;
-
                 await DevProxy.Logging.SystemProxyRecoveryEcho.WriteAsync(await ReadDaemonLogAsync(process.Id), isJsonOutput, Console.Out, Console.Error);
 
                 if (isJsonOutput)
@@ -185,28 +178,20 @@ static async Task<int> StartDetachedProcessAsync(string[] args)
                         state.Pid,
                         ProxyUrl = proxyUrl,
                         state.ApiUrl,
-                        Token = token,
                         state.LogFile
                     }));
+                    await Console.Out.WriteLineAsync(FormatJsonLogEntry("info", $"Get the API token with devproxy api token --pid {state.Pid}."));
                 }
                 else
                 {
-                    var showToken = token is not null;
                     await Console.Out.WriteLineAsync("Dev Proxy started in background.");
                     await Console.Out.WriteLineAsync();
                     await Console.Out.WriteLineAsync($"  PID:       {state.Pid}");
                     await Console.Out.WriteLineAsync($"  Proxy URL: {proxyUrl}");
                     await Console.Out.WriteLineAsync($"  API URL:   {state.ApiUrl}");
-                    if (showToken)
-                    {
-                        await Console.Out.WriteLineAsync($"  API token: {token}");
-                    }
                     await Console.Out.WriteLineAsync($"  Log file:  {state.LogFile}");
                     await Console.Out.WriteLineAsync();
-                    if (!showToken)
-                    {
-                        await Console.Out.WriteLineAsync($"Use 'devproxy api token --pid {state.Pid}' to get the API token.");
-                    }
+                    await Console.Out.WriteLineAsync($"Use 'devproxy api token --pid {state.Pid}' to get the API token.");
                     await Console.Out.WriteLineAsync("Use 'devproxy status' to check status.");
                     await Console.Out.WriteLineAsync("Use 'devproxy logs' to view logs.");
                     await Console.Out.WriteLineAsync("Use 'devproxy stop' to stop.");
@@ -294,7 +279,9 @@ static async Task<int> StartDetachedProcessAsync(string[] args)
 /// Formats a result entry matching the JSONL envelope produced by JsonConsoleFormatter:
 /// {"type":"result","data":{...},"timestamp":"..."}
 /// </summary>
-static string FormatJsonResultEntry(object data)
+static string FormatJsonResultEntry(object data) => FormatJsonEntry("result", data);
+
+static string FormatJsonEntry(string type, object data)
 {
 #pragma warning disable CA1869 // Called at most once per process lifetime
     var jsonlOptions = new JsonSerializerOptions
@@ -305,7 +292,7 @@ static string FormatJsonResultEntry(object data)
 #pragma warning restore CA1869
     var entry = new
     {
-        type = "result",
+        type,
         data = JsonSerializer.SerializeToElement(data, jsonlOptions),
         timestamp = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture)
     };
@@ -358,6 +345,18 @@ static bool IsJsonObject(string line)
     }
 }
 
+static async Task StoreRunSummaryAsync(RunSummary summary)
+{
+    try
+    {
+        await StateManager.StoreRunSummaryAsync(summary);
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        await Console.Error.WriteLineAsync($"Failed to store the run summary: {ex.Message}");
+    }
+}
+
 static async Task<string?> ReadDaemonLogAsync(int pid)
 {
     try
@@ -378,11 +377,14 @@ static async Task<string?> ReadDaemonLogAsync(int pid)
     }
 }
 
-static async Task<int> RunProxyAsync(string[] args, DevProxyConfigOptions options, HttpProxyEnvironment proxyEnvironment, SystemProxySession systemProxySession)
+static async Task<int> RunProxyAsync(string[] args, DevProxyConfigOptions options, HttpProxyEnvironment proxyEnvironment, SystemProxySession systemProxySession, RunRecorder runRecorder)
 {
     // Keep overrides through host shutdown, but restore inherited values before a hot reload.
     using var environment = new ProcessEnvironment();
-    var app = BuildApplication(options, environment, proxyEnvironment, systemProxySession);
+    var app = BuildApplication(options, environment, proxyEnvironment, systemProxySession, runRecorder: runRecorder);
+    // Dev Proxy doesn't accept new requests once the host starts stopping,
+    // so it can't verify expectations after that
+    using var stopMonitoring = app.Lifetime.ApplicationStopping.Register(runRecorder.StopMonitoring);
     try
     {
         var devProxyCommand = app.Services.GetRequiredService<DevProxyCommand>();
@@ -429,17 +431,26 @@ int exitCode;
 bool shouldRestart;
 var proxyEnvironment = new HttpProxyEnvironment();
 var systemProxySession = new SystemProxySession();
+// Created once so that the run summary covers hot reloads
+var runRecorder = new RunRecorder();
+if (DevProxyCommand.IsRootCommand)
+{
+    StateManager.DeleteRunSummary(Environment.ProcessId);
+}
 do
 {
     try
     {
         // Reset the restart flag before each run
         ConfigFileWatcher.Reset();
+        // Throttling state doesn't survive a restart, so Dev Proxy can't
+        // verify expectations from the previous run anymore
+        runRecorder.DiscardPendingChecks();
         systemProxySession.BeginRun();
         // RunProxyAsync only returns after the host has fully stopped, so it's safe
         // to start a new instance. On a restart, the system proxy stays registered
         // and the next run only updates it if the endpoint changed.
-        exitCode = await RunProxyAsync(args, options, proxyEnvironment, systemProxySession);
+        exitCode = await RunProxyAsync(args, options, proxyEnvironment, systemProxySession, runRecorder);
 
         shouldRestart = ConfigFileWatcher.IsRestarting;
     }
@@ -451,6 +462,24 @@ do
         shouldRestart = false;
     }
 } while (shouldRestart);
+
+if (DevProxyCommand.IsRootCommand && runRecorder.Started)
+{
+    var summary = runRecorder.GetSummary();
+    if (runRecorder.StopRequested)
+    {
+        // Lets devproxy stop report the summary that includes requests that
+        // were still in flight when it asked the instance to stop
+        await StoreRunSummaryAsync(summary);
+    }
+    await Console.Out.WriteLineAsync(runRecorder.Output == OutputFormat.Json
+        ? FormatJsonEntry("summary", summary)
+        : RunSummaryFormatter.FormatText(summary));
+    if (exitCode == 0)
+    {
+        exitCode = summary.ExitCode;
+    }
+}
 
 // Don't leave the system proxy pointing at Dev Proxy when a restart failed.
 var systemProxyReleased = systemProxySession.Release(new SystemProxyManager(NullLogger<SystemProxyManager>.Instance));

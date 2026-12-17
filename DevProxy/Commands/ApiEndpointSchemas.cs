@@ -59,7 +59,12 @@ static class ApiEndpointSchemas
         ("POST", "/proxy/stopProxy") => new()
         {
             Responses = Responses(
-                ("202", Response("Shutdown accepted; Dev Proxy stops asynchronously")))
+                ("202", Response("Shutdown accepted; Dev Proxy stops asynchronously. The body contains the run summary at the time of the request", JsonContentType, RunSummarySchema())))
+        },
+        ("GET", "/proxy/summary") => new()
+        {
+            Responses = Responses(
+                ("200", Response("Run summary so far", JsonContentType, RunSummarySchema())))
         },
         ("POST", "/proxy/jwtToken") => new()
         {
@@ -128,6 +133,52 @@ static class ApiEndpointSchemas
                 ("404", Response("Dev Proxy isn't running in detached mode, or the log file wasn't found", "text/plain", new JsonObject { ["type"] = "string" })))
         },
         _ => null
+    };
+
+    private static JsonObject CountSchema(string description) => new()
+    {
+        ["type"] = "integer",
+        ["minimum"] = 0,
+        ["description"] = description
+    };
+
+    private static JsonObject RunSummarySchema() => new()
+    {
+        ["type"] = "object",
+        ["properties"] = new JsonObject
+        {
+            ["verdict"] = new JsonObject
+            {
+                ["type"] = "string",
+                ["enum"] = new JsonArray("passed", "violations", "no-traffic", "not-verified"),
+                ["description"] = "passed: plugins checked how the app handled requests and found no violations. violations: the app didn't handle a simulated condition correctly. no-traffic: no request matched the URLs to watch. not-verified: Dev Proxy intercepted requests but no plugin checked how the app handled them"
+            },
+            ["watchedRequests"] = CountSchema("Requests that matched the URLs to watch"),
+            ["faults"] = CountSchema("Faults Dev Proxy injected on purpose, like errors, throttling and latency"),
+            ["checks"] = CountSchema("Checks of how the app handled a simulated condition, including failed checks"),
+            ["violations"] = CountSchema("Checks the app failed"),
+            ["plugins"] = new JsonObject
+            {
+                ["type"] = "object",
+                ["description"] = "Counts per plugin name",
+                ["additionalProperties"] = new JsonObject
+                {
+                    ["type"] = "object",
+                    ["properties"] = new JsonObject
+                    {
+                        ["faults"] = new JsonObject { ["type"] = "integer" },
+                        ["checks"] = new JsonObject { ["type"] = "integer" },
+                        ["violations"] = new JsonObject { ["type"] = "integer" }
+                    }
+                }
+            },
+            ["exitCode"] = new JsonObject
+            {
+                ["type"] = "integer",
+                ["description"] = "Exit code Dev Proxy exits with for this verdict, given --fail-on. 0 when --fail-on isn't set or doesn't match the verdict"
+            }
+        },
+        ["required"] = new JsonArray("verdict", "watchedRequests", "faults", "checks", "violations", "plugins", "exitCode")
     };
 
     private static JsonObject ProxyInfoSchema() => new()

@@ -28,6 +28,7 @@ public abstract class ExecutionSummaryPluginReportBase : IJsonReport
     {
         MessageType.Chaos => "Requests with chaos",
         MessageType.Failed => "Failures",
+        MessageType.Violation => "Violations",
         MessageType.InterceptedRequest => RequestsInterceptedMessage,
         MessageType.Mocked => "Requests mocked",
         MessageType.Normal => "Information",

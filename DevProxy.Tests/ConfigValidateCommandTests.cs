@@ -27,12 +27,12 @@ public sealed class ConfigValidateCommandTests : IDisposable
 
         var exitCode = await ConfigCommand.ValidateConfigCoreAsync(_configFile, true, httpClient, logger, CancellationToken.None);
 
-        Assert.Equal(2, exitCode);
+        Assert.Equal(0, exitCode);
         var entry = Assert.Single(logger.Entries);
         Assert.Equal(LogEvents.StructuredOutput, entry.EventId);
         using var result = JsonDocument.Parse(entry.Message);
         Assert.Equal(JsonValueKind.Object, result.RootElement.ValueKind);
-        Assert.False(result.RootElement.GetProperty("valid").GetBoolean());
+        Assert.True(result.RootElement.GetProperty("valid").GetBoolean());
         Assert.Equal(_configFile, result.RootElement.GetProperty("configFile").GetString());
     }
 

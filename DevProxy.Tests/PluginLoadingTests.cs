@@ -4,8 +4,12 @@
 
 using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
+using DevProxy.Commands;
+using DevProxy.Plugins;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using System.CommandLine;
+using System.Text.Json;
 using Xunit;
 
 namespace DevProxy.Tests
@@ -95,6 +99,78 @@ namespace DevProxy.Tests
         public void FindPluginType_UnknownName_ReturnsNull()
         {
             Assert.Null(PluginServiceExtensions.FindPluginType(typeof(PluginLoadingTests).Assembly, "DoesNotExistPlugin"));
+        }
+
+        [Fact]
+        public void AddPlugins_NoEnabledPluginsAndNoUrls_RegistersNoPlugins()
+        {
+            var services = AddPlugins("""{ "plugins": [], "urlsToWatch": [] }""");
+
+            Assert.Equal(0, GetService<EnabledPluginDeclarations>(services).Count);
+            Assert.Empty(GetService<ISet<UrlToWatch>>(services));
+            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IPlugin));
+        }
+
+        [Fact]
+        public void AddPlugins_EnabledPluginWithoutUrls_CountsDeclarationButDoesNotRegisterPlugin()
+        {
+            var services = AddPlugins($$"""
+                { "plugins": [ { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}} } ] }
+                """);
+
+            Assert.Equal(1, GetService<EnabledPluginDeclarations>(services).Count);
+            Assert.Empty(GetService<ISet<UrlToWatch>>(services));
+            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IPlugin));
+        }
+
+        [Fact]
+        public void AddPlugins_EnabledPluginWithOnlyPluginUrls_RegistersPlugin()
+        {
+            var services = AddPlugins($$"""
+                { "plugins": [ { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "urlsToWatch": ["https://api.example.com/*"] } ] }
+                """);
+
+            Assert.Equal(1, GetService<EnabledPluginDeclarations>(services).Count);
+            Assert.NotEmpty(GetService<ISet<UrlToWatch>>(services));
+            Assert.Contains(services, d => d.ServiceType == typeof(IPlugin));
+        }
+
+        // Copied without its deps.json so that, like in Dev Proxy, shared
+        // assemblies resolve from the default context.
+        private static readonly string RealPluginPath = JsonSerializer.Serialize(CopyPluginAssembly());
+
+        private static string CopyPluginAssembly()
+        {
+            var pluginAssembly = typeof(DevProxy.Plugins.Behavior.LatencyPlugin).Assembly.Location;
+            var pluginsDir = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "plugin-loading-test-plugins")).FullName;
+            var pluginPath = Path.Combine(pluginsDir, Path.GetFileName(pluginAssembly));
+            File.Copy(pluginAssembly, pluginPath, overwrite: true);
+            return pluginPath;
+        }
+
+        private static ServiceCollection AddPlugins(string config)
+        {
+            var directory = Directory.CreateTempSubdirectory("devproxy-plugin-tests").FullName;
+            try
+            {
+                var configFile = Path.Combine(directory, "devproxyrc.json");
+                File.WriteAllText(configFile, config);
+                var configuration = new ConfigurationBuilder().AddJsonFile(configFile).Build();
+                var services = new ServiceCollection();
+                _ = services.AddLogging();
+                _ = services.AddPlugins(configuration, new DevProxyConfigOptions());
+                return services;
+            }
+            finally
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+
+        private static T GetService<T>(ServiceCollection services) where T : notnull
+        {
+            using var provider = services.BuildServiceProvider();
+            return provider.GetRequiredService<T>();
         }
 
         private const string DependencyName = "xunit.assert";

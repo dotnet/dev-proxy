@@ -2,9 +2,9 @@
 
 Dev Proxy runs headlessly in CI/CD pipelines to automate API testing — catching shadow APIs, verifying permissions, ensuring production-ready API versions, and validating resilience.
 
-With Dev Proxy 3.3.1 or later, every management API request requires a bearer token. Set `CI=true` in the proxy process to suppress automatic token output, and retrieve credentials explicitly with `devproxy api token`. Keep shell tracing disabled around credentials. For multiple instances, add `--pid <PID>` and use the actual API URL from `devproxy status`.
+With Dev Proxy 3.3.1 or later, every management API request requires a bearer token. Dev Proxy never prints the token in its output or logs; retrieve it explicitly with `devproxy api token`. Keep shell tracing disabled around credentials. For multiple instances, add `--pid <PID>` and use the actual API URL from `devproxy status`.
 
-When `CI` is set, Dev Proxy doesn't register itself as the system proxy or install its root certificate, unless you set `asSystemProxy` or `installCert` in the config file or pass `--as-system-proxy` or `--install-cert`. Point your app at Dev Proxy with `HTTPS_PROXY`/`HTTP_PROXY` and trust the root certificate as shown below.
+When `CI` is set, or Dev Proxy is started without a terminal (stdin redirected), Dev Proxy doesn't register itself as the system proxy or install its root certificate, unless you set `asSystemProxy` or `installCert` in the config file or pass `--as-system-proxy` or `--install-cert`. Point your app at Dev Proxy with `HTTPS_PROXY`/`HTTP_PROXY` and trust the root certificate as shown below.
 
 Use action versions that support the authenticated API. For integrations that have not yet added bearer authentication, use the CLI and authenticated HTTP examples below.
 
@@ -389,12 +389,13 @@ done
 |----------|--------|-------------|
 | `/proxy` | GET | Get proxy status (`recording`, `configFile`) |
 | `/proxy` | POST | Start/stop recording: `{"recording": true/false}`. Stopping responds after plugins and reporters finish and returns the absolute paths of the written report files in `reports` |
-| `/proxy/stopProxy` | POST | Graceful shutdown |
+| `/proxy/stopProxy` | POST | Graceful shutdown. Returns the run summary |
+| `/proxy/summary` | GET | Get the run summary: `verdict`, `watchedRequests`, `faults`, `checks`, `violations`, per-plugin counts and `exitCode` |
 | `/proxy/jwtToken` | POST | Generate JWT for testing |
 | `/proxy/mockRequest` | POST | Trigger mock request (equivalent of pressing `w`) |
 | `/proxy/rootCertificate` | GET | Download root cert in PEM format (optional `format`: `crt` (default) or `pem`) |
 
-Run `devproxy api show` for endpoint information, or `devproxy api show --output json` for query parameters, request body schemas, and response codes per endpoint. All endpoints require `Authorization: Bearer <token>`; browser origins must also be explicitly allowed with `apiAllowedOrigins`.
+Run `devproxy api show` for endpoint information, or `devproxy api show --output json` for query parameters, request body schemas, and response codes per endpoint. All endpoints require `Authorization: Bearer <token>`; browser origins must also be explicitly allowed with `apiAllowedOrigins`. For token retrieval, `DEV_PROXY_API_TOKEN` and API binding, see [API Authentication and Binding](configuration.md#api-authentication-and-binding). For the recording workflow and the reporting plugins it triggers, see [Recording Workflow](analyze-api-usage.md#recording-workflow).
 
 ## Environment Variables for Azure API Center
 

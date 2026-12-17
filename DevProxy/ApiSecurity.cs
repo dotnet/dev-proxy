@@ -15,7 +15,7 @@ internal static class ApiSecurity
     private static byte[]? _tokenBytes;
     private static string Token => EnsureToken().Token;
     private static byte[] TokenBytes => EnsureToken().TokenBytes;
-    private static bool _tokenDisplayed;
+    private static bool _tokenHintDisplayed;
 
     /// <summary>
     /// Resolves the API token from the value of <c>DEV_PROXY_API_TOKEN</c>.
@@ -84,22 +84,17 @@ internal static class ApiSecurity
         return (_token!, _tokenBytes!);
     }
 
-    public static bool ShouldDisplayToken => Environment.GetEnvironmentVariable("CI") is null;
-    public static string? DisplayToken => ShouldDisplayToken ? Token : null;
-
-    public static bool ShouldDisplayTokenFor(ProxyInstanceState state) =>
-        ShouldDisplayToken && !state.SuppressTokenOutput;
-
-    public static void LogTokenOnce(ILogger logger)
+    // The token is never written to console output or logs, which coding agents and
+    // CI systems capture; it's only available through `devproxy api token`.
+    public static void LogTokenHintOnce(ILogger logger)
     {
-        if (!ShouldDisplayToken || _tokenDisplayed)
+        if (_tokenHintDisplayed)
         {
             return;
         }
 
-        _tokenDisplayed = true;
-        logger.LogInformation("API token: {ApiToken}", Token);
-        logger.LogInformation("Send this token in the Authorization: Bearer header.");
+        _tokenHintDisplayed = true;
+        logger.LogInformation("Send the API token in the Authorization: Bearer header. Get it with: devproxy api token --pid {Pid}", Environment.ProcessId);
     }
 
     public static string[] GetAllowedOrigins(IConfiguration configuration)

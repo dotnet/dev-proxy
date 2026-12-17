@@ -67,15 +67,6 @@
         ]
       }
     },
-    "include": {
-      "type": "array",
-      "description": "Paths to Dev Proxy config files to compose with this config file, for example API-specific presets. Paths are relative to this config file. Each included config file keeps its own plugins, URLs to watch and plugin configuration. Plugins from included config files run before the plugins in this config file, in the order in which the files are included. Settings in this config file override global settings from included config files. Included config files can't include other config files.",
-      "items": {
-        "type": "string",
-        "minLength": 1
-      },
-      "uniqueItems": true
-    },
     "ipAddress": {
       "type": "string",
       "anyOf": [
@@ -201,6 +192,11 @@
       "type": "string",
       "description": "Folder where reporters write report files. Relative paths resolve against the folder of this configuration file. Default: the current working directory."
     },
+    "requiredVersion": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Dev Proxy version required to use this configuration, so everyone on a team uses the same version. Use an exact version, like 4.1.0, or a range, like >=4.1.0 <5.0.0, ^4.1.0 or ~4.1.0. Use || to allow alternatives. Dev Proxy doesn't start and config validate reports an error when the installed version doesn't match."
+    },
     "showSkipMessages": {
       "type": "boolean",
       "description": "Show messages for skipped requests."
@@ -244,17 +240,5 @@
       "description": "Time in seconds after which Dev Proxy exits. Resets when Dev Proxy intercepts a request."
     }
   },
-  "anyOf": [
-    {
-      "required": [
-        "plugins"
-      ]
-    },
-    {
-      "required": [
-        "include"
-      ]
-    }
-  ],
   "additionalProperties": true
 }

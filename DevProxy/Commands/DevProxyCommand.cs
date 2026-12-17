@@ -2,6 +2,7 @@ using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Utils;
 using DevProxy.Logging;
+using DevProxy.Plugins;
 using DevProxy.Proxy;
 using DevProxy.Proxy.Kestrel;
 using DevProxy.State;
@@ -22,8 +23,10 @@ sealed class DevProxyCommand : RootCommand
     private readonly ILogger _logger;
     private readonly IProxyConfiguration _proxyConfiguration;
     private readonly ISet<UrlToWatch> _urlsToWatch;
+    private readonly EnabledPluginDeclarations _enabledPluginDeclarations;
     private readonly UpdateNotification _updateNotification;
     private readonly DevProxyConfigOptions _configOptions;
+    private readonly RunRecorder _runRecorder;
     private WebApplication? _app;
 
     internal static readonly TimeSpan NewVersionCheckTimeout = TimeSpan.FromSeconds(5);
@@ -59,7 +62,28 @@ sealed class DevProxyCommand : RootCommand
     internal const string OutputOptionName = "--output";
     internal const string DetachedOptionName = "--detach";
     internal const string InternalDaemonOptionName = "--_internal-daemon";
+    internal const string InternalUnattendedOptionName = "--_internal-unattended";
+
+    // Replaces --detach/-d with --_internal-daemon, prepended so that a trailing
+    // option missing its value (like a bare --report-dir) doesn't consume it.
+    // The daemon's stdin is always redirected, so the launcher tells it whether
+    // the user started Dev Proxy without a terminal (by a script or an agent).
+    internal static string[] BuildDaemonArgs(string[] args, bool isInputRedirected)
+    {
+        string[] internalArgs = isInputRedirected
+            ? [InternalDaemonOptionName, InternalUnattendedOptionName]
+            : [InternalDaemonOptionName];
+        return [.. internalArgs, .. args.Where(a => a is not "--detach" and not "-d" and not InternalUnattendedOptionName)];
+    }
     internal const string NoColorOptionName = "--no-color";
+    internal const string FailOnOptionName = "--fail-on";
+
+    private static readonly Dictionary<string, FailOn> _failOnValues = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["violations"] = FailOn.Violations,
+        ["no-traffic"] = FailOn.NoTraffic,
+        ["not-verified"] = FailOn.NotVerified
+    };
 
     private static readonly string[] globalOptions = ["--version"];
     private static readonly string[] helpOptions = ["--help", "-h", "/h", "-?", "/?"];
@@ -74,6 +98,7 @@ sealed class DevProxyCommand : RootCommand
     private static bool _isPluginCommandResolved;
     private static bool _isDetachedModeResolved;
     private static bool _isInternalDaemonResolved;
+    private static bool _isInternalUnattendedResolved;
     private static bool _stdioLogFilePathResolved;
     private static bool _detachedLogFilePathResolved;
     private static volatile bool _isPluginCommandRunning;
@@ -161,7 +186,7 @@ sealed class DevProxyCommand : RootCommand
             new Option<string?>(ConfigFileOptionName, "-c")
         };
         // The install-cert validator only adds parse errors, which don't affect command detection
-        rootCommand.AddOptions(CreateRootOptions(new ProxyConfiguration(new ConfigurationBuilder().Build(), isCi: false)));
+        rootCommand.AddOptions(CreateRootOptions(new ProxyConfiguration(new ConfigurationBuilder().Build(), isUnattended: false)));
 
         var parseResult = rootCommand.Parse(args);
         if (parseResult.CommandResult.Command != exportCommand ||
@@ -336,8 +361,28 @@ sealed class DevProxyCommand : RootCommand
             }
 
             var args = Environment.GetCommandLineArgs();
-            field = args.Contains("--_internal-daemon");
+            field = args.Contains(InternalDaemonOptionName);
             _isInternalDaemonResolved = true;
+            return field;
+        }
+    }
+
+    /// <summary>
+    /// Set by the detached launcher when it was started without a terminal, so the
+    /// daemon (whose stdin is always redirected) knows how the user started Dev Proxy.
+    /// </summary>
+    public static bool IsInternalUnattended
+    {
+        get
+        {
+            if (_isInternalUnattendedResolved)
+            {
+                return field;
+            }
+
+            var args = Environment.GetCommandLineArgs();
+            field = args.Contains(InternalUnattendedOptionName);
+            _isInternalUnattendedResolved = true;
             return field;
         }
     }
@@ -412,19 +457,23 @@ sealed class DevProxyCommand : RootCommand
     public DevProxyCommand(
         IEnumerable<IPlugin> plugins,
         ISet<UrlToWatch> urlsToWatch,
+        EnabledPluginDeclarations enabledPluginDeclarations,
         IProxyConfiguration proxyConfiguration,
         IServiceProvider serviceProvider,
         UpdateNotification updateNotification,
         DevProxyConfigOptions configOptions,
-        ILogger<DevProxyCommand> logger) : base($"Start Dev Proxy\n\nAPI:\n  Dev Proxy exposes an authenticated REST API for runtime management.\n  Use --api-port (default: {proxyConfiguration.ApiPort}) and --api-ip-address (default: 127.0.0.1).\n  The API bind address is independent of --ip-address.\n  Run 'devproxy status' for the API URL and token, or 'devproxy api show' for endpoints\n  ('devproxy api show --output json' includes request and response schemas).\n  Set the DEV_PROXY_API_TOKEN environment variable (at least 32 characters) to use a fixed API token instead of a generated one.")
+        ILogger<DevProxyCommand> logger,
+        RunRecorder runRecorder) : base($"Start Dev Proxy\n\nAPI:\n  Dev Proxy exposes an authenticated REST API for runtime management.\n  Use --api-port (default: {proxyConfiguration.ApiPort}) and --api-ip-address (default: 127.0.0.1).\n  The API bind address is independent of --ip-address.\n  Run 'devproxy status' for the API URL and token, or 'devproxy api show' for endpoints\n  ('devproxy api show --output json' includes request and response schemas).\n  Set the DEV_PROXY_API_TOKEN environment variable (at least 32 characters) to use a fixed API token instead of a generated one.")
     {
         _serviceProvider = serviceProvider;
         _plugins = plugins;
         _urlsToWatch = urlsToWatch;
+        _enabledPluginDeclarations = enabledPluginDeclarations;
         _proxyConfiguration = proxyConfiguration;
         _updateNotification = updateNotification;
         _configOptions = configOptions;
         _logger = logger;
+        _runRecorder = runRecorder;
 
         ConfigureCommand();
     }
@@ -630,6 +679,25 @@ sealed class DevProxyCommand : RootCommand
             : $"'{value}' is not a valid value for '{setting}' in the configuration file. Specify a number between 0 and {System.Net.IPEndPoint.MaxPort}.";
     }
 
+    // Without enabled plugins, Dev Proxy starts even without URLs to watch, so
+    // users can start from an empty config and add plugins through hot reload.
+    internal static string? GetPluginStartupError(int enabledPluginDeclarations, int registeredPlugins, int urlsToWatch)
+    {
+        if (enabledPluginDeclarations == 0)
+        {
+            return null;
+        }
+        if (urlsToWatch == 0)
+        {
+            return "You haven't configured any URLs to watch. Please add URLs to your configuration file or use the --urls-to-watch option. Dev Proxy will exit.";
+        }
+        if (registeredPlugins == 0)
+        {
+            return "None of the enabled plugins could be loaded. Fix the errors above or disable the plugins in your configuration file. Dev Proxy will exit.";
+        }
+        return null;
+    }
+
     private async Task<int> InvokeAsync(ParseResult parseResult, CancellationToken cancellationToken)
     {
         if (_app is null)
@@ -645,6 +713,11 @@ sealed class DevProxyCommand : RootCommand
         // daemon knows whether the command line resolved to starting the proxy. The
         // parent process that spawned them echoes the outcome from the daemon's log.
         await ReconcileOrphanedSystemProxiesAsync(cancellationToken);
+        if (VersionRequirement.GetError(_proxyConfiguration) is { } versionError)
+        {
+            _logger.LogError("{VersionError}", versionError);
+            return 1;
+        }
         // Environment overrides from config and --env are applied by now, so this
         // validates and pins the effective token before anything reads it.
         if (!ApiSecurity.TryInitializeToken(out var tokenError))
@@ -652,15 +725,15 @@ sealed class DevProxyCommand : RootCommand
             _logger.LogError("{TokenError}", tokenError);
             return 1;
         }
-        if (!_plugins.Any())
+        var pluginStartupError = GetPluginStartupError(_enabledPluginDeclarations.Count, _plugins.Count(), _urlsToWatch.Count);
+        if (pluginStartupError is not null)
         {
-            _logger.LogError("You haven't configured any plugins. Please add plugins to your configuration file. Dev Proxy will exit.");
+            _logger.LogError("{PluginStartupError}", pluginStartupError);
             return 1;
         }
-        if (_urlsToWatch.Count == 0)
+        if (_enabledPluginDeclarations.Count == 0)
         {
-            _logger.LogError("You haven't configured any URLs to watch. Please add URLs to your configuration file or use the --urls-to-watch option. Dev Proxy will exit.");
-            return 1;
+            _logger.LogInformation("No plugins are enabled. Dev Proxy will pass requests through without changing them. Add plugins to your configuration file and Dev Proxy will reload to apply them.");
         }
 
         ConfigureFromOptions(parseResult);
@@ -744,7 +817,7 @@ sealed class DevProxyCommand : RootCommand
 
             if (_proxyConfiguration.Output != OutputFormat.Json)
             {
-                ApiSecurity.LogTokenOnce(_logger);
+                ApiSecurity.LogTokenHintOnce(_logger);
             }
 
             if (!System.Net.IPAddress.IsLoopback(System.Net.IPAddress.Parse(_proxyConfiguration.ApiIpAddress)))
@@ -752,6 +825,7 @@ sealed class DevProxyCommand : RootCommand
                 _logger.LogWarning("The Dev Proxy API is bound to {ApiIpAddress} off-loopback. Bearer tokens are sent over HTTP; use only on trusted networks or through a secure tunnel.", _proxyConfiguration.ApiIpAddress);
             }
 
+            _runRecorder.MarkStarted(_proxyConfiguration.Output);
             await WriteInstanceStateAsync(address);
             // Hotkeys write directly to the console, so release them after startup logging is complete.
             _app.Services.GetRequiredService<InteractiveConsoleService>().CompleteStartupMessages();
@@ -1029,6 +1103,15 @@ sealed class DevProxyCommand : RootCommand
             }
         });
 
+        var failOnOption = new Option<string[]>(FailOnOptionName)
+        {
+            AllowMultipleArgumentsPerToken = true,
+            Arity = ArgumentArity.OneOrMore,
+            Description = $"Exit with a non-zero exit code when the run ends with one of these verdicts. Allowed values: {string.Join(", ", _failOnValues.Keys)}. Separate multiple values with a space or comma",
+            HelpName = "verdict"
+        };
+        failOnOption.Validators.Add(ValidateFailOn);
+
         var outputOption = new Option<OutputFormat?>(OutputOptionName)
         {
             Description = $"Output format. Allowed values: {string.Join(", ", Enum.GetNames<OutputFormat>())}",
@@ -1058,6 +1141,12 @@ sealed class DevProxyCommand : RootCommand
             Hidden = true
         };
 
+        var internalUnattendedOption = new Option<bool?>(InternalUnattendedOptionName)
+        {
+            Description = "Internal use only - do not use directly",
+            Hidden = true
+        };
+
         var noColorOption = new Option<bool>(NoColorOptionName)
         {
             Description = "Disable colored output",
@@ -1073,8 +1162,10 @@ sealed class DevProxyCommand : RootCommand
             detachedOption,
             discoverOption,
             envOption,
+            failOnOption,
             installCertOption,
             internalDaemonOption,
+            internalUnattendedOption,
             ipAddressOption,
             logLevelOption,
             noColorOption,
@@ -1179,8 +1270,34 @@ sealed class DevProxyCommand : RootCommand
         }
     }
 
+    internal static void ValidateFailOn(OptionResult input)
+    {
+        var values = SplitFailOnValues(input.Tokens.Select(t => t.Value)).ToArray();
+        if (values.Length == 0)
+        {
+            input.AddError($"--fail-on requires at least one value. Allowed values: {string.Join(", ", _failOnValues.Keys)}");
+            return;
+        }
+        foreach (var value in values)
+        {
+            if (!_failOnValues.ContainsKey(value))
+            {
+                input.AddError($"'{value}' is not a valid --fail-on value. Allowed values: {string.Join(", ", _failOnValues.Keys)}");
+                return;
+            }
+        }
+    }
+
+    internal static FailOn ParseFailOn(IEnumerable<string>? values) =>
+        SplitFailOnValues(values ?? [])
+            .Aggregate(FailOn.None, (failOn, value) => failOn | _failOnValues.GetValueOrDefault(value));
+
+    private static IEnumerable<string> SplitFailOnValues(IEnumerable<string> values) =>
+        values.SelectMany(v => v.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+
     private void ConfigureFromOptions(ParseResult parseResult)
     {
+        _runRecorder.FailOn = ParseFailOn(parseResult.GetValueOrDefault<string[]>(FailOnOptionName));
         var port = parseResult.GetValueOrDefault<int?>(PortOptionName);
         if (port is not null)
         {
@@ -1248,7 +1365,7 @@ sealed class DevProxyCommand : RootCommand
         {
             _proxyConfiguration.InstallCert = installCert.Value;
         }
-        LogCiDefaults(asSystemProxy, installCert);
+        LogUnattendedDefaults(asSystemProxy, installCert);
         var timeout = parseResult.GetValueOrDefault<long?>(TimeoutOptionName);
         if (timeout is not null)
         {
@@ -1274,25 +1391,26 @@ sealed class DevProxyCommand : RootCommand
         }
     }
 
-    private void LogCiDefaults(bool? asSystemProxyOption, bool? installCertOption)
+    private void LogUnattendedDefaults(bool? asSystemProxyOption, bool? installCertOption)
     {
         if (_proxyConfiguration is not ProxyConfiguration proxyConfiguration ||
-            !ShouldLogCiDefaults(proxyConfiguration, asSystemProxyOption, installCertOption))
+            !ShouldLogUnattendedDefaults(proxyConfiguration, asSystemProxyOption, installCertOption))
         {
             return;
         }
 
         _logger.LogInformation(
-            "CI environment detected. Using asSystemProxy: {AsSystemProxy}, installCert: {InstallCert}. To change, use {AsSystemProxyOption} and {InstallCertOption} or set asSystemProxy and installCert in the config file.",
+            "{Reason} To avoid changing machine-wide settings, using asSystemProxy: {AsSystemProxy}, installCert: {InstallCert}. To change, use {AsSystemProxyOption} and {InstallCertOption} or set asSystemProxy and installCert in the config file. To trust the root certificate, run 'devproxy cert ensure'.",
+            ProxyConfiguration.IsCi ? "CI environment detected." : "Running without a terminal.",
             proxyConfiguration.AsSystemProxy.ToString().ToLowerInvariant(),
             proxyConfiguration.InstallCert.ToString().ToLowerInvariant(),
             AsSystemProxyOptionName,
             InstallCertOptionName);
     }
 
-    internal static bool ShouldLogCiDefaults(ProxyConfiguration proxyConfiguration, bool? asSystemProxyOption, bool? installCertOption) =>
-        (proxyConfiguration.AsSystemProxyDefaultedForCi && asSystemProxyOption is null) ||
-        (proxyConfiguration.InstallCertDefaultedForCi && installCertOption is null);
+    internal static bool ShouldLogUnattendedDefaults(ProxyConfiguration proxyConfiguration, bool? asSystemProxyOption, bool? installCertOption) =>
+        (proxyConfiguration.AsSystemProxyDefaultedForUnattended && asSystemProxyOption is null) ||
+        (proxyConfiguration.InstallCertDefaultedForUnattended && installCertOption is null);
 
     internal static Task CheckForNewVersionInBackgroundAsync(UpdateNotification updateNotification, ReleaseType releaseType, ILogger logger, CancellationToken cancellationToken) =>
         Task.Run(() => CheckForNewVersionAsync(updateNotification, releaseType, logger, cancellationToken), CancellationToken.None);
@@ -1347,8 +1465,7 @@ sealed class DevProxyCommand : RootCommand
             ProcessStartTime = StateManager.GetCurrentProcessStartTime(),
             ConfigFile = _proxyConfiguration.ConfigFile,
             Port = _proxyConfiguration.Port,
-            AsSystemProxy = IsSystemProxyRegistration(_app?.Services.GetService<SystemProxySession>()),
-            SuppressTokenOutput = !ApiSecurity.ShouldDisplayToken
+            AsSystemProxy = IsSystemProxyRegistration(_app?.Services.GetService<SystemProxySession>())
         };
 
         await StateManager.SaveStateAsync(state);

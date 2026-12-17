@@ -117,6 +117,8 @@ The first time Dev Proxy starts, it requires certificate trust and (on some plat
 2. When prompted to trust the "Dev Proxy CA" certificate, press `y`.
 3. When prompted to allow incoming connections, select "Allow".
 
+Dev Proxy only asks on the first run in a terminal. Started without a terminal (by a script or agent), Dev Proxy doesn't trust the certificate unless you pass `--install-cert true`. Started with `--detach` from a terminal, it can't ask, so it doesn't trust the certificate. In both cases, run `devproxy cert ensure` to trust it.
+
 ### Windows
 
 1. Run `devproxy` and press Enter.

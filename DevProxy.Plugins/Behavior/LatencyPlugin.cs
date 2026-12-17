@@ -20,7 +20,8 @@ public sealed class LatencyPlugin(
     ILogger<LatencyPlugin> logger,
     ISet<UrlToWatch> urlsToWatch,
     IProxyConfiguration proxyConfiguration,
-    IConfigurationSection pluginConfigurationSection) :
+    IConfigurationSection pluginConfigurationSection,
+    IRunRecorder? runRecorder = null) :
     BasePlugin<LatencyConfiguration>(
         httpClient,
         logger,
@@ -116,6 +117,7 @@ public sealed class LatencyPlugin(
     {
         var delay = GetDelay(_random, Configuration.MinMs, Configuration.MaxMs);
         Logger.LogRequest($"Delaying {context} for {delay}ms", MessageType.Chaos, loggingContext);
+        runRecorder?.RecordFault(Name);
         await Task.Delay(delay, cancellationToken);
     }
 
@@ -123,6 +125,7 @@ public sealed class LatencyPlugin(
     {
         var delay = GetDelay(_random, Configuration.MinMs, Configuration.MaxMs);
         Logger.LogRequest($"Delaying {context} for {delay}ms", MessageType.Chaos, loggingContext);
+        runRecorder?.RecordFault(Name);
         await Task.Delay(delay, cancellationToken);
     }
 

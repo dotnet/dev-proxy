@@ -192,6 +192,15 @@ public sealed class AuthPlugin(
 
     private async Task SetupOpenIdConnectConfigurationAsync(string metadataUrl)
     {
+        // Providers simulated by OAuthProviderMockPlugin only exist inside the proxy,
+        // so their metadata can't be fetched over the network
+        _openIdConnectConfiguration = SimulatedIdentityProviders.Get(metadataUrl);
+        if (_openIdConnectConfiguration is not null)
+        {
+            Logger.LogDebug("Using simulated identity provider metadata from {MetadataUrl}", metadataUrl);
+            return;
+        }
+
         try
         {
             var retriever = new OpenIdConnectConfigurationRetriever();
@@ -248,7 +257,9 @@ public sealed class AuthPlugin(
         Debug.Assert(Configuration is not null);
         Debug.Assert(Configuration.OAuth2 is not null);
         Debug.Assert(Configuration.OAuth2.MetadataUrl is not null);
-        Debug.Assert(_openIdConnectConfiguration is not null);
+
+        // The simulated provider may be initialized after this plugin, or restarted with a new key
+        var openIdConnectConfiguration = SimulatedIdentityProviders.Get(Configuration.OAuth2.MetadataUrl) ?? _openIdConnectConfiguration;
 
         var token = GetOAuth2Token(e);
         if (token is null)
@@ -259,7 +270,7 @@ public sealed class AuthPlugin(
         var handler = new JwtSecurityTokenHandler();
         var validationParameters = new TokenValidationParameters
         {
-            IssuerSigningKeys = _openIdConnectConfiguration?.SigningKeys,
+            IssuerSigningKeys = openIdConnectConfiguration?.SigningKeys,
             ValidateIssuer = !string.IsNullOrEmpty(Configuration.OAuth2.Issuer),
             ValidIssuer = Configuration.OAuth2.Issuer,
             ValidateAudience = Configuration.OAuth2.AllowedAudiences is not null && Configuration.OAuth2.AllowedAudiences.Any(),

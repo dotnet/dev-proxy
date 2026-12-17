@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Dev Proxy MockGeneratorPlugin config schema",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Reference to the JSON schema definition."
+    },
+    "includeSensitiveInformation": {
+      "type": "boolean",
+      "description": "Determines whether to keep sensitive information (such as authentication headers, cookies, sensitive query parameters and tokens in JSON bodies) in the generated mocks. When set to false, sensitive information is redacted. Default: false.",
+      "default": false
+    },
+    "matchRequestBody": {
+      "type": "boolean",
+      "description": "Determines whether to match write requests (non-GET) to the same URL by their request body using bodyFragment. Bodies that might contain sensitive information aren't stored and replay in recorded order instead. Default: false.",
+      "default": false
+    },
+    "redactJsonPaths": {
+      "type": "array",
+      "description": "Additional JSONPath expressions (for example $..email) selecting values to redact in JSON request and response bodies. Added to the built-in list of token and secret properties.",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    }
+  },
+  "additionalProperties": false
+}

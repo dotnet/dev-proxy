@@ -2,6 +2,8 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
+using DevProxy.Abstractions.Utils;
+using DevProxy.Proxy;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -26,6 +28,8 @@ internal static class StateManager
     // Some platforms (e.g. Linux) derive the process start time from the boot
     // time, which can yield slightly different values between reads.
     private static readonly TimeSpan _startTimeTolerance = TimeSpan.FromSeconds(1);
+    // How long a stopped instance's run summary stays readable for stop callers
+    internal static readonly TimeSpan RunSummaryRetention = TimeSpan.FromMinutes(1);
 
     private static readonly JsonSerializerOptions _jsonOptions = new()
     {
@@ -65,6 +69,83 @@ internal static class StateManager
     {
         return Path.Combine(GetConfigFolder(), $"{StateFilePrefix}{pid}{StateFileExtension}");
     }
+
+    /// <summary>
+    /// Gets the path of the file where a detached instance stores its final
+    /// run summary when it exits, so that <c>devproxy stop</c> can report it.
+    /// </summary>
+    public static string GetRunSummaryFilePath(int pid)
+    {
+        return Path.Combine(GetConfigFolder(), $"run-summary-{pid}{StateFileExtension}");
+    }
+
+    /// <summary>
+    /// Stores the final run summary of the current process.
+    /// </summary>
+    public static Task StoreRunSummaryAsync(RunSummary summary, CancellationToken cancellationToken = default)
+    {
+        PrivateFiles.EnsureDirectory(GetConfigFolder());
+        var stored = new StoredRunSummary(GetCurrentProcessStartTime(), summary);
+        return PrivateFiles.WriteAllTextAsync(
+            GetRunSummaryFilePath(Environment.ProcessId),
+            JsonSerializer.Serialize(stored, ProxyUtils.JsonSerializerOptions),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Reads the final run summary that the instance described by
+    /// <paramref name="state"/> stored when it exited. Returns <c>null</c> when
+    /// there's none or when it belongs to another process that had the same PID.
+    /// The file is kept so that concurrent stop callers report the same result;
+    /// <see cref="LoadAllStatesAsync"/> sweeps it once it's stale.
+    /// </summary>
+    public static async Task<RunSummary?> ReadRunSummaryAsync(ProxyInstanceState state, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+
+        var path = GetRunSummaryFilePath(state.Pid);
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return null;
+            }
+            var json = await File.ReadAllTextAsync(path, cancellationToken);
+            var stored = JsonSerializer.Deserialize<StoredRunSummary>(json, ProxyUtils.JsonSerializerOptions);
+            return stored is not null && IsSameStartTime(stored.ProcessStartTime, state.ProcessStartTime) ? stored.Summary : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    // Run summaries of instances that exited more than RunSummaryRetention ago
+    internal static void DeleteStaleRunSummaries(string configFolder)
+    {
+        foreach (var summaryFile in Directory.GetFiles(configFolder, $"run-summary-*{StateFileExtension}"))
+        {
+            if (int.TryParse(Path.GetFileNameWithoutExtension(summaryFile).AsSpan("run-summary-".Length), out var pid) &&
+                !IsProcessRunning(pid) &&
+                DateTime.UtcNow - File.GetLastWriteTimeUtc(summaryFile) > RunSummaryRetention)
+            {
+                DeleteFile(summaryFile);
+            }
+        }
+    }
+
+    // Start times sampled at different moments can differ slightly, for example on Linux
+    private static bool IsSameStartTime(DateTimeOffset? stored, DateTimeOffset? recorded) =>
+        stored is { } s && recorded is { } r
+            ? (s - r).Duration() <= _startTimeTolerance
+            : stored is null && recorded is null;
+
+    private sealed record StoredRunSummary(DateTimeOffset? ProcessStartTime, RunSummary Summary);
+
+    /// <summary>
+    /// Deletes the final run summary stored for the given PID, if any.
+    /// </summary>
+    public static void DeleteRunSummary(int pid) => DeleteFile(GetRunSummaryFilePath(pid));
 
     /// <summary>
     /// Gets the path to the legacy single state file (for backward compatibility).
@@ -164,6 +245,8 @@ internal static class StateManager
                 }
             }
         }
+
+        DeleteStaleRunSummaries(configFolder);
 
         // Check per-instance state files
         var stateFiles = Directory.GetFiles(configFolder, $"{StateFilePrefix}*{StateFileExtension}");

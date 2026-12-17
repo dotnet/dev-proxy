@@ -102,16 +102,17 @@ static class PluginServiceExtensions
 
         pluginSources.Add(new(pluginReferences, configuration, null, [.. rootUrlsToWatch], [.. rootUrlsToWatch]));
 
-        if (!pluginSources.Any(s => s.PluginReferences.Any(p => p.Enabled)))
-        {
-            throw new InvalidOperationException("No plugins configured or enabled. Please add a plugin to the configuration file.");
-        }
+        _ = services.AddSingleton(new EnabledPluginDeclarations(pluginSources.Sum(s => s.PluginReferences.Count(p => p.Enabled))));
 
         foreach (var pluginSource in pluginSources)
         {
             var sourceDirectory = pluginSource.ConfigFile is null ? configFileDirectory : Path.GetDirectoryName(pluginSource.ConfigFile)!;
-            foreach (var pluginRef in pluginSource.PluginReferences)
+            // Plugin order is checked per config file, so that the reported
+            // indexes match the plugins list of that file
+            var enabledPlugins = new List<PluginOrderLint.PluginInfo>();
+            for (var pluginIndex = 0; pluginIndex < pluginSource.PluginReferences.Count; pluginIndex++)
             {
+                var pluginRef = pluginSource.PluginReferences[pluginIndex];
                 if (!pluginRef.Enabled)
                 {
                     continue;
@@ -140,6 +141,7 @@ static class PluginServiceExtensions
                     }
                     throw;
                 }
+
                 var pluginUrlsList = pluginRef.UrlsToWatch?.Select(ConvertToRegex);
                 HashSet<UrlToWatch>? pluginUrls = null;
 
@@ -160,6 +162,7 @@ static class PluginServiceExtensions
                         services,
                         logger,
                         options.IsStdioMode);
+                    enabledPlugins.Add(new(pluginIndex, pluginRef.Name, FindPluginType(assembly, pluginRef.Name)));
                 }
                 catch (Exception ex)
                 {
@@ -171,6 +174,21 @@ static class PluginServiceExtensions
                     else
                     {
                         logger.LogError(ex, "Failed to load plugin {PluginName}: {ErrorMessage}. Docs: {DocsUrl}", pluginRef.Name, ex.Message.TrimEnd('.'), docsLink);
+                    }
+                }
+            }
+
+            if (!options.Discover && DevProxyCommand.IsRootCommand)
+            {
+                if (pluginSource.ConfigFile is null)
+                {
+                    PluginOrderLint.LogWarnings(logger, enabledPlugins);
+                }
+                else
+                {
+                    foreach (var (index, message) in PluginOrderLint.GetWarnings(enabledPlugins))
+                    {
+                        logger.LogWarning("{ConfigFile}: plugins[{Index}]: {Message}", pluginSource.ConfigFile, index, message);
                     }
                 }
             }

@@ -52,6 +52,7 @@ sealed class ConfigCommand : Command
     private readonly DevProxyConfigOptions _configOptions;
     private const string ConfigTemplatesFolder = "config-templates";
     private const string ValidateSchemasKey = "validateSchemas";
+    private const string NoEnabledPluginsWarning = "No enabled plugins configured. Dev Proxy will pass requests through without changing them";
     private const string ProjectConfigFolderName = ".devproxy";
     private static readonly string[] configFilePatterns = ["*.json", "*.yaml", "*.yml"];
 
@@ -690,7 +691,7 @@ sealed class ConfigCommand : Command
 
             if (!hasEnabledPlugins && !errors.Any(e => e.Path == "plugins" && e.Source is null))
             {
-                errors.Add(new("plugins", "No enabled plugins found"));
+                warnings.Add(new("plugins", NoEnabledPluginsWarning));
             }
         }
 
@@ -961,19 +962,25 @@ sealed class ConfigCommand : Command
             warnings.Add(new("$schema", "No schema URL found, skipping schema validation"));
         }
 
+        ValidateRequiredVersion(rootElement, configuration, errors);
+
         var configFileDirectory = Path.GetDirectoryName(configFile) ?? ".";
 
+        // Whether any config file has enabled plugins is checked once for
+        // all config files, after they're validated
         var hasEnabledPlugins = false;
         List<PluginEntry>? pluginEntries = null;
-        if (TryGetPropertyIgnoreCase(rootElement, "plugins", out var pluginsElement) &&
-            pluginsElement.ValueKind == JsonValueKind.Array)
+        if (TryGetPropertyIgnoreCase(rootElement, "plugins", out var pluginsElement))
         {
-            pluginEntries = GetPluginEntries(pluginsElement, configuration);
-            hasEnabledPlugins = ValidatePlugins(pluginEntries, configFileDirectory, errors, pluginNames);
-        }
-        else if (!hasIncludes)
-        {
-            errors.Add(new("plugins", "No plugins configured"));
+            if (pluginsElement.ValueKind == JsonValueKind.Array)
+            {
+                pluginEntries = GetPluginEntries(pluginsElement, configuration);
+                hasEnabledPlugins = ValidatePlugins(pluginEntries, configFileDirectory, errors, warnings, pluginNames);
+            }
+            else
+            {
+                errors.Add(new("plugins", $"Expected an array but got {pluginsElement.ValueKind}"));
+            }
         }
 
         if (TryGetPropertyIgnoreCase(rootElement, "urlsToWatch", out var urlsElement) &&
@@ -997,6 +1004,27 @@ sealed class ConfigCommand : Command
         allPluginNames.AddRange(pluginNames);
         allUrlPatterns.AddRange(urlPatterns);
         return hasEnabledPlugins;
+    }
+
+    private static void ValidateRequiredVersion(JsonElement root, IConfiguration? configuration, List<ValidationMessage> errors)
+    {
+        if (!TryGetPropertyIgnoreCase(root, VersionRequirement.ConfigKey, out var requiredVersionProp) ||
+            requiredVersionProp.ValueKind == JsonValueKind.Null)
+        {
+            return;
+        }
+
+        if (requiredVersionProp.ValueKind != JsonValueKind.String)
+        {
+            errors.Add(new(VersionRequirement.ConfigKey, $"Expected a string but got {requiredVersionProp.ValueKind}"));
+            return;
+        }
+
+        var requiredVersion = configuration?[VersionRequirement.ConfigKey] ?? requiredVersionProp.GetString();
+        if (VersionRequirement.GetError(requiredVersion, ProxyUtils.ProductVersion) is { } error)
+        {
+            errors.Add(new(VersionRequirement.ConfigKey, error));
+        }
     }
 
     private static void ValidateSchemaVersion(string schemaUrl, List<ValidationMessage> warnings)
@@ -1058,9 +1086,11 @@ sealed class ConfigCommand : Command
         List<PluginEntry> pluginEntries,
         string configFileDirectory,
         List<ValidationMessage> errors,
+        List<ValidationMessage> warnings,
         List<string> pluginNames)
     {
         var hasEnabledPlugins = false;
+        var enabledPlugins = new List<PluginOrderLint.PluginInfo>();
 
         foreach (var (i, _, name, enabled, pluginPath, _, error) in pluginEntries)
         {
@@ -1083,6 +1113,9 @@ sealed class ConfigCommand : Command
 
             hasEnabledPlugins = true;
             pluginNames.Add(name);
+            // Name-only checks still apply when the plugin assembly can't be loaded
+            var lintIndex = enabledPlugins.Count;
+            enabledPlugins.Add(new(i, name, null));
 
             if (string.IsNullOrEmpty(pluginPath))
             {
@@ -1109,6 +1142,7 @@ sealed class ConfigCommand : Command
                     new AssemblyName(Path.GetFileNameWithoutExtension(resolvedPluginPath)));
                 var pluginType = assembly.GetTypes()
                     .FirstOrDefault(t => t.Name == name && typeof(IPlugin).IsAssignableFrom(t));
+                enabledPlugins[lintIndex] = enabledPlugins[lintIndex] with { Type = pluginType };
                 if (pluginType is null)
                 {
                     errors.Add(new($"plugins[{i}].name",
@@ -1121,6 +1155,9 @@ sealed class ConfigCommand : Command
                     $"Failed to load plugin assembly: {ex.Message}"));
             }
         }
+
+        warnings.AddRange(PluginOrderLint.GetWarnings(enabledPlugins)
+            .Select(w => new ValidationMessage($"plugins[{w.Index}]", w.Message)));
 
         return hasEnabledPlugins;
     }

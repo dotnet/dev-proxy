@@ -7,6 +7,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using DevProxy.ApiControllers;
+using DevProxy.Proxy;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
@@ -78,7 +79,7 @@ public sealed class ProxyControllerTests : IDisposable
     }
 
     private ProxyController CreateController() =>
-        new(new FakeProxyStateController(), new FakeProxyConfiguration(), _certificate)
+        new(new FakeProxyStateController(), new FakeProxyConfiguration(), _certificate, new RunRecorder())
         {
             ControllerContext = new ControllerContext
             {
@@ -90,7 +91,7 @@ public sealed class ProxyControllerTests : IDisposable
     public async Task RaiseMockRequestAsync_ReturnsNoContentAfterMockRequestCompletes()
     {
         var stateController = new FakeProxyStateController();
-        var controller = new ProxyController(stateController, new FakeProxyConfiguration(), _certificate);
+        var controller = new ProxyController(stateController, new FakeProxyConfiguration(), _certificate, new RunRecorder());
 
         var result = await controller.RaiseMockRequestAsync(CancellationToken.None);
 
@@ -103,7 +104,7 @@ public sealed class ProxyControllerTests : IDisposable
         using var rsa = RSA.Create(2048);
         var request = new CertificateRequest("CN=test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         cert = request.CreateSelfSigned(DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddDays(1));
-        return new ProxyController(stateController, new FakeProxyConfiguration(), cert);
+        return new ProxyController(stateController, new FakeProxyConfiguration(), cert, new RunRecorder());
     }
 
     [Fact]

@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Dev Proxy OAuthProviderMockPlugin config schema",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "The JSON schema reference for validation."
+    },
+    "accessTokenLifetimeSeconds": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 3600,
+      "description": "Lifetime of issued access tokens in seconds. Default: 3600."
+    },
+    "audience": {
+      "type": "string",
+      "description": "Audience (aud claim) of issued access tokens. When not set, Dev Proxy uses the audience or resource request parameter, or the client ID."
+    },
+    "authorizationEndpoint": {
+      "type": "string",
+      "description": "Authorization endpoint URL. Relative paths are resolved against the issuer. Overrides the preset's default."
+    },
+    "claims": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Additional claims to include in issued access tokens, for example roles or tenant ID."
+    },
+    "clients": {
+      "type": "array",
+      "description": "Registered clients. When not set, Dev Proxy accepts any client ID and secret. When set, unknown clients or invalid secrets get an invalid_client error.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "clientId": {
+            "type": "string",
+            "description": "Client ID."
+          },
+          "clientSecret": {
+            "type": "string",
+            "description": "Client secret. Omit for public clients."
+          },
+          "redirectUris": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Allowed redirect URIs. When not set, any redirect URI is accepted."
+          }
+        },
+        "required": [
+          "clientId"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "issuer": {
+      "type": "string",
+      "description": "Issuer URL of the simulated provider, for example https://login.contoso.com. Discovery is served at {issuer}/.well-known/openid-configuration. Required unless the preset defines it (google, github)."
+    },
+    "issueExpiredTokens": {
+      "type": "boolean",
+      "default": false,
+      "description": "Issue access tokens that are already expired to test how your app handles expired tokens. Default: false."
+    },
+    "jwksUri": {
+      "type": "string",
+      "description": "JSON Web Key Set URL. Relative paths are resolved against the issuer. Overrides the preset's default."
+    },
+    "preset": {
+      "type": "string",
+      "enum": [
+        "generic",
+        "auth0",
+        "okta",
+        "google",
+        "github"
+      ],
+      "default": "generic",
+      "description": "Provider to simulate. Presets set endpoint paths and provider quirks, for example form-encoded token responses for github. Default: generic."
+    },
+    "rejectRefreshTokens": {
+      "type": "boolean",
+      "default": false,
+      "description": "Reject all refresh tokens with invalid_grant to test how your app handles expired sessions. Default: false."
+    },
+    "revocationEndpoint": {
+      "type": "string",
+      "description": "Token revocation endpoint URL. Relative paths are resolved against the issuer. Overrides the preset's default."
+    },
+    "signingKeyFile": {
+      "type": "string",
+      "description": "Path to a PEM file with the RSA private key used to sign tokens, relative to the config file. Created if it doesn't exist. When not set, Dev Proxy generates a new key on each start."
+    },
+    "tokenEndpoint": {
+      "type": "string",
+      "description": "Token endpoint URL. Relative paths are resolved against the issuer. Overrides the preset's default."
+    },
+    "userinfoEndpoint": {
+      "type": "string",
+      "description": "UserInfo endpoint URL. Relative paths are resolved against the issuer. Overrides the preset's default."
+    },
+    "users": {
+      "type": "array",
+      "description": "Users to sign in. Each user is a set of claims that must include sub. The first user is used unless the authorization request includes a login_hint matching a user's sub, email or preferred_username.",
+      "items": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        },
+        "required": [
+          "sub"
+        ]
+      }
+    }
+  },
+  "additionalProperties": false
+}
