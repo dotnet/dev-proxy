@@ -26,7 +26,7 @@ Environment variables set for the command:
 | Variable | Value |
 |----------|-------|
 | `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy` | The Dev Proxy URL. Existing values are replaced |
-| `NO_PROXY`, `no_proxy` | The existing value with `localhost,127.0.0.1,::1` added |
+| `NO_PROXY`, `no_proxy` | The entries of both existing values with `localhost,127.0.0.1,::1` added |
 | `NODE_EXTRA_CA_CERTS` | The Dev Proxy root certificate |
 | `NODE_USE_ENV_PROXY` | `1`, so Node.js v24+ `fetch` uses the proxy variables |
 | `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` | A bundle with the trusted roots and the Dev Proxy root certificate. It starts from the file in an existing `SSL_CERT_FILE`, or from the system root store |

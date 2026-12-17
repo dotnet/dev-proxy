@@ -13,7 +13,7 @@ namespace DevProxy.Proxy;
 /// common HTTP clients send their requests through Dev Proxy and trust its root certificate:
 /// <list type="bullet">
 /// <item><c>HTTP_PROXY</c>, <c>HTTPS_PROXY</c>, <c>http_proxy</c>, <c>https_proxy</c>: the Dev Proxy URL. Existing values are replaced.</item>
-/// <item><c>NO_PROXY</c>, <c>no_proxy</c>: the existing value with <c>localhost,127.0.0.1,::1</c> added, so local services aren't proxied.</item>
+/// <item><c>NO_PROXY</c>, <c>no_proxy</c>: the entries of both existing values with <c>localhost,127.0.0.1,::1</c> added, so local services aren't proxied.</item>
 /// <item><c>NODE_EXTRA_CA_CERTS</c>: the Dev Proxy root certificate. Node.js adds it to its bundled roots.</item>
 /// <item><c>NODE_USE_ENV_PROXY</c>: <c>1</c>, so Node.js (v24+) built-in HTTP clients use the proxy variables.</item>
 /// <item><c>SSL_CERT_FILE</c>, <c>REQUESTS_CA_BUNDLE</c>, <c>CURL_CA_BUNDLE</c>: a bundle with the trusted roots and the
@@ -87,9 +87,7 @@ internal sealed class RunChildEnvironment : IDisposable
             variables[name] = proxyUrl;
         }
 
-        var noProxy = MergeNoProxy(NoProxyVariables
-            .Select(getEnvironmentVariable)
-            .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)));
+        var noProxy = MergeNoProxy(NoProxyVariables.Select(getEnvironmentVariable));
         foreach (var name in NoProxyVariables)
         {
             variables[name] = noProxy;
@@ -105,18 +103,15 @@ internal sealed class RunChildEnvironment : IDisposable
         return variables;
     }
 
-    internal static string MergeNoProxy(string? existing)
+    // Clients read either NO_PROXY or no_proxy, so the entries of both are kept.
+    internal static string MergeNoProxy(IEnumerable<string?> existingValues)
     {
-        var entries = (existing ?? string.Empty)
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .ToList();
-        foreach (var host in LoopbackHosts)
-        {
-            if (!entries.Contains(host, StringComparer.OrdinalIgnoreCase))
-            {
-                entries.Add(host);
-            }
-        }
+        ArgumentNullException.ThrowIfNull(existingValues);
+
+        var entries = existingValues
+            .SelectMany(v => (v ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .Concat(LoopbackHosts)
+            .Distinct(StringComparer.OrdinalIgnoreCase);
         return string.Join(',', entries);
     }
 

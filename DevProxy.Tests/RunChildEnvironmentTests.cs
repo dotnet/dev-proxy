@@ -12,12 +12,13 @@ public class RunChildEnvironmentTests
     private const string RootPem = "-----BEGIN CERTIFICATE-----\nROOT\n-----END CERTIFICATE-----\n";
 
     [Theory]
-    [InlineData(null, "localhost,127.0.0.1,::1")]
-    [InlineData("", "localhost,127.0.0.1,::1")]
-    [InlineData("example.com, .corp", "example.com,.corp,localhost,127.0.0.1,::1")]
-    [InlineData("LOCALHOST,127.0.0.1", "LOCALHOST,127.0.0.1,::1")]
-    public void MergeNoProxy_AddsMissingLoopbackHosts(string? existing, string expected) =>
-        Assert.Equal(expected, RunChildEnvironment.MergeNoProxy(existing));
+    [InlineData(null, null, "localhost,127.0.0.1,::1")]
+    [InlineData("", "", "localhost,127.0.0.1,::1")]
+    [InlineData("example.com, .corp", null, "example.com,.corp,localhost,127.0.0.1,::1")]
+    [InlineData("LOCALHOST,127.0.0.1", null, "LOCALHOST,127.0.0.1,::1")]
+    [InlineData("upper.internal,shared", "lower.internal,SHARED", "upper.internal,shared,lower.internal,localhost,127.0.0.1,::1")]
+    public void MergeNoProxy_KeepsEntriesOfBothVariablesAndAddsLoopbackHosts(string? upper, string? lower, string expected) =>
+        Assert.Equal(expected, RunChildEnvironment.MergeNoProxy([upper, lower]));
 
     [Fact]
     public void GetVariables_OverridesProxiesAndMergesNoProxy()
@@ -25,6 +26,7 @@ public class RunChildEnvironmentTests
         var existing = new Dictionary<string, string>
         {
             ["HTTPS_PROXY"] = "http://corp:3128",
+            ["NO_PROXY"] = "upper.corp",
             ["no_proxy"] = "internal.corp"
         };
 
@@ -34,8 +36,8 @@ public class RunChildEnvironmentTests
         {
             Assert.Equal("http://127.0.0.1:1234", variables[name]);
         }
-        Assert.Equal("internal.corp,localhost,127.0.0.1,::1", variables["NO_PROXY"]);
-        Assert.Equal("internal.corp,localhost,127.0.0.1,::1", variables["no_proxy"]);
+        Assert.Equal("upper.corp,internal.corp,localhost,127.0.0.1,::1", variables["NO_PROXY"]);
+        Assert.Equal("upper.corp,internal.corp,localhost,127.0.0.1,::1", variables["no_proxy"]);
         Assert.Equal("/tmp/ca.pem", variables["NODE_EXTRA_CA_CERTS"]);
         Assert.Equal("1", variables["NODE_USE_ENV_PROXY"]);
         foreach (var name in RunChildEnvironment.CaBundleVariables)
