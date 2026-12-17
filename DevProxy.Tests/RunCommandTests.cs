@@ -45,6 +45,90 @@ public class RunCommandTests
     }
 
     [Theory]
+    [InlineData("npm", "a;b", new[] { "b/npm", "b/npm.cmd" }, "b/npm.cmd")]
+    [InlineData("npm", "a;b", new[] { "cwd/npm.cmd", "a/npm.exe" }, "cwd/npm.cmd")]
+    [InlineData("npm", "\"a\";;b", new[] { "a/npm.CMD" }, "a/npm.CMD")]
+    [InlineData("tool.cmd", "a", new[] { "a/tool.cmd" }, "a/tool.cmd")]
+    [InlineData("python3.11", "a", new[] { "a/python3.11.exe" }, "a/python3.11.exe")]
+    [InlineData("tools/run", "a", new[] { "a/tools/run.bat", "cwd/tools/run.bat" }, "cwd/tools/run.bat")]
+    [InlineData("missing", "a", new[] { "a/missing" }, null)]
+    public void FindWindowsCommand_ResolvesLikeAShell(string command, string path, string[] files, string? expected)
+    {
+        static string Full(string relative) => Path.Join("root", relative.Replace('/', Path.DirectorySeparatorChar));
+        // Windows file names are case-insensitive.
+        var existing = files.Select(Full).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var pathDirectories = string.Join(';', path.Split(';').Select(d => d.Length == 0 ? d : d.StartsWith('"') ? $"\"{Full(d.Trim('"'))}\"" : Full(d)));
+
+        var resolved = RunCommand.FindWindowsCommand(command.Replace('/', Path.DirectorySeparatorChar), Full("cwd"), pathDirectories, ".COM;.EXE;.BAT;.CMD", existing.Contains);
+
+        Assert.Equal(expected is null ? null : Full(expected), resolved, ignoreCase: true);
+    }
+
+    [Theory]
+    [InlineData(new[] { "test" }, null)]
+    [InlineData(new[] { "a b", "x=y", "" }, null)]
+    [InlineData(new[] { "a&b" }, "a&b")]
+    [InlineData(new[] { "ok", "100%" }, "100%")]
+    [InlineData(new[] { "say \"hi\"" }, "say \"hi\"")]
+    [InlineData(new[] { "a|b" }, "a|b")]
+    [InlineData(new[] { "line\nbreak" }, "line\nbreak")]
+    public void FindCmdUnsafeArgument_FindsCmdMetacharacters(string[] args, string? expected)
+    {
+        Assert.Equal(expected, RunCommand.FindCmdUnsafeArgument(@"C:\tools\npm.cmd", args));
+    }
+
+    [Fact]
+    public void FindCmdUnsafeArgument_ChecksBatchFilePath()
+    {
+        Assert.Equal(@"C:\100%\npm.cmd", RunCommand.FindCmdUnsafeArgument(@"C:\100%\npm.cmd", ["test"]));
+    }
+
+    [Fact]
+    public void CreateCmdArguments_QuotesBatchFileAndArgumentsThatNeedIt()
+    {
+        var arguments = RunCommand.CreateCmdArguments(@"C:\my tools\npm.cmd", ["test", "a b", "", "--x=y", @"d\ e\", @"f\"]);
+
+        Assert.Equal(@"/d /s /c """"C:\my tools\npm.cmd"" test ""a b"" """" ""--x=y"" ""d\ e\\"" f\""", arguments);
+    }
+
+    // Runs a real batch file through cmd.exe, so it runs only on Windows.
+    [Fact]
+    public async Task CreateStartInfo_RunsBatchFileWithArgumentsOnWindows()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var folder = Directory.CreateTempSubdirectory("devproxy run ");
+        try
+        {
+            var outputPath = Path.Join(folder.FullName, "out.txt");
+            await File.WriteAllTextAsync(Path.Join(folder.FullName, "tool.cmd"), """
+                @echo off
+                > "%~dp0out.txt" echo [%1] [%2] [%3] [%HTTPS_PROXY%]
+                exit /b 7
+                """.ReplaceLineEndings("\r\n"));
+            var resolved = RunCommand.FindWindowsCommand("tool", folder.FullName, null, null, File.Exists);
+            Assert.Equal(Path.Join(folder.FullName, "tool.cmd"), resolved);
+
+            var startInfo = RunCommand.CreateStartInfo(
+                ["tool", "test", "a b", "x=y"],
+                new Dictionary<string, string> { ["HTTPS_PROXY"] = "http://127.0.0.1:1234" },
+                resolved);
+            using var process = System.Diagnostics.Process.Start(startInfo)!;
+            await process.WaitForExitAsync();
+
+            Assert.Equal(7, process.ExitCode);
+            Assert.Equal("[test] [\"a b\"] [\"x=y\"] [http://127.0.0.1:1234]", (await File.ReadAllTextAsync(outputPath)).Trim());
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
     [InlineData(new string[] { }, new[] { "node" }, null)]
     [InlineData(new[] { "node" }, new string[] { }, "Put the command after '--'")]
     [InlineData(new string[] { }, new string[] { }, "Specify the command to run")]

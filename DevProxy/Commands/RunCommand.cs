@@ -4,6 +4,7 @@
 
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Proxy;
+using System.Buffers;
 using System.CommandLine;
 using System.CommandLine.Parsing;
 using System.ComponentModel;
@@ -25,6 +26,11 @@ sealed class RunCommand : Command
     internal const int CommandNotStartedExitCode = 127;
     internal const FailOn DefaultFailOn = FailOn.Violations | FailOn.NoTraffic;
     internal const string Usage = "devproxy run [options] -- <command> [args...]";
+    internal const int InvalidUsageExitCode = 2;
+    private const string DefaultPathExt = ".COM;.EXE;.BAT;.CMD";
+    // cmd.exe expands or interprets these even in quoted arguments, or they end quoting.
+    private static readonly SearchValues<char> CmdMetacharacters = SearchValues.Create("^&|<>%!\"\r\n");
+    private static readonly SearchValues<char> CmdArgumentDelimiters = SearchValues.Create(" \t,;=");
 
     private readonly ILogger _logger;
 
@@ -52,6 +58,10 @@ sealed class RunCommand : Command
             Sets for the command: HTTP_PROXY, HTTPS_PROXY, http_proxy, https_proxy,
             NO_PROXY and no_proxy (adds localhost, 127.0.0.1, ::1), NODE_EXTRA_CA_CERTS,
             NODE_USE_ENV_PROXY, SSL_CERT_FILE, REQUESTS_CA_BUNDLE, CURL_CA_BUNDLE.
+
+            On Windows, the command is resolved through PATH and PATHEXT, and batch files
+            (.cmd, .bat), such as npm.cmd, run through cmd.exe. Arguments to a batch file
+            can't contain ^ & | < > % ! or ". To use them, run cmd /d /c explicitly.
 
             Exit codes:
               <command's exit code>  When the command exits with a non-zero exit code
@@ -102,20 +112,97 @@ sealed class RunCommand : Command
             : (args[..separator], args[(separator + 1)..]);
     }
 
-    internal static ProcessStartInfo CreateStartInfo(string[] childArgs, IReadOnlyDictionary<string, string> environment)
+    /// <summary>
+    /// Resolves a command on Windows like a shell does, so that commands such as
+    /// <c>npm</c> resolve to <c>npm.cmd</c>. Searches the current directory and then
+    /// <c>PATH</c>, trying each extension in <c>PATHEXT</c>. A command with a directory
+    /// is resolved only against that directory.
+    /// </summary>
+    /// <returns>The path of the command, or <see langword="null"/> when it isn't found.</returns>
+    internal static string? FindWindowsCommand(string command, string currentDirectory, string? path, string? pathExt, Func<string, bool> fileExists)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(command);
+        ArgumentNullException.ThrowIfNull(currentDirectory);
+        ArgumentNullException.ThrowIfNull(fileExists);
+
+        var extensions = (string.IsNullOrWhiteSpace(pathExt) ? DefaultPathExt : pathExt)
+            .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var hasKnownExtension = extensions.Contains(Path.GetExtension(command), StringComparer.OrdinalIgnoreCase);
+
+        IEnumerable<string> basePaths = command.AsSpan().IndexOfAny(['\\', '/', ':']) >= 0
+            ? [Path.IsPathRooted(command) ? command : Path.Join(currentDirectory, command)]
+            : new[] { currentDirectory }
+                .Concat((path ?? string.Empty).Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(directory => directory.Trim('"'))
+                    .Where(directory => directory.Length > 0))
+                .Select(directory => Path.Join(directory, command));
+
+        return basePaths
+            .SelectMany(basePath => hasKnownExtension ? [basePath] : extensions.Select(extension => basePath + extension))
+            .FirstOrDefault(fileExists);
+    }
+
+    internal static bool IsBatchFile(string path) =>
+        Path.GetExtension(path) is var extension &&
+        (extension.Equals(".cmd", StringComparison.OrdinalIgnoreCase) || extension.Equals(".bat", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Returns the first of the batch file and its arguments that cmd.exe would interpret
+    /// rather than pass on unchanged, or <see langword="null"/> when they're all safe.
+    /// </summary>
+    internal static string? FindCmdUnsafeArgument(string batchFile, IEnumerable<string> args) =>
+        new[] { batchFile }.Concat(args).FirstOrDefault(arg => arg.AsSpan().IndexOfAny(CmdMetacharacters) >= 0);
+
+    /// <summary>
+    /// Builds the cmd.exe arguments that run a batch file with the given arguments.
+    /// The arguments must not contain cmd.exe metacharacters (see <see cref="FindCmdUnsafeArgument"/>).
+    /// </summary>
+    internal static string CreateCmdArguments(string batchFile, IEnumerable<string> args)
+    {
+        // /d skips AutoRun commands. /s with /c strips only the outer quotes, so the
+        // rest of the command line stays as written.
+        var commandLine = string.Join(' ', new[] { $"\"{batchFile}\"" }.Concat(args.Select(QuoteCmdArgument)));
+        return $"/d /s /c \"{commandLine}\"";
+    }
+
+    private static string QuoteCmdArgument(string arg)
+    {
+        // cmd.exe splits batch file arguments at spaces, tabs, commas, semicolons and equal signs.
+        if (arg.Length > 0 && arg.AsSpan().IndexOfAny(CmdArgumentDelimiters) < 0)
+        {
+            return arg;
+        }
+        // Programs that parse their command line with the C runtime rules, like node,
+        // would read a trailing backslash as escaping the closing quote.
+        var trailingBackslashes = arg.Length - arg.TrimEnd('\\').Length;
+        return $"\"{arg}{new string('\\', trailingBackslashes)}\"";
+    }
+
+    /// <param name="resolvedCommand">
+    /// The path of the command from <see cref="FindWindowsCommand"/>, or <see langword="null"/>
+    /// to let the OS resolve it. Batch files run through cmd.exe.
+    /// </param>
+    internal static ProcessStartInfo CreateStartInfo(string[] childArgs, IReadOnlyDictionary<string, string> environment, string? resolvedCommand = null)
     {
         ArgumentNullException.ThrowIfNull(childArgs);
         ArgumentNullException.ThrowIfNull(environment);
 
         // stdin, stdout and stderr are inherited so the command behaves like it runs on its own.
-        var startInfo = new ProcessStartInfo
+        var startInfo = new ProcessStartInfo { UseShellExecute = false };
+        if (resolvedCommand is not null && IsBatchFile(resolvedCommand))
         {
-            FileName = childArgs[0],
-            UseShellExecute = false
-        };
-        foreach (var arg in childArgs.AsSpan(1))
+            startInfo.FileName = string.IsNullOrEmpty(Environment.SystemDirectory)
+                ? "cmd.exe"
+                : Path.Join(Environment.SystemDirectory, "cmd.exe");
+            startInfo.Arguments = CreateCmdArguments(resolvedCommand, childArgs.Skip(1));
+        }
+        else
         {
-            startInfo.ArgumentList.Add(arg);
+            startInfo.FileName = resolvedCommand ?? childArgs[0];
+            foreach (var arg in childArgs.AsSpan(1))
+            {
+                startInfo.ArgumentList.Add(arg);
+            }
         }
         foreach (var (name, value) in environment)
         {
@@ -139,7 +226,25 @@ sealed class RunCommand : Command
         {
             var proxyUrl = SystemProxyAddress.ToHttpAuthority(proxyConfiguration.IPAddress, proxyConfiguration.Port);
             using var environment = RunChildEnvironment.Create(proxyUrl, app.Services.GetRequiredService<X509Certificate2>(), _logger);
-            var startInfo = CreateStartInfo(ChildArgs, environment.Variables);
+            string? resolvedCommand = null;
+            if (OperatingSystem.IsWindows())
+            {
+                resolvedCommand = FindWindowsCommand(
+                    ChildArgs[0],
+                    Environment.CurrentDirectory,
+                    Environment.GetEnvironmentVariable("PATH"),
+                    Environment.GetEnvironmentVariable("PATHEXT"),
+                    File.Exists);
+                if (resolvedCommand is not null && IsBatchFile(resolvedCommand) &&
+                    FindCmdUnsafeArgument(resolvedCommand, ChildArgs.Skip(1)) is { } unsafeArgument)
+                {
+                    _logger.LogError(
+                        "'{Command}' is a batch file that runs through cmd.exe, which would interpret the special characters in '{Argument}' (^ & | < > % ! \"). To run it with cmd.exe's rules, call cmd explicitly: devproxy run -- cmd /d /c {Command} ...",
+                        resolvedCommand, unsafeArgument, ChildArgs[0]);
+                    return InvalidUsageExitCode;
+                }
+            }
+            var startInfo = CreateStartInfo(ChildArgs, environment.Variables, resolvedCommand);
             // Record from the command's first request rather than when the
             // console service gets to it.
             if (proxyConfiguration.Record)
