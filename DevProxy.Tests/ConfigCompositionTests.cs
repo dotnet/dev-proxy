@@ -196,6 +196,21 @@ public sealed class ConfigCompositionTests : IDisposable
         Assert.Equal(rootConfigFile, ProxyConfiguration.GetConfigFilePath(configuration));
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    public void KeepsBlankIncludedReportsFolderUnset(string reportsFolder)
+    {
+        WriteFile("a/devproxyrc.json", $$"""
+            { "plugins": [], "reportsFolder": "{{reportsFolder}}" }
+            """);
+        var rootConfigFile = WriteFile("devproxyrc.json", """{ "include": ["a/devproxyrc.json"] }""");
+
+        var configuration = BuildConfiguration(rootConfigFile);
+
+        Assert.Null(ProxyConfiguration.ResolveReportsFolder(configuration["reportsFolder"], configuration));
+    }
+
     [Fact]
     public void KeepsNestedPluginSectionsOutOfGlobalSettings()
     {

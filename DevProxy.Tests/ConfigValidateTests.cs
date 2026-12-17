@@ -543,6 +543,40 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
+    public async Task StacksUrlsOfEnabledPluginsAfterTheUrlsOfTheirConfigFile()
+    {
+        _ = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "urlsToWatch": ["https://api.fabrikam.com/*"] },
+                { "name": "LatencyPlugin", "enabled": false, "pluginPath": {{RealPluginPath}}, "urlsToWatch": ["https://api.northwind.com/*"] }
+              ],
+              "urlsToWatch": ["!https://api.stripe.com/*"]
+            }
+            """);
+        _ = WriteIncludedConfig("b/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://api.stripe.com/v1/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
+            {
+              "include": ["a/devproxyrc.json", "b/devproxyrc.json"],
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "urlsToWatch": ["https://api.stripe.com/*"] }],
+              "urlsToWatch": ["https://api.contoso.com/*"]
+            }
+            """);
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal(
+            ["https://api.contoso.com/*", "https://api.stripe.com/*", "!https://api.stripe.com/*", "https://api.fabrikam.com/*", "https://api.stripe.com/v1/*"],
+            result.GetProperty("urlsToWatch").EnumerateArray().Select(u => u.GetString()));
+        Assert.DoesNotContain(result.GetProperty("warnings").EnumerateArray(), w => w.GetProperty("path").GetString() == "urlsToWatch");
+    }
+
+    [Fact]
     public async Task ValidatesIncludedPluginSettingsWithRootValidateSchemas()
     {
         WriteIncludedConfig("api/devproxyrc.json", $$"""

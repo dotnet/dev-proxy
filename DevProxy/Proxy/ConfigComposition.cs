@@ -253,7 +253,8 @@ static class ConfigComposition
         var values = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         if (setting.Value is not null)
         {
-            values[setting.Path] = _pathSettings.Contains(setting.Key)
+            // Blank paths mean that the setting is unset, so keep them as-is
+            values[setting.Path] = _pathSettings.Contains(setting.Key) && !string.IsNullOrWhiteSpace(setting.Value)
                 ? ProxyUtils.GetFullPath(setting.Value, configFile)
                 : setting.Value;
             return values;

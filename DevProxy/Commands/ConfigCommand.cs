@@ -680,7 +680,10 @@ sealed class ConfigCommand : Command
 
             if (hasIncludes)
             {
-                stackedUrls = [.. urlPatterns.Select(p => (p, (string?)null)), .. includedUrlPatterns.Select(u => (u.Pattern, (string?)u.Source))];
+                stackedUrls = [
+                    .. urlPatterns.Concat(GetEnabledPluginUrls(configuration)).Select(p => (p, (string?)null)),
+                    .. includedUrlPatterns.Select(u => (u.Pattern, (string?)u.Source))
+                ];
                 WarnAboutShadowedUrls(stackedUrls, warnings);
                 urlPatterns = [.. stackedUrls.Select(u => u.Pattern)];
             }
@@ -695,6 +698,18 @@ sealed class ConfigCommand : Command
         WriteResults(isJsonOutput, resolvedConfigFile, errors, warnings, pluginNames, urlPatterns, logger, stackedUrls);
         return isConfigValid ? 0 : 2;
     }
+
+    /// <summary>
+    /// Gets the URLs that enabled plugins watch, in the order of the plugins.
+    /// Like the proxy, they follow the config file's own URLs in the stacked
+    /// list of URLs to watch.
+    /// </summary>
+    private static IEnumerable<string> GetEnabledPluginUrls(IConfiguration? configuration) =>
+        configuration?.GetSection("plugins").GetChildren()
+            .Where(p => !bool.TryParse(p["enabled"], out var enabled) || enabled)
+            .SelectMany(p => p.GetSection("urlsToWatch").GetChildren())
+            .Select(u => u.Value)
+            .OfType<string>() ?? [];
 
     /// <summary>
     /// Warns about URLs from a config file that the proxy never intercepts,
@@ -874,7 +889,7 @@ sealed class ConfigCommand : Command
                 hasEnabledPlugins |= await ValidateConfigFileAsync(
                     json, document.RootElement, configuration, path, path, false, validateSchemas,
                     httpClient, logger, errors, warnings, pluginNames, urlPatterns, cancellationToken);
-                includedUrlPatterns.AddRange(urlPatterns.Select(p => (p, path)));
+                includedUrlPatterns.AddRange(urlPatterns.Concat(GetEnabledPluginUrls(configuration)).Select(p => (p, path)));
             }
         }
 
