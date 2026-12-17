@@ -114,11 +114,6 @@ public sealed class MockGeneratorPlugin(
             }
 
             var recordedMock = CreateMock(request.Context.Session);
-            if (recordedMock is null)
-            {
-                continue;
-            }
-
             recordedMocks.Add(recordedMock);
             Logger.LogDebug("Added mock for {Method} {Url}", recordedMock.Mock.Request!.Method, recordedMock.Mock.Request.Url);
         }
@@ -127,6 +122,8 @@ public sealed class MockGeneratorPlugin(
         {
             SetBodyFragments(recordedMocks);
         }
+
+        SkipLoneEmptyResponses(recordedMocks);
 
         if (recordedMocks.Count == 0)
         {
@@ -214,7 +211,7 @@ public sealed class MockGeneratorPlugin(
             log.Context?.Session is { } session && requestPositions.TryGetValue(session.SessionId, out var position) ? position : -1);
     }
 
-    private RecordedMock? CreateMock(IProxySession session)
+    private RecordedMock CreateMock(IProxySession session)
     {
         var request = session.Request;
         var response = session.Response!;
@@ -222,12 +219,6 @@ public sealed class MockGeneratorPlugin(
 
         var (jsonBody, binaryBody) = GetResponseBody(response);
         var statusCode = (int)response.StatusCode;
-        // skip mock if it's 200 but has no body
-        if (statusCode == 200 && jsonBody is null && binaryBody is null)
-        {
-            Logger.LogDebug("Skipping mock with 200 response code and no body");
-            return null;
-        }
 
         var mock = new MockResponse
         {
@@ -253,7 +244,8 @@ public sealed class MockGeneratorPlugin(
             .Prepend(statusCode.ToString(CultureInfo.InvariantCulture))
             .Append(binaryBody is not null ? Convert.ToBase64String(SHA256.HashData(binaryBody)) : JsonSerializer.Serialize(jsonBody)));
         var requestBody = Configuration.MatchRequestBody && request.Method != "GET" && request.HasBody ? request.BodyString : null;
-        return new(mock, binaryBody, responseKey, request.OriginalUrl, requestBody, request.ContentType);
+        var isEmptyOk = statusCode == 200 && jsonBody is null && binaryBody is null;
+        return new(mock, binaryBody, responseKey, request.OriginalUrl, requestBody, request.ContentType, isEmptyOk);
     }
 
     private string GetHeaderValue(string name, string value)
@@ -584,7 +576,7 @@ public sealed class MockGeneratorPlugin(
     private static List<RecordedMock> ReplayInRecordedOrder(List<RecordedMock> recordedMocks)
     {
         var matchers = recordedMocks
-            .Select(m => new MockMatcher(m.Mock.Request!.Method, m.Mock.Request.Url, m.Mock.Request.BodyFragment))
+            .Select(MockMatcher.For)
             .ToArray();
         var distinctMatchers = matchers.Distinct().ToArray();
         // only a wildcard URL can match a request recorded for another matcher;
@@ -636,11 +628,42 @@ public sealed class MockGeneratorPlugin(
     }
 
     /// <summary>
+    /// Skips 200 responses without a body, unless a mock with a body counts the
+    /// same request for <c>nth</c>. Then the empty response keeps its place in
+    /// the sequence, so that the later responses replay with their recorded
+    /// <c>nth</c>.
+    /// </summary>
+    private void SkipLoneEmptyResponses(List<RecordedMock> recordedMocks)
+    {
+        var withBody = recordedMocks.Where(m => !m.IsEmptyOk).Select(MockMatcher.For).ToArray();
+        var matchers = withBody.ToHashSet();
+        var wildcardMatchers = withBody
+            .Where(m => m.Url.Contains('*', StringComparison.Ordinal))
+            .ToLookup(m => m.Method);
+
+        _ = recordedMocks.RemoveAll(m =>
+        {
+            if (!m.IsEmptyOk ||
+                matchers.Contains(MockMatcher.For(m)) ||
+                wildcardMatchers[m.Mock.Request!.Method].Any(w => w.Matches(m)))
+            {
+                return false;
+            }
+
+            Logger.LogDebug("Skipping {Method} {Url} with 200 response code and no body", m.Mock.Request!.Method, m.Mock.Request.Url);
+            return true;
+        });
+    }
+
+    /// <summary>
     /// The part of a mock that MockResponsePlugin uses to match requests and to
     /// count them for <c>nth</c>.
     /// </summary>
     private sealed record MockMatcher(string Method, string Url, string? BodyFragment)
     {
+        public static MockMatcher For(RecordedMock recordedMock) =>
+            new(recordedMock.Mock.Request!.Method, recordedMock.Mock.Request.Url, recordedMock.Mock.Request.BodyFragment);
+
         public bool Equals(MockMatcher? other) =>
             other is not null &&
             Method == other.Method &&
@@ -695,7 +718,7 @@ public sealed class MockGeneratorPlugin(
         return new() { UrlsToWatch = [.. urlsToWatch] };
     }
 
-    private sealed record RecordedMock(MockResponse Mock, byte[]? BinaryBody, string ResponseKey, string RequestUrl, string? RequestBody, string? RequestContentType);
+    private sealed record RecordedMock(MockResponse Mock, byte[]? BinaryBody, string ResponseKey, string RequestUrl, string? RequestBody, string? RequestContentType, bool IsEmptyOk);
 
     private sealed class ReplayConfig
     {

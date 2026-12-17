@@ -861,6 +861,40 @@ public sealed class GenerationPluginsIntegrationTests
         }
     }
 
+    [Fact]
+    public async Task MockGenerator_KeepsEmptyResponsesInRecordedSequences()
+    {
+        var generator = CreateMockGenerator();
+        static RequestLog Empty(string url) => TestExchange
+            .Request("GET", url)
+            .WithResponse(HttpStatusCode.OK)
+            .AsRequestLog(MessageType.InterceptedResponse);
+
+        var (dir, folder) = await GenerateMocksAsync(generator, [
+            JsonExchange("GET", "https://api.contoso.com/status", """{ "state": "a" }"""),
+            Empty("https://api.contoso.com/status"),
+            JsonExchange("GET", "https://api.contoso.com/status", """{ "state": "b" }"""),
+            Empty("https://api.contoso.com/ping")]);
+        try
+        {
+            // a lone empty response is skipped
+            Assert.DoesNotContain(ReadMocks(folder), m => m.GetProperty("request").GetProperty("url").GetString() == "https://api.contoso.com/ping");
+
+            using var replay = await ReplayHost.StartAsync(folder.FullName);
+            var first = await replay.SendAsync("GET", "https://api.contoso.com/status");
+            var second = await replay.SendAsync("GET", "https://api.contoso.com/status");
+            var third = await replay.SendAsync("GET", "https://api.contoso.com/status");
+
+            Assert.Equal((HttpStatusCode.OK, "a"), (first.Status, JsonElement.Parse(first.Body).GetProperty("state").GetString()));
+            Assert.Equal((HttpStatusCode.OK, string.Empty), second);
+            Assert.Equal((HttpStatusCode.OK, "b"), (third.Status, JsonElement.Parse(third.Body).GetProperty("state").GetString()));
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
     /// <summary>
     /// Replays a generated mocks folder with MockResponsePlugin, configured
     /// with the folder's devproxyrc.json.
