@@ -60,6 +60,19 @@ sealed class DevProxyCommand : RootCommand
     internal const string OutputOptionName = "--output";
     internal const string DetachedOptionName = "--detach";
     internal const string InternalDaemonOptionName = "--_internal-daemon";
+    internal const string InternalUnattendedOptionName = "--_internal-unattended";
+
+    // Replaces --detach/-d with --_internal-daemon, prepended so that a trailing
+    // option missing its value (like a bare --report-dir) doesn't consume it.
+    // The daemon's stdin is always redirected, so the launcher tells it whether
+    // the user started Dev Proxy without a terminal (by a script or an agent).
+    internal static string[] BuildDaemonArgs(string[] args, bool isInputRedirected)
+    {
+        string[] internalArgs = isInputRedirected
+            ? [InternalDaemonOptionName, InternalUnattendedOptionName]
+            : [InternalDaemonOptionName];
+        return [.. internalArgs, .. args.Where(a => a is not "--detach" and not "-d" and not InternalUnattendedOptionName)];
+    }
     internal const string NoColorOptionName = "--no-color";
     internal const string FailOnOptionName = "--fail-on";
 
@@ -83,6 +96,7 @@ sealed class DevProxyCommand : RootCommand
     private static bool _isPluginCommandResolved;
     private static bool _isDetachedModeResolved;
     private static bool _isInternalDaemonResolved;
+    private static bool _isInternalUnattendedResolved;
     private static bool _stdioLogFilePathResolved;
     private static bool _detachedLogFilePathResolved;
     private static volatile bool _isPluginCommandRunning;
@@ -170,7 +184,7 @@ sealed class DevProxyCommand : RootCommand
             new Option<string?>(ConfigFileOptionName, "-c")
         };
         // The install-cert validator only adds parse errors, which don't affect command detection
-        rootCommand.AddOptions(CreateRootOptions(new ProxyConfiguration(new ConfigurationBuilder().Build(), isCi: false)));
+        rootCommand.AddOptions(CreateRootOptions(new ProxyConfiguration(new ConfigurationBuilder().Build(), isUnattended: false)));
 
         var parseResult = rootCommand.Parse(args);
         if (parseResult.CommandResult.Command != exportCommand ||
@@ -345,8 +359,28 @@ sealed class DevProxyCommand : RootCommand
             }
 
             var args = Environment.GetCommandLineArgs();
-            field = args.Contains("--_internal-daemon");
+            field = args.Contains(InternalDaemonOptionName);
             _isInternalDaemonResolved = true;
+            return field;
+        }
+    }
+
+    /// <summary>
+    /// Set by the detached launcher when it was started without a terminal, so the
+    /// daemon (whose stdin is always redirected) knows how the user started Dev Proxy.
+    /// </summary>
+    public static bool IsInternalUnattended
+    {
+        get
+        {
+            if (_isInternalUnattendedResolved)
+            {
+                return field;
+            }
+
+            var args = Environment.GetCommandLineArgs();
+            field = args.Contains(InternalUnattendedOptionName);
+            _isInternalUnattendedResolved = true;
             return field;
         }
     }
@@ -1079,6 +1113,12 @@ sealed class DevProxyCommand : RootCommand
             Hidden = true
         };
 
+        var internalUnattendedOption = new Option<bool?>(InternalUnattendedOptionName)
+        {
+            Description = "Internal use only - do not use directly",
+            Hidden = true
+        };
+
         var noColorOption = new Option<bool>(NoColorOptionName)
         {
             Description = "Disable colored output",
@@ -1097,6 +1137,7 @@ sealed class DevProxyCommand : RootCommand
             failOnOption,
             installCertOption,
             internalDaemonOption,
+            internalUnattendedOption,
             ipAddressOption,
             logLevelOption,
             noColorOption,
@@ -1296,7 +1337,7 @@ sealed class DevProxyCommand : RootCommand
         {
             _proxyConfiguration.InstallCert = installCert.Value;
         }
-        LogCiDefaults(asSystemProxy, installCert);
+        LogUnattendedDefaults(asSystemProxy, installCert);
         var timeout = parseResult.GetValueOrDefault<long?>(TimeoutOptionName);
         if (timeout is not null)
         {
@@ -1322,25 +1363,26 @@ sealed class DevProxyCommand : RootCommand
         }
     }
 
-    private void LogCiDefaults(bool? asSystemProxyOption, bool? installCertOption)
+    private void LogUnattendedDefaults(bool? asSystemProxyOption, bool? installCertOption)
     {
         if (_proxyConfiguration is not ProxyConfiguration proxyConfiguration ||
-            !ShouldLogCiDefaults(proxyConfiguration, asSystemProxyOption, installCertOption))
+            !ShouldLogUnattendedDefaults(proxyConfiguration, asSystemProxyOption, installCertOption))
         {
             return;
         }
 
         _logger.LogInformation(
-            "CI environment detected. Using asSystemProxy: {AsSystemProxy}, installCert: {InstallCert}. To change, use {AsSystemProxyOption} and {InstallCertOption} or set asSystemProxy and installCert in the config file.",
+            "{Reason} To avoid changing machine-wide settings, using asSystemProxy: {AsSystemProxy}, installCert: {InstallCert}. To change, use {AsSystemProxyOption} and {InstallCertOption} or set asSystemProxy and installCert in the config file. To trust the root certificate, run 'devproxy cert ensure'.",
+            ProxyConfiguration.IsCi ? "CI environment detected." : "Running without a terminal.",
             proxyConfiguration.AsSystemProxy.ToString().ToLowerInvariant(),
             proxyConfiguration.InstallCert.ToString().ToLowerInvariant(),
             AsSystemProxyOptionName,
             InstallCertOptionName);
     }
 
-    internal static bool ShouldLogCiDefaults(ProxyConfiguration proxyConfiguration, bool? asSystemProxyOption, bool? installCertOption) =>
-        (proxyConfiguration.AsSystemProxyDefaultedForCi && asSystemProxyOption is null) ||
-        (proxyConfiguration.InstallCertDefaultedForCi && installCertOption is null);
+    internal static bool ShouldLogUnattendedDefaults(ProxyConfiguration proxyConfiguration, bool? asSystemProxyOption, bool? installCertOption) =>
+        (proxyConfiguration.AsSystemProxyDefaultedForUnattended && asSystemProxyOption is null) ||
+        (proxyConfiguration.InstallCertDefaultedForUnattended && installCertOption is null);
 
     internal static Task CheckForNewVersionInBackgroundAsync(UpdateNotification updateNotification, ReleaseType releaseType, ILogger logger, CancellationToken cancellationToken) =>
         Task.Run(() => CheckForNewVersionAsync(updateNotification, releaseType, logger, cancellationToken), CancellationToken.None);

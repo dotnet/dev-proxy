@@ -10,17 +10,9 @@ static class HasRunFlag
 {
     private static readonly string filename = Path.Combine(ProxyUtils.AppFolder!, ".hasrun");
 
-    public static bool CreateIfMissing()
-    {
-        if (File.Exists(filename))
-        {
-            return false;
-        }
+    public static bool Exists() => File.Exists(filename);
 
-        return Create();
-    }
-
-    private static bool Create()
+    public static bool Create()
     {
         try
         {

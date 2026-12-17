@@ -70,6 +70,15 @@ public class RootTrustPolicyTests
     }
 
     [Fact]
+    public void Decide_Mac_FirstRun_NoAnswer_Skips()
+    {
+        var action = RootTrustPolicy.Decide(
+            isMac: true, isWindows: false, installCert: true, noFirstRun: false, isFirstRun: true, firstRunAnswer: null);
+
+        Assert.Equal(RootTrustAction.Skip, action);
+    }
+
+    [Fact]
     public void Decide_Mac_NotFirstRun_Skips()
     {
         var action = RootTrustPolicy.Decide(

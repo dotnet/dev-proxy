@@ -83,12 +83,7 @@ static async Task<int> StartDetachedProcessAsync(string[] args)
     StateManager.CleanupOldLogs();
 
     // Build the arguments for the daemon process
-    // Replace --detach/-d with --_internal-daemon. Prepend it so that a trailing
-    // option missing its value (like a bare --report-dir) doesn't consume it.
-    var daemonArgs = args
-        .Where(a => a is not "--detach" and not "-d")
-        .Prepend(DevProxyCommand.InternalDaemonOptionName)
-        .ToArray();
+    var daemonArgs = DevProxyCommand.BuildDaemonArgs(args, Console.IsInputRedirected);
 
     var executablePath = Environment.ProcessPath;
     if (string.IsNullOrEmpty(executablePath))
