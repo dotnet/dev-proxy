@@ -375,6 +375,27 @@ public sealed class GenerationPluginsIntegrationTests
     }
 
     [Fact]
+    public async Task MockGenerator_GivesConcurrentExportsSeparateFolders()
+    {
+        var plugin = CreateMockGenerator();
+        var urls = Enumerable.Range(1, 16).Select(i => $"https://api.contoso.com/items/{i}").ToArray();
+        var dir = await InTempCwdAsync(() => Task.WhenAll(urls.Select(url => Task.Run(() =>
+            plugin.AfterRecordingStopAsync(Recording([JsonExchange("GET", url, "{}")]), CancellationToken.None)))));
+        try
+        {
+            var folders = dir.GetDirectories("mocks-*");
+            Assert.Equal(urls.Length, folders.Length);
+            Assert.Equal(urls.Order(), folders.Select(f => Assert.Single(ReadMocks(f)).GetProperty("request").GetProperty("url").GetString()).Order());
+            // no temporary folders are left behind
+            Assert.Equal(folders.Length, dir.GetFileSystemInfos().Length);
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task MockGenerator_NumbersConcurrentRequestsInArrivalOrder()
     {
         var plugin = CreateMockGenerator();

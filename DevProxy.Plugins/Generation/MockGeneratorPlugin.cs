@@ -142,26 +142,42 @@ public sealed class MockGeneratorPlugin(
         // stable so that repeated requests to the same URL keep their recorded order.
         mocks = [.. mocks.OrderByDescending(m => m.Mock.Request!.Url, StringComparer.Ordinal)];
 
-        var folderName = CreateOutputFolder($"mocks-{DateTime.Now:yyyyMMddHHmmss}");
-        Logger.LogDebug("Writing mocks to {FolderName}...", folderName);
-
-        var binaryBodyCount = 0;
-        foreach (var mock in mocks.Where(m => m.BinaryBody is not null))
+        // write to a private folder first and then claim the final name with a
+        // rename, which fails if the name is taken, so that concurrent exports
+        // never share or overwrite each other's folder
+        var tempFolder = Directory.CreateDirectory($".devproxy-mocks-{Guid.NewGuid():N}").Name;
+        string folderName;
+        try
         {
-            var fileName = $"response-{++binaryBodyCount}.bin";
-            Logger.LogDebug("Writing response body to {FileName}...", fileName);
-            await File.WriteAllBytesAsync(Path.Combine(folderName, fileName), mock.BinaryBody!, cancellationToken);
-            mock.Mock.Response!.Body = $"@{fileName}";
+            Logger.LogDebug("Writing mocks to {FolderName}...", tempFolder);
+
+            var binaryBodyCount = 0;
+            foreach (var mock in mocks.Where(m => m.BinaryBody is not null))
+            {
+                var fileName = $"response-{++binaryBodyCount}.bin";
+                Logger.LogDebug("Writing response body to {FileName}...", fileName);
+                await File.WriteAllBytesAsync(Path.Combine(tempFolder, fileName), mock.BinaryBody!, cancellationToken);
+                mock.Mock.Response!.Body = $"@{fileName}";
+            }
+
+            var mocksFile = new MockResponseConfiguration { Mocks = [.. mocks.Select(m => m.Mock)] };
+            Logger.LogDebug("Serializing mocks...");
+            await File.WriteAllTextAsync(Path.Combine(tempFolder, MocksFileName), JsonSerializer.Serialize(mocksFile, ProxyUtils.JsonSerializerOptions), cancellationToken);
+            await File.WriteAllTextAsync(Path.Combine(tempFolder, ConfigFileName), JsonSerializer.Serialize(CreateReplayConfig(mocks), ProxyUtils.JsonSerializerOptions), cancellationToken);
+
+            folderName = MoveToOutputFolder(tempFolder, $"mocks-{DateTime.Now:yyyyMMddHHmmss}");
+        }
+        catch
+        {
+            if (Directory.Exists(tempFolder))
+            {
+                Directory.Delete(tempFolder, recursive: true);
+            }
+            throw;
         }
 
-        var mocksFile = new MockResponseConfiguration { Mocks = [.. mocks.Select(m => m.Mock)] };
         var mocksFilePath = Path.Combine(folderName, MocksFileName);
-        Logger.LogDebug("Serializing mocks...");
-        await File.WriteAllTextAsync(mocksFilePath, JsonSerializer.Serialize(mocksFile, ProxyUtils.JsonSerializerOptions), cancellationToken);
-
         var configFilePath = Path.Combine(folderName, ConfigFileName);
-        await File.WriteAllTextAsync(configFilePath, JsonSerializer.Serialize(CreateReplayConfig(mocks), ProxyUtils.JsonSerializerOptions), cancellationToken);
-
         if (Logger.IsEnabled(LogLevel.Information))
         {
             Logger.LogInformation("Created mock file {FileName} with {MocksCount} mocks. To replay them, run Dev Proxy with --config-file {ConfigFile}", mocksFilePath, mocks.Count, configFilePath);
@@ -177,18 +193,30 @@ public sealed class MockGeneratorPlugin(
     }
 
     /// <summary>
-    /// Creates a new folder, so that a recording exported in the same second as
-    /// another one doesn't overwrite or mix with its files.
+    /// Renames the folder to the first free name based on <paramref name="baseName"/>,
+    /// so that a recording exported in the same second as another one doesn't
+    /// overwrite or mix with its files. The rename fails when the target exists,
+    /// which makes claiming the name atomic, also across processes.
     /// </summary>
-    private static string CreateOutputFolder(string baseName)
+    private static string MoveToOutputFolder(string folder, string baseName)
     {
-        var folderName = baseName;
-        for (var i = 2; Directory.Exists(folderName) || File.Exists(folderName); i++)
+        for (var i = 1; ; i++)
         {
-            folderName = $"{baseName}-{i}";
+            var folderName = i == 1 ? baseName : $"{baseName}-{i}";
+            if (Directory.Exists(folderName) || File.Exists(folderName))
+            {
+                continue;
+            }
+            try
+            {
+                Directory.Move(folder, folderName);
+                return folderName;
+            }
+            catch (IOException) when (Directory.Exists(folderName) || File.Exists(folderName))
+            {
+                // another export claimed the name first
+            }
         }
-        _ = Directory.CreateDirectory(folderName);
-        return folderName;
     }
 
     /// <summary>
