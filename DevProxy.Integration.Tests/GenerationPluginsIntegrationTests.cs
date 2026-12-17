@@ -545,9 +545,16 @@ public sealed class GenerationPluginsIntegrationTests
             .WithResponse(
                 HttpStatusCode.Redirect,
                 headers: [("Location", "https://app.contoso.com/callback?code=canary-code&state=s1#access_token=canary-fragment&state=s1")])
+            .AsRequestLog(MessageType.InterceptedResponse),
+        TestExchange
+            .Request("GET", "https://api.contoso.com/items")
+            .WithResponse(
+                HttpStatusCode.OK,
+                headers: [("Content-Type", "application/json"), ("Link", "<https://api.contoso.com/items?page=2&api_key=canary-link>; rel=\"next\", <https://api.contoso.com/items?page=9>; rel=\"last\"")],
+                body: "[]")
             .AsRequestLog(MessageType.InterceptedResponse)];
 
-    private static readonly string[] Canaries = ["canary-query", "canary-auth", "canary-cookie", "canary-email", "canary-secret", "canary-token", "canary-refresh", "canary-pascal", "canary-code", "canary-fragment", "canary-apikey"];
+    private static readonly string[] Canaries = ["canary-query", "canary-auth", "canary-cookie", "canary-email", "canary-secret", "canary-token", "canary-refresh", "canary-pascal", "canary-code", "canary-fragment", "canary-apikey", "canary-link"];
 
     private static async Task<string> ReadFolderAsync(DirectoryInfo folder) =>
         string.Join('\n', await Task.WhenAll(folder.GetFiles("*", SearchOption.AllDirectories).Select(f => File.ReadAllTextAsync(f.FullName))));
@@ -584,6 +591,11 @@ public sealed class GenerationPluginsIntegrationTests
             Assert.Contains(redirect.GetProperty("response").GetProperty("headers").EnumerateArray(), h =>
                 h.GetProperty("name").GetString() == "Location" &&
                 h.GetProperty("value").GetString() == "https://app.contoso.com/callback?code=REDACTED&state=s1#access_token=REDACTED&state=s1");
+
+            var items = mocks.Single(m => m.GetProperty("request").GetProperty("url").GetString()!.EndsWith("/items", StringComparison.Ordinal));
+            Assert.Contains(items.GetProperty("response").GetProperty("headers").EnumerateArray(), h =>
+                h.GetProperty("name").GetString() == "Link" &&
+                h.GetProperty("value").GetString() == "<https://api.contoso.com/items?page=2&api_key=REDACTED>; rel=\"next\", <https://api.contoso.com/items?page=9>; rel=\"last\"");
         }
         finally
         {
@@ -805,6 +817,26 @@ public sealed class GenerationPluginsIntegrationTests
             // excluded and unwatched URLs pass through
             Assert.Null(await replay.SendIfWatchedAsync("GET", "https://api.contoso.com/health"));
             Assert.Null(await replay.SendIfWatchedAsync("GET", "https://example.com/"));
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task MockGenerator_ReplayWatchesUrlsWithLiteralDollarSigns()
+    {
+        var generator = CreateMockGenerator("{}", "https://api.contoso.com/price$");
+        var (dir, folder) = await GenerateMocksAsync(generator, [
+            JsonExchange("GET", "https://api.contoso.com/price$", "[]")]);
+        try
+        {
+            using var config = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(folder.FullName, "devproxyrc.json")));
+            Assert.Equal("https://api.contoso.com/price$", config.RootElement.GetProperty("urlsToWatch").EnumerateArray().Single().GetString());
+
+            using var replay = await ReplayHost.StartAsync(folder.FullName);
+            Assert.Equal(HttpStatusCode.OK, (await replay.SendIfWatchedAsync("GET", "https://api.contoso.com/price$"))?.Status);
         }
         finally
         {

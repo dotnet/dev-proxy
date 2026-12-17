@@ -62,6 +62,9 @@ public sealed class MockGeneratorPlugin(
         "Content-Location", "Location"
     };
 
+    // URI references in a Link header, like <https://api.contoso.com/items?page=2>; rel="next"
+    private static readonly Regex s_linkTargetRegex = new("<([^>]*)>", RegexOptions.Compiled);
+
     // JSON properties that commonly hold credentials in response bodies, for example
     // OAuth token responses. Generic names, like code or key, are left out because
     // they also appear in non-sensitive payloads, such as error responses.
@@ -259,6 +262,12 @@ public sealed class MockGeneratorPlugin(
         if (s_urlHeaders.Contains(name))
         {
             return RedactUrlParameters(value, Redacted);
+        }
+
+        // pagination links, keeping their attributes
+        if (string.Equals(name, "Link", StringComparison.OrdinalIgnoreCase))
+        {
+            return s_linkTargetRegex.Replace(value, m => $"<{RedactUrlParameters(m.Groups[1].Value, Redacted)}>");
         }
 
         if (!Http.SensitiveHeaders.Contains(name, StringComparer.OrdinalIgnoreCase))
