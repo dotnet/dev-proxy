@@ -52,6 +52,28 @@ public sealed class ConfigValidateTests : IDisposable
         Assert.DoesNotContain(GetPaths(result, "warnings"), p => p.StartsWith("plugins", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("""{ "urlsToWatch": [] }""")]
+    [InlineData("""{ "plugins": [], "urlsToWatch": [] }""")]
+    [InlineData("""{ "plugins": [ { "name": "LatencyPlugin", "enabled": false, "pluginPath": "missing.dll" } ], "urlsToWatch": [] }""")]
+    public async Task AcceptsConfigurationWithoutEnabledPlugins(string config)
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync(config);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+        Assert.Contains("plugins", GetPaths(result, "warnings"));
+    }
+
+    [Fact]
+    public async Task RejectsPluginsThatAreNotAnArray()
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""{ "plugins": {}, "urlsToWatch": [] }""");
+
+        Assert.Equal(2, exitCode);
+        Assert.Contains("plugins", GetPaths(result, "errors"));
+    }
+
     [Fact]
     public async Task ReportsPluginWithoutUrlsToWatch()
     {

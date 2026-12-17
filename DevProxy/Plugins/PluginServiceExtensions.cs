@@ -77,10 +77,8 @@ static class PluginServiceExtensions
             globallyWatchedUrls.Add(ConvertToRegex("https://*/*"));
         }
 
-        if (pluginReferences is null || !pluginReferences.Any(p => p.Enabled))
-        {
-            throw new InvalidOperationException("No plugins configured or enabled. Please add a plugin to the configuration file.");
-        }
+        pluginReferences ??= [];
+        _ = services.AddSingleton(new EnabledPluginDeclarations(pluginReferences.Count(p => p.Enabled)));
 
         var defaultUrlsToWatch = globallyWatchedUrls.ToHashSet();
         var configFileDirectory = string.Empty;
