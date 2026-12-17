@@ -313,7 +313,8 @@ public sealed class RunRecorderTests
 
         await plugin.BeforeRequestAsync(new(throttledSession, new ResponseState()) { GlobalData = globalData, SessionData = throttledSessionData }, CancellationToken.None);
         throttledRequests.Add(throttler);
-        var inFlightRequest = new ProxyRequestArgs(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] };
+        // A preceding RewritePlugin routed the request to a local server
+        var inFlightRequest = new ProxyRequestArgs(CreateSession("https://api.contoso.com/items", rewrittenUrl: "http://localhost:3000/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] };
         await plugin.AfterResponseAsync(new(throttledSession, new ResponseState()) { GlobalData = globalData, SessionData = throttledSessionData }, CancellationToken.None);
         await plugin.BeforeRequestAsync(inFlightRequest, CancellationToken.None);
         await Task.Delay(_retryAfterOneSecondElapsed);
@@ -325,6 +326,8 @@ public sealed class RunRecorderTests
         Assert.Equal(1, summary.Faults);
         Assert.Equal(1, summary.Checks);
         Assert.Equal(0, summary.Violations);
+        // Findings report the URL the client called, not the rewritten one
+        Assert.Equal("https://api.contoso.com/items", Assert.Single(summary.Findings).ExampleUrl);
     }
 
     [Fact]
@@ -614,7 +617,7 @@ public sealed class RunRecorderTests
     // Long enough for a Retry-After period of 1 second to end
     private static readonly TimeSpan _retryAfterOneSecondElapsed = TimeSpan.FromMilliseconds(1100);
 
-    private static IProxySession CreateSession(string url, string? retryAfter = null)
+    private static IProxySession CreateSession(string url, string? retryAfter = null, string? rewrittenUrl = null)
     {
         var responseHeaders = new HeaderCollection();
         if (retryAfter is not null)
@@ -627,8 +630,8 @@ public sealed class RunRecorderTests
         });
         var request = FakeInterface<IHttpRequest>.Create(new()
         {
-            [nameof(IHttpRequest.RequestUri)] = new Uri(url),
-            [nameof(IHttpRequest.Url)] = url,
+            [nameof(IHttpRequest.RequestUri)] = new Uri(rewrittenUrl ?? url),
+            [nameof(IHttpRequest.Url)] = rewrittenUrl ?? url,
             [nameof(IHttpRequest.OriginalUrl)] = url,
             [nameof(IHttpRequest.Method)] = "GET",
             [nameof(IHttpRequest.Headers)] = new HeaderCollection(),
