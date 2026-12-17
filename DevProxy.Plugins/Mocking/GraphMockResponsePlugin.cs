@@ -50,6 +50,12 @@ public class GraphMockResponsePlugin(
             return;
         }
 
+        if (e.ResponseState.HasBeenSet)
+        {
+            Logger.LogRequest("Response already set by another plugin", MessageType.Skipped, new LoggingContext(e.ProxySession));
+            return;
+        }
+
         var batch = JsonSerializer.Deserialize<GraphBatchRequestPayload>(e.ProxySession.Request.BodyString, ProxyUtils.JsonSerializerOptions);
         if (batch is null)
         {

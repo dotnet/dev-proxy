@@ -14,6 +14,7 @@ using Microsoft.OpenApi;
 using Microsoft.OpenApi.Reader;
 using System.Globalization;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -417,9 +418,7 @@ public sealed class OpenApiValidationPlugin(
         else if (match.Operation is null)
         {
             statusCode = HttpStatusCode.MethodNotAllowed;
-            var allowedMethods = (match.PathItem?.Operations?.Keys ?? Enumerable.Empty<HttpMethod>())
-                .Select(m => m.Method.ToUpperInvariant());
-            headers.Add(new("Allow", string.Join(", ", allowedMethods)));
+            headers.Add(new("Allow", string.Join(", ", GetAllowedMethods(request))));
         }
         else
         {
@@ -430,19 +429,20 @@ public sealed class OpenApiValidationPlugin(
                 : HttpStatusCode.BadRequest;
         }
 
-        string body;
+        byte[] body;
         if (match.Operation is not null &&
             OpenApiResponseBuilder.TryBuildDocumentedResponse(match.Operation, statusCode, out var documented))
         {
-            body = documented!.Body ?? string.Empty;
-            if (documented.ContentType is not null)
+            var (bytes, contentType) = EncodeBody(documented!.Body ?? string.Empty, documented.ContentType);
+            body = bytes;
+            if (contentType is not null)
             {
-                headers.Add(new("Content-Type", documented.ContentType));
+                headers.Add(new("Content-Type", contentType));
             }
         }
         else
         {
-            body = CreateProblemDetails(statusCode, outcome.Issues);
+            body = Encoding.UTF8.GetBytes(CreateProblemDetails(statusCode, outcome.Issues));
             headers.Add(new("Content-Type", "application/problem+json"));
         }
 
@@ -564,6 +564,60 @@ public sealed class OpenApiValidationPlugin(
             _ = pointer.Append('/').Append(token.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal));
         }
         return pointer.ToString();
+    }
+
+    // encodes the body with the charset that the content type declares, so that the
+    // bytes match the header, falling back to UTF-8 for unsupported charsets
+    private static (byte[] Body, string? ContentType) EncodeBody(string body, string? contentType)
+    {
+        if (contentType is null ||
+            !MediaTypeHeaderValue.TryParse(contentType, out var mediaType) ||
+            string.IsNullOrEmpty(mediaType.CharSet))
+        {
+            return (Encoding.UTF8.GetBytes(body), contentType);
+        }
+
+        try
+        {
+            return (Encoding.GetEncoding(mediaType.CharSet.Trim('"')).GetBytes(body), contentType);
+        }
+        catch (ArgumentException)
+        {
+            mediaType.CharSet = "utf-8";
+            return (Encoding.UTF8.GetBytes(body), mediaType.ToString());
+        }
+    }
+
+    // the methods that the most specific matching path documents for the request URL,
+    // with server-level overrides applied, across all specs
+    private List<string> GetAllowedMethods(IHttpRequest request)
+    {
+        var requestUri = new Uri(request.OriginalUrl);
+        var requestUrl = requestUri.GetLeftPart(UriPartial.Path);
+        string[] requestUrls = requestUri.IsDefaultPort && requestUri.Port >= 0
+            ? [requestUrl, InsertPort(requestUri, requestUrl)]
+            : [requestUrl];
+
+        var methods = new List<string>();
+        foreach (var server in _specs.SelectMany(s => s.Servers))
+        {
+            foreach (var relativePath in GetRelativePaths(server, requestUrls))
+            {
+                if (FindPaths(server, relativePath).FirstOrDefault().Path is not { } path)
+                {
+                    continue;
+                }
+
+                foreach (var method in path.Operations.Keys.Select(m => m.Method.ToUpperInvariant()))
+                {
+                    if (!methods.Contains(method, StringComparer.Ordinal))
+                    {
+                        methods.Add(method);
+                    }
+                }
+            }
+        }
+        return methods;
     }
 
     private OperationMatch? FindOperation(IHttpRequest request)

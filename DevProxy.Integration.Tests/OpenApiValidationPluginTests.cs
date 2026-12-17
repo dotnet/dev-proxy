@@ -8,6 +8,7 @@ using System.Text.Json;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Proxy.Http;
 using DevProxy.Abstractions.Utils;
+using DevProxy.Plugins.Mocking;
 using DevProxy.Plugins.Reporting;
 using DevProxy.Proxy;
 using DevProxy.Proxy.Kestrel.Http;
@@ -2059,8 +2060,8 @@ public sealed class OpenApiValidationPluginTests : IDisposable
     [InlineData("$[\"a/b~c\"]", "/a~1b~0c")]
     [InlineData("$[\"x]y\"].z", "/x]y/z")]
     [InlineData("tags[1]", "/1")]
-    public void ToJsonPointer_ConvertsValidatorPaths(string path, string pointer) =>
-        Assert.Equal(pointer, OpenApiValidationPlugin.ToJsonPointer(path, path.StartsWith('$') ? "$" : "tags"));
+    public void ToJsonPointer_ConvertsValidatorPaths(string path, string expected) =>
+        Assert.Equal(expected, OpenApiValidationPlugin.ToJsonPointer(path, path.StartsWith('$') ? "$" : "tags"));
 
     private static string EndToEndSpec(string host) => $$"""
         openapi: 3.0.3
@@ -2123,6 +2124,147 @@ public sealed class OpenApiValidationPluginTests : IDisposable
 
         Assert.DoesNotContain(origin.ReceivedRequests, r => r.PathAndQuery.StartsWith("/json", StringComparison.Ordinal));
         Assert.Equal(1, runRecorder.GetSummary().Violations);
+    }
+
+    [Fact]
+    public async Task ValidateRequests_RejectMode_AllowHeaderListsServerScopedMethodsAcrossSpecs()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_dir.FullName, "write.yaml"), """
+            openapi: 3.0.3
+            info: { title: Write, version: '1.0' }
+            servers:
+              - url: https://api.contoso.com
+            paths:
+              /items:
+                put:
+                  responses: { '204': { description: ok } }
+            """);
+        await File.WriteAllTextAsync(Path.Combine(_dir.FullName, "items.yaml"), """
+            openapi: 3.0.3
+            info: { title: Items, version: '1.0' }
+            servers:
+              - url: https://api.contoso.com
+            paths:
+              /items:
+                get:
+                  responses: { '204': { description: ok } }
+                post:
+                  servers:
+                    - url: https://write.contoso.com
+                  responses: { '204': { description: ok } }
+            """);
+        var plugin = await CreateRejectingPluginAsync("items.yaml", "write.yaml");
+        var exchange = TestExchange.Request("POST", "https://api.contoso.com/items");
+
+        await plugin.BeforeRequestAsync(exchange.RequestArgs, CancellationToken.None);
+
+        var response = exchange.Session.Response!;
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, response.StatusCode);
+        Assert.Equal("GET, PUT", Assert.Single(response.Headers.GetAll("Allow")).Value);
+    }
+
+    private async Task<OpenApiValidationPlugin> CreateRejectingPluginAsync(params string[] specFiles)
+    {
+        var proxyConfig = new TestProxyConfiguration
+        {
+            ConfigFile = Path.Combine(_dir.FullName, "devproxyrc.json"),
+        };
+        var files = string.Join(", ", specFiles.Select(f => $"\"{f}\""));
+        var plugin = new OpenApiValidationPlugin(
+            TestDefaults.HttpClient,
+            NullLogger<OpenApiValidationPlugin>.Instance,
+            KestrelProxyHarness.BuildUrlsToWatch("api.contoso.com"),
+            proxyConfig,
+            PluginConfig.FromJson($$"""
+                { "specFiles": [ {{files}} ], "validateRequests": true, "onInvalidRequest": "reject" }
+                """));
+
+        using var pluginHost = new PluginTestHost(proxyConfig);
+        await plugin.InitializeAsync(pluginHost.CreateInitArgs(), CancellationToken.None);
+        return plugin;
+    }
+
+    [Fact]
+    public async Task ValidateRequests_RejectMode_EncodesDocumentedBodyWithDeclaredCharset()
+    {
+        var plugin = await CreateRequestValidationPluginAsync("reject", new RunRecorder(), spec: """
+            openapi: 3.0.3
+            info: { title: Items, version: '1.0' }
+            servers:
+              - url: https://api.contoso.com
+            paths:
+              /items:
+                get:
+                  parameters:
+                    - { name: q, in: query, required: true, schema: { type: string } }
+                  responses:
+                    '204': { description: ok }
+                    '400':
+                      description: invalid
+                      content:
+                        text/plain; charset=iso-8859-1:
+                          example: Ungültig
+            """);
+        var exchange = TestExchange.Request("GET", "https://api.contoso.com/items");
+
+        await plugin.BeforeRequestAsync(exchange.RequestArgs, CancellationToken.None);
+
+        var response = exchange.Session.Response!;
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("text/plain; charset=iso-8859-1", response.ContentType);
+        Assert.Equal(Encoding.Latin1.GetBytes("Ungültig"), response.Body.ToArray());
+    }
+
+    [Fact]
+    public async Task ValidateRequests_RejectMode_GraphBatchMockKeepsRejection()
+    {
+        var plugin = await CreateRequestValidationPluginAsync("reject", new RunRecorder(), spec: """
+            openapi: 3.0.3
+            info: { title: Graph, version: '1.0' }
+            servers:
+              - url: https://graph.microsoft.com/v1.0
+            paths:
+              /$batch:
+                post:
+                  requestBody:
+                    required: true
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          required: [ requests, atomic ]
+                          properties:
+                            requests:
+                              type: array
+                              items: { type: object }
+                            atomic: { type: boolean }
+                  responses:
+                    '200': { description: ok }
+            """, host: "graph.microsoft.com");
+        var proxyConfig = new TestProxyConfiguration
+        {
+            ConfigFile = Path.Combine(_dir.FullName, "devproxyrc.json"),
+        };
+        var graphMock = new GraphMockResponsePlugin(
+            TestDefaults.HttpClient,
+            NullLogger<GraphMockResponsePlugin>.Instance,
+            KestrelProxyHarness.BuildUrlsToWatch("graph.microsoft.com"),
+            proxyConfig,
+            PluginConfig.FromJson("""
+                { "mocks": [ { "request": { "url": "https://graph.microsoft.com/v1.0/me" }, "response": { "statusCode": 200 } } ] }
+                """));
+        using (var pluginHost = new PluginTestHost(proxyConfig))
+        {
+            await graphMock.InitializeAsync(pluginHost.CreateInitArgs(), CancellationToken.None);
+        }
+        var exchange = TestExchange.Request("POST", "https://graph.microsoft.com/v1.0/$batch",
+            headers: [("Content-Type", "application/json")],
+            body: """{ "requests": [ { "id": "1", "method": "GET", "url": "/me" } ] }""");
+
+        await plugin.BeforeRequestAsync(exchange.RequestArgs, CancellationToken.None);
+        await graphMock.BeforeRequestAsync(exchange.RequestArgs, CancellationToken.None);
+
+        Assert.Equal(HttpStatusCode.BadRequest, exchange.Session.Response!.StatusCode);
     }
 
     private sealed class RequestLogger : ILogger<OpenApiValidationPlugin>
