@@ -95,9 +95,9 @@ public sealed class MinimalCsomPermissionsPlugin(
                 continue;
             }
 
-            if (!ProxyUtils.MatchesUrlToWatch(UrlsToWatch, request.Context.Session.Request.RequestUri.AbsoluteUri))
+            if (!ProxyUtils.MatchesUrlToWatch(UrlsToWatch, request.Context.Session.Request.OriginalUrl))
             {
-                Logger.LogDebug("URL not matched: {Url}", request.Context.Session.Request.RequestUri.AbsoluteUri);
+                Logger.LogDebug("URL not matched: {Url}", request.Context.Session.Request.OriginalUrl);
                 continue;
             }
 

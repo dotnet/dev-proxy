@@ -7,6 +7,11 @@
       "type": "string",
       "description": "The URL of the JSON schema used to validate this configuration file."
     },
+    "matchOriginalUrl": {
+      "type": "boolean",
+      "default": true,
+      "description": "When true (default), plugins match URLs and report rewritten requests by the URL the client requested. When false, a rewritten URL becomes the request's URL for matching and reporting."
+    },
     "rewritesFile": {
       "type": "string",
       "default": "rewrites.json",

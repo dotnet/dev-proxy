@@ -75,7 +75,7 @@ internal static class AuthDetector
             return DetectAuthorizationAuth(bearerToken, logger);
         }
 
-        var authQueryParam = GetAuthQueryParameter(httpRequest.RequestUri);
+        var authQueryParam = GetAuthQueryParameter(new Uri(httpRequest.OriginalUrl));
         if (authQueryParam is not null)
         {
             logger.LogDebug("Found auth query parameter: {AuthQueryParam}", authQueryParam);
