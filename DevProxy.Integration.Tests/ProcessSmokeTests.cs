@@ -30,6 +30,7 @@ namespace DevProxy.Integration.Tests;
 public sealed class ProcessSmokeTests
 {
     private static readonly TimeSpan s_startupTimeout = TimeSpan.FromSeconds(90);
+    private const string SyntheticApiToken = "synthetic-api-token-0123456789abcdefghijklmnop";
 
     private const string DetachInheritsRedirectedHandlesOnWindows =
         "On Windows the --detach daemon inherits the caller's redirected output handles, so output never reaches EOF.";
@@ -215,13 +216,9 @@ public sealed class ProcessSmokeTests
     }
 
     [SkipOnWindowsTheory(DetachInheritsRedirectedHandlesOnWindows)]
-    [InlineData("text", "cli")]
-    [InlineData("json", "cli")]
-    [InlineData("text", "config")]
-    [InlineData("json", "config")]
-    [InlineData("text", null)]
-    [InlineData("json", null)]
-    public async Task Status_HonorsInstanceTokenSuppression_ExplicitRetrievalRemainsAvailable(string output, string? ciSource)
+    [InlineData("text")]
+    [InlineData("json")]
+    public async Task Detach_NeverPrintsApiToken_ExplicitRetrievalRemainsAvailable(string output)
     {
         var host = Path.Combine(Path.GetDirectoryName(LocateHostDll())!,
             OperatingSystem.IsWindows() ? "devproxy.exe" : "devproxy");
@@ -229,6 +226,7 @@ public sealed class ProcessSmokeTests
 
         var workDir = Directory.CreateTempSubdirectory("devproxy-status-");
         var managementDir = workDir.CreateSubdirectory("management");
+        var environment = new Dictionary<string, string> { ["DEV_PROXY_API_TOKEN"] = SyntheticApiToken };
         int? pid = null;
         string? logFile = null;
         try
@@ -240,50 +238,56 @@ public sealed class ProcessSmokeTests
             config["mocksPlugin"]!["mocksFile"] = Path.Combine(workDir.FullName, "mocks.json");
             await File.WriteAllTextAsync(Path.Combine(workDir.FullName, "mocks.json"), MocksFile);
             await File.WriteAllTextAsync(Path.Combine(managementDir.FullName, "devproxyrc.json"), config.ToJsonString());
-            if (ciSource == "config")
-            {
-                config["env"] = new JsonObject { ["CI"] = "1" };
-            }
             await File.WriteAllTextAsync(Path.Combine(workDir.FullName, "devproxyrc.json"), config.ToJsonString());
 
-            var args = new List<string>
-            {
+            var startup = await RunCommandAsync(host, workDir.FullName,
+            [
                 "--detach", "--as-system-proxy", "false", "--port", "0", "--api-port", "0",
-                "--install-cert", "false", "--no-first-run", "--output", "json",
-            };
-            if (ciSource == "cli")
-            {
-                args.AddRange(["--env", "CI=1"]);
-            }
-            var startup = await RunCommandAsync(host, workDir.FullName, args);
+                "--install-cert", "false", "--no-first-run", "--output", output,
+            ], environment);
             Assert.Equal(0, startup.ExitCode);
-            var started = GetResultData(startup.Output);
-            pid = started.GetProperty("pid").GetInt32();
-            logFile = started.GetProperty("logFile").GetString();
+            if (output == "json")
+            {
+                var started = GetResultData(startup.Output);
+                pid = started.GetProperty("pid").GetInt32();
+                logFile = started.GetProperty("logFile").GetString();
+                Assert.False(started.TryGetProperty("token", out _));
+            }
+            else
+            {
+                var lines = startup.Output.Split('\n').Select(line => line.Trim()).ToArray();
+                pid = int.Parse(lines.Single(line => line.StartsWith("PID:", StringComparison.Ordinal))["PID:".Length..].Trim(),
+                    System.Globalization.CultureInfo.InvariantCulture);
+                logFile = lines.Single(line => line.StartsWith("Log file:", StringComparison.Ordinal))["Log file:".Length..].Trim();
+            }
+            Assert.Contains($"devproxy api token --pid {pid}", startup.Output, StringComparison.Ordinal);
+            Assert.DoesNotContain(SyntheticApiToken, startup.Output, StringComparison.Ordinal);
+            Assert.DoesNotContain(SyntheticApiToken, startup.Error, StringComparison.Ordinal);
 
-            var tokenResult = await RunCommandAsync(host, managementDir.FullName,
-                ["api", "token", "--pid", pid.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
+            var pidArg = pid.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var tokenResult = await RunCommandAsync(host, managementDir.FullName, ["api", "token", "--pid", pidArg]);
             Assert.Equal(0, tokenResult.ExitCode);
-            var token = tokenResult.Output.Split('\n')
-                .Select(line => line.Trim())
-                .Single(line => line.Length == 64 && line.All(Uri.IsHexDigit));
+            Assert.Contains(SyntheticApiToken, tokenResult.Output, StringComparison.Ordinal);
 
-            var status = await RunCommandAsync(host, managementDir.FullName,
-                ["status", "--pid", pid.Value.ToString(System.Globalization.CultureInfo.InvariantCulture), "--output", output]);
+            var status = await RunCommandAsync(host, managementDir.FullName, ["status", "--pid", pidArg, "--output", output]);
             Assert.Equal(0, status.ExitCode);
-            var shouldDisplayToken = ciSource is null;
-            Assert.Equal(shouldDisplayToken, status.Output.Contains(token, StringComparison.Ordinal));
+            Assert.DoesNotContain(SyntheticApiToken, status.Output, StringComparison.Ordinal);
+            Assert.DoesNotContain(SyntheticApiToken, status.Error, StringComparison.Ordinal);
             if (output == "json")
             {
                 var data = GetResultData(status.Output);
                 Assert.Equal("available", data.GetProperty("apiStatus").GetString());
-                Assert.Equal(shouldDisplayToken, data.TryGetProperty("token", out _));
+                Assert.False(data.TryGetProperty("token", out _));
             }
             else
             {
                 Assert.Contains("Dev Proxy is running.", status.Output, StringComparison.Ordinal);
-                Assert.Equal(shouldDisplayToken, status.Output.Contains("API token:", StringComparison.Ordinal));
             }
+
+            Assert.NotNull(logFile);
+            var log = await File.ReadAllTextAsync(logFile);
+            Assert.Contains($"devproxy api token --pid {pid}", log, StringComparison.Ordinal);
+            Assert.DoesNotContain(SyntheticApiToken, log, StringComparison.Ordinal);
         }
         finally
         {
@@ -304,6 +308,53 @@ public sealed class ProcessSmokeTests
                 }
                 DeleteWorkDir(workDir);
             }
+        }
+    }
+
+    [Theory]
+    [InlineData("text")]
+    [InlineData("json")]
+    public async Task Foreground_NeverPrintsApiToken(string output)
+    {
+        var hostDll = LocateHostDll();
+        Assert.True(File.Exists(hostDll), $"DevProxy host not built at {hostDll}. Run `dotnet build DevProxy` first.");
+
+        var workDir = Directory.CreateTempSubdirectory("devproxy-token-");
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(workDir.FullName, "mocks.json"), MocksFile);
+            await File.WriteAllTextAsync(Path.Combine(workDir.FullName, "devproxyrc.json"), ConfigFile);
+
+            using var process = StartHost(hostDll, workDir.FullName,
+                new Dictionary<string, string> { ["DEV_PROXY_API_TOKEN"] = SyntheticApiToken }, ["--output", output]);
+            try
+            {
+                var stdout = new System.Text.StringBuilder();
+                using var cts = new CancellationTokenSource(s_startupTimeout);
+                // The token hint (text) or the API instructions (JSON) follow the API startup
+                // messages, which previously included the token.
+                var marker = $"devproxy api token --pid {process.Id}";
+                while (!stdout.ToString().Contains(marker, StringComparison.Ordinal))
+                {
+                    var line = await ReadLineAsync(process.StandardOutput, cts.Token);
+                    Assert.True(line is not null, $"Dev Proxy didn't print the token hint.\nSTDOUT:\n{stdout}");
+                    _ = stdout.AppendLine(line);
+                }
+
+                StopHost(process);
+                _ = stdout.Append(await process.StandardOutput.ReadToEndAsync(CancellationToken.None));
+                var stderr = await process.StandardError.ReadToEndAsync(CancellationToken.None);
+                Assert.DoesNotContain(SyntheticApiToken, stdout.ToString(), StringComparison.Ordinal);
+                Assert.DoesNotContain(SyntheticApiToken, stderr, StringComparison.Ordinal);
+            }
+            finally
+            {
+                StopHost(process);
+            }
+        }
+        finally
+        {
+            DeleteWorkDir(workDir);
         }
     }
 
@@ -843,7 +894,8 @@ public sealed class ProcessSmokeTests
         }
     }
 
-    private static Process StartHost(string hostDll, string workDir)
+    private static Process StartHost(string hostDll, string workDir,
+        IReadOnlyDictionary<string, string>? environment = null, IEnumerable<string>? extraArgs = null)
     {
         var psi = new ProcessStartInfo
         {
@@ -853,6 +905,14 @@ public sealed class ProcessSmokeTests
             RedirectStandardError = true,
             UseShellExecute = false,
         };
+        if (environment is not null)
+        {
+            psi.Environment.Remove("CI");
+            foreach (var (name, value) in environment)
+            {
+                psi.Environment[name] = value;
+            }
+        }
         psi.ArgumentList.Add(hostDll);
         psi.ArgumentList.Add("--config-file");
         psi.ArgumentList.Add(Path.Combine(workDir, "devproxyrc.json"));
@@ -867,6 +927,10 @@ public sealed class ProcessSmokeTests
         psi.ArgumentList.Add("--install-cert");
         psi.ArgumentList.Add("false");
         psi.ArgumentList.Add("--no-first-run");
+        foreach (var arg in extraArgs ?? [])
+        {
+            psi.ArgumentList.Add(arg);
+        }
 
         var process = new Process { StartInfo = psi };
         Assert.True(process.Start(), "Failed to start DevProxy host process.");

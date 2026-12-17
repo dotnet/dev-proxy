@@ -165,18 +165,18 @@ Plugin-specific override:
 
 ## API Authentication and Binding
 
-Every API request requires `Authorization: Bearer <token>`. Startup and `devproxy status` show the per-process token in text and JSON, including redirected output and daemon logs. Tokens survive configuration reloads but change on process restart.
+Every API request requires `Authorization: Bearer <token>`. Dev Proxy never prints the per-process token in startup output, `devproxy status` or logs, so it doesn't leak into CI logs or coding agent transcripts. Startup prints a `devproxy api token --pid <PID>` hint instead. Tokens survive configuration reloads but change on process restart.
 
 To use a known token, for example when an orchestrator starts Dev Proxy and calls its API, set the `DEV_PROXY_API_TOKEN` environment variable before starting the proxy, or pass it with `--env` or the config `env` section. The value must be at least 32 characters, not counting trailing `=` padding, and use only ASCII letters, digits, `-`, `.`, `_`, `~`, `+`, `/`, and trailing `=`; surrounding whitespace is trimmed. Invalid values stop startup with an error. The token is still saved for `devproxy status`, `devproxy api token`, and `devproxy stop`.
 
-When the `CI` environment variable is set, automatic token output is suppressed. Explicit retrieval remains available:
+Retrieve the token explicitly:
 
 ```bash
 TOKEN=$(devproxy api token)
 curl --noproxy '*' --fail http://127.0.0.1:8897/proxy -H "Authorization: Bearer $TOKEN"
 ```
 
-For multiple instances, select one with `devproxy api token --pid <PID>`. Use `devproxy status --output json` to discover its actual API URL, especially with `--api-port 0`. Status emits one JSONL `result` per instance, with `pid`, `apiUrl`, `token`, `apiStatus` and instance details. The token is omitted in CI; `apiStatus` distinguishes `available`, `unauthorized`, `invalidCredentials`, and `unavailable`. An empty result has `running: false`.
+For multiple instances, select one with `devproxy api token --pid <PID>`. Use `devproxy status --output json` to discover its actual API URL, especially with `--api-port 0`. Status emits one JSONL `result` per instance, with `pid`, `apiUrl`, `apiStatus` and instance details; `apiStatus` distinguishes `available`, `unauthorized`, `invalidCredentials`, and `unavailable`. An empty result has `running: false`.
 
 Status exits with `0` when a matching running instance is found, even if its API cannot be queried, and `1` when none is found. Check the diagnostic or `apiStatus` field for API availability and authentication failures.
 
@@ -236,7 +236,7 @@ Detached mode runs Dev Proxy in the background as a separate process. Use it for
 devproxy --detach
 ```
 
-Output includes PID, proxy URL, API URL, token (outside CI), and log file path:
+Output includes PID, proxy URL, API URL, and log file path. Use `devproxy api token --pid <PID>` to get the API token:
 
 ```text
 Dev Proxy started in background.
@@ -244,7 +244,6 @@ Dev Proxy started in background.
   PID:       6456
   Proxy URL: http://127.0.0.1:8000
   API URL:   http://127.0.0.1:8897
-  API token: <session-token>
   Log file:  /Users/user/.local/dev-proxy/logs/devproxy-6456-2026-03-05.log
 ```
 
@@ -255,7 +254,7 @@ devproxy --detach --output json
 ```
 
 ```json
-{"type":"result","data":{"pid":6456,"proxyUrl":"http://127.0.0.1:8000","apiUrl":"http://127.0.0.1:8897","token":"<session-token>","logFile":"/Users/user/.local/dev-proxy/logs/devproxy-6456-2026-03-05.log"},"timestamp":"2026-03-05T14:22:42.0000000Z"}
+{"type":"result","data":{"pid":6456,"proxyUrl":"http://127.0.0.1:8000","apiUrl":"http://127.0.0.1:8897","logFile":"/Users/user/.local/dev-proxy/logs/devproxy-6456-2026-03-05.log"},"timestamp":"2026-03-05T14:22:42.0000000Z"}
 ```
 
 ### Common Detached Mode Patterns

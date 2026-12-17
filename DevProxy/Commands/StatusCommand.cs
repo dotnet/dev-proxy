@@ -28,11 +28,11 @@ internal sealed class StatusCommand : Command
                     devproxy status --pid 12345
                     devproxy status --output json
 
-                Uses the current user's instance credentials. Tokens are included unless CI is set
-                for this command or token output is suppressed by the running instance.
-                JSON output: one result event per instance, with pid, apiUrl, token, apiStatus,
+                Uses the current user's instance credentials. The API token isn't shown;
+                retrieve it with devproxy api token --pid <PID>.
+                JSON output: one result event per instance, with pid, apiUrl, apiStatus,
                 port, recording, asSystemProxy, configFile, logFile and startedAt.
-                An empty result has running: false. Token is omitted when output is suppressed.
+                An empty result has running: false.
                 Exit codes: 0 = matching instance found; 1 = no matching instance.
                 API errors are reported in the output without changing the instance's running status.
                 """)
@@ -95,13 +95,11 @@ internal sealed class StatusCommand : Command
     private async Task PrintInstanceStatusAsync(ProxyInstanceState state, OutputFormat outputFormat, CancellationToken cancellationToken)
     {
         ProxyStatusInfo? proxyInfo = null;
-        string? token = null;
         var apiStatus = "unavailable";
         var message = "Dev Proxy appears to be running (API not responding).";
         try
         {
             using var httpClient = await ApiSecurity.CreateClientAsync(state, TimeSpan.FromSeconds(5), cancellationToken);
-            token = ApiSecurity.ShouldDisplayTokenFor(state) ? httpClient.DefaultRequestHeaders.Authorization!.Parameter : null;
             using var response = await httpClient.GetAsync("/proxy", cancellationToken);
 
             if (response.IsSuccessStatusCode)
@@ -135,7 +133,6 @@ internal sealed class StatusCommand : Command
                 state.Pid,
                 state.ProxyUrl,
                 state.ApiUrl,
-                token,
                 apiStatus,
                 message,
                 state.Port,
@@ -153,10 +150,6 @@ internal sealed class StatusCommand : Command
         Console.WriteLine($"  PID:              {state.Pid}");
         Console.WriteLine($"  Proxy URL:        {state.ProxyUrl}");
         Console.WriteLine($"  API URL:          {state.ApiUrl}");
-        if (token is not null)
-        {
-            Console.WriteLine($"  API token:        {token}");
-        }
         Console.WriteLine($"  System proxy:     {(state.AsSystemProxy ? "Yes" : "No")}");
         if (proxyInfo is not null)
         {

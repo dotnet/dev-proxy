@@ -744,7 +744,7 @@ sealed class DevProxyCommand : RootCommand
 
             if (_proxyConfiguration.Output != OutputFormat.Json)
             {
-                ApiSecurity.LogTokenOnce(_logger);
+                ApiSecurity.LogTokenHintOnce(_logger);
             }
 
             if (!System.Net.IPAddress.IsLoopback(System.Net.IPAddress.Parse(_proxyConfiguration.ApiIpAddress)))
@@ -1347,8 +1347,7 @@ sealed class DevProxyCommand : RootCommand
             ProcessStartTime = StateManager.GetCurrentProcessStartTime(),
             ConfigFile = _proxyConfiguration.ConfigFile,
             Port = _proxyConfiguration.Port,
-            AsSystemProxy = IsSystemProxyRegistration(_app?.Services.GetService<SystemProxySession>()),
-            SuppressTokenOutput = !ApiSecurity.ShouldDisplayToken
+            AsSystemProxy = IsSystemProxyRegistration(_app?.Services.GetService<SystemProxySession>())
         };
 
         await StateManager.SaveStateAsync(state);

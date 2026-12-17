@@ -33,7 +33,7 @@ curl --noproxy '*' --fail -X POST http://127.0.0.1:8897/proxy \
 
 Use `--record` to start recording automatically when Dev Proxy starts.
 
-These API examples require Dev Proxy 3.3.1 or later. Set `CI=true` when starting the proxy in CI to suppress automatic token output; explicit `api token` retrieval still works. Disable shell tracing around credentials. With multiple instances, use `api token --pid <PID>` and the API URL reported by `devproxy status`.
+These API examples require Dev Proxy 3.3.1 or later. Dev Proxy never prints the token in its output or logs; retrieve it explicitly with `api token`. Disable shell tracing around credentials. With multiple instances, use `api token --pid <PID>` and the API URL reported by `devproxy status`.
 
 ## Plugin Architecture for Analysis
 
