@@ -622,6 +622,58 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
+    public async Task ResolvesEnvironmentPlaceholdersWhenWarningAboutShadowedUrls()
+    {
+        _ = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["!https://${API_HOST}/*", "https://api.contoso.com/*"]
+            }
+            """);
+        var second = WriteIncludedConfig("b/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://api.stripe.com/v1/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""
+            { "include": ["a/devproxyrc.json", "b/devproxyrc.json"], "env": { "API_HOST": "api.stripe.com" } }
+            """);
+
+        Assert.Equal(0, exitCode);
+        Assert.Contains("!https://api.stripe.com/*", result.GetProperty("urlsToWatch").EnumerateArray().Select(u => u.GetString()));
+        var warning = Assert.Single(result.GetProperty("warnings").EnumerateArray(), w => w.GetProperty("path").GetString() == "urlsToWatch");
+        Assert.Equal(second, warning.GetProperty("source").GetString());
+    }
+
+    [Fact]
+    public async Task ChecksIncludedRequiredVersionUnlessRootOverridesIt()
+    {
+        var included = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "requiredVersion": "0.0.1",
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://a.example.com/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""{ "include": ["a/devproxyrc.json"] }""");
+
+        Assert.Equal(2, exitCode);
+        var error = Assert.Single(result.GetProperty("errors").EnumerateArray());
+        Assert.Equal("requiredVersion", error.GetProperty("path").GetString());
+        Assert.Equal(included, error.GetProperty("source").GetString());
+
+        (exitCode, result) = await ValidateWithExitCodeAsync("""
+            { "include": ["a/devproxyrc.json"], "requiredVersion": ">=0.0.1" }
+            """);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+    }
+
+    [Fact]
     public async Task StacksUrlsOfEnabledPluginsAfterTheUrlsOfTheirConfigFile()
     {
         _ = WriteIncludedConfig("a/devproxyrc.json", $$"""

@@ -682,7 +682,7 @@ sealed class ConfigCommand : Command
             if (hasIncludes)
             {
                 stackedUrls = [
-                    .. urlPatterns.Concat(GetEnabledPluginUrls(configuration)).Select(p => (p, (string?)null)),
+                    .. GetWatchedUrls(configuration, urlPatterns).Select(p => (p, (string?)null)),
                     .. includedUrlPatterns.Select(u => (u.Pattern, (string?)u.Source))
                 ];
                 WarnAboutShadowedUrls(stackedUrls, warnings);
@@ -705,6 +705,21 @@ sealed class ConfigCommand : Command
     /// Like the proxy, they follow the config file's own URLs in the stacked
     /// list of URLs to watch.
     /// </summary>
+    /// <summary>
+    /// Gets the URLs that a config file adds to the proxy-wide list of URLs
+    /// to watch: its own URLs followed by the URLs of its enabled plugins.
+    /// Like the proxy, uses the values with resolved environment placeholders
+    /// and falls back to the raw URLs if the configuration couldn't be loaded.
+    /// </summary>
+    private static IEnumerable<string> GetWatchedUrls(IConfiguration? configuration, List<string> rawUrls) =>
+        (configuration is null
+            ? rawUrls
+            : configuration.GetSection("urlsToWatch").GetChildren()
+                .Select(u => u.Value)
+                .Where(u => !string.IsNullOrEmpty(u))
+                .OfType<string>())
+        .Concat(GetEnabledPluginUrls(configuration));
+
     private static IEnumerable<string> GetEnabledPluginUrls(IConfiguration? configuration) =>
         configuration?.GetSection("plugins").GetChildren()
             .Where(p => !bool.TryParse(p["enabled"], out var enabled) || enabled)
@@ -881,6 +896,14 @@ sealed class ConfigCommand : Command
             globalSettings.GetValueOrDefault(ValidateSchemasKey);
         var validateSchemas = !(bool.TryParse(validateSchemasValue, out var parsedValidateSchemas) && !parsedValidateSchemas);
 
+        if (rootConfiguration[VersionRequirement.ConfigKey] is null &&
+            globalSettings.GetValueOrDefault(VersionRequirement.ConfigKey) is { } requiredVersion &&
+            VersionRequirement.GetError(requiredVersion, ProxyUtils.ProductVersion) is { } versionError)
+        {
+            var versionSource = loaded.FirstOrDefault(l => l.Configuration?[VersionRequirement.ConfigKey] == requiredVersion).Path;
+            errors.Add(new(VersionRequirement.ConfigKey, versionError, versionSource));
+        }
+
         var hasEnabledPlugins = false;
         foreach (var (path, json, document, configuration) in loaded)
         {
@@ -890,7 +913,7 @@ sealed class ConfigCommand : Command
                 hasEnabledPlugins |= await ValidateConfigFileAsync(
                     json, document.RootElement, configuration, path, path, false, validateSchemas,
                     httpClient, logger, errors, warnings, pluginNames, urlPatterns, cancellationToken);
-                includedUrlPatterns.AddRange(urlPatterns.Concat(GetEnabledPluginUrls(configuration)).Select(p => (p, path)));
+                includedUrlPatterns.AddRange(GetWatchedUrls(configuration, urlPatterns).Select(p => (p, path)));
             }
         }
 
@@ -962,7 +985,10 @@ sealed class ConfigCommand : Command
             warnings.Add(new("$schema", "No schema URL found, skipping schema validation"));
         }
 
-        ValidateRequiredVersion(rootElement, configuration, errors);
+        // The root config file can override the version that an included
+        // config file requires, so the effective version is checked once
+        // after composing the config files
+        ValidateRequiredVersion(rootElement, configuration, errors, checkCompatibility: source is null);
 
         var configFileDirectory = Path.GetDirectoryName(configFile) ?? ".";
 
@@ -1006,7 +1032,7 @@ sealed class ConfigCommand : Command
         return hasEnabledPlugins;
     }
 
-    private static void ValidateRequiredVersion(JsonElement root, IConfiguration? configuration, List<ValidationMessage> errors)
+    private static void ValidateRequiredVersion(JsonElement root, IConfiguration? configuration, List<ValidationMessage> errors, bool checkCompatibility = true)
     {
         if (!TryGetPropertyIgnoreCase(root, VersionRequirement.ConfigKey, out var requiredVersionProp) ||
             requiredVersionProp.ValueKind == JsonValueKind.Null)
@@ -1017,6 +1043,11 @@ sealed class ConfigCommand : Command
         if (requiredVersionProp.ValueKind != JsonValueKind.String)
         {
             errors.Add(new(VersionRequirement.ConfigKey, $"Expected a string but got {requiredVersionProp.ValueKind}"));
+            return;
+        }
+
+        if (!checkCompatibility)
+        {
             return;
         }
 

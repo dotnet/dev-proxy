@@ -296,6 +296,18 @@ public sealed class ConfigCompositionTests : IDisposable
     }
 
     [Fact]
+    public void FailsWhenIncludedEnvironmentVariablesDifferInCase()
+    {
+        _ = WriteFile("a/devproxyrc.json", """{ "plugins": [], "env": { "MODE": "true" } }""");
+        _ = WriteFile("b/devproxyrc.json", """{ "plugins": [], "env": { "MODE": "True" } }""");
+        var rootConfigFile = WriteFile("devproxyrc.json", """{ "include": ["a/devproxyrc.json", "b/devproxyrc.json"] }""");
+
+        var ex = Assert.Throws<InvalidOperationException>(() => BuildConfiguration(rootConfigFile));
+
+        Assert.Contains("env", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void TreatsEquivalentJsonAndYamlBooleansAsEqual()
     {
         _ = WriteFile("a/devproxyrc.json", """{ "plugins": [], "asSystemProxy": false }""");
