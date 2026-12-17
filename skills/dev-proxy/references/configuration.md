@@ -182,7 +182,7 @@ The verdict is the first that applies:
 | `not-verified` | Requests were watched but no plugin checked them | `5` (`--fail-on not-verified`) |
 | `passed` | At least one check passed and none failed | `0` |
 
-Without `--fail-on`, the verdict doesn't change the exit code. In a pipeline, use `--fail-on violations,no-traffic,not-verified` so that a run that didn't verify anything doesn't pass silently.
+Without `--fail-on`, the verdict doesn't change the exit code. In a pipeline, use `--fail-on violations,no-traffic,not-verified` so that a run that didn't verify anything doesn't pass silently. `devproxy run` uses `--fail-on violations,no-traffic` by default (see [ci-cd-integration.md](ci-cd-integration.md#run-a-command-through-dev-proxy-devproxy-run)).
 
 With `--output json`, the summary is a JSONL record:
 

@@ -55,11 +55,12 @@ internal sealed class InteractiveConsoleService(
 
     /// <summary>
     /// Hotkeys are only usable from a real terminal driven by a human. Skip the
-    /// loop when stdin is redirected (piped/tests), when running as the internal
+    /// loop under devproxy run, when stdin is redirected (piped/tests), when running as the internal
     /// detached daemon, or under CI — reading keys there would either throw or
     /// busy-spin against an input that never produces a human key press.
     /// </summary>
     private bool IsInteractive =>
+        !DevProxyCommand.IsRunCommand &&
         !console.IsInputRedirected &&
         !DevProxyCommand.IsInternalDaemon &&
         Environment.GetEnvironmentVariable("CI") is null;
@@ -90,6 +91,12 @@ internal sealed class InteractiveConsoleService(
             await _startupMessagesCompleted.Task.WaitAsync(stoppingToken);
         }
         catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        // devproxy run leaves stdin and stdout to the command it runs
+        if (DevProxyCommand.IsRunCommand)
         {
             return;
         }

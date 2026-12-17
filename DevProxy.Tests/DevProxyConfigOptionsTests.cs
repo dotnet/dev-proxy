@@ -32,4 +32,17 @@ public class DevProxyConfigOptionsTests
 
         Assert.Equal(Path.GetFullPath("mocks.json"), options.ConfigFile);
     }
+
+    [Fact]
+    public void ParseOptions_RunCommand_ParsesOptionsBeforeSeparatorAndForcesOwnedInstance()
+    {
+        var options = new DevProxyConfigOptions();
+        options.ParseOptions(["run", "-c", "rc.json", "--port", "8000", "--", "node", "-c", "other.json", "--api-port", "1"]);
+
+        Assert.True(options.IsRunMode);
+        Assert.Equal(Path.GetFullPath("rc.json"), options.ConfigFile);
+        Assert.Equal(0, options.Port);
+        Assert.Equal(0, options.ApiPort);
+        Assert.False(options.AsSystemProxy);
+    }
 }

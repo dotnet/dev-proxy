@@ -93,6 +93,7 @@ sealed class DevProxyCommand : RootCommand
     private static bool _isJwtCommandResolved;
     private static bool _isCertExportCommandResolved;
     private static bool _isRootCommandResolved;
+    private static bool _isRunCommandResolved;
     private static bool _isConfigValidateCommandResolved;
     private static bool _isSystemProxyResetCommandResolved;
     private static bool _isPluginCommandResolved;
@@ -103,6 +104,7 @@ sealed class DevProxyCommand : RootCommand
     private static bool _detachedLogFilePathResolved;
     private static volatile bool _isPluginCommandRunning;
     private readonly HashSet<Command> _pluginCommands = [];
+    private RunCommand? _runCommand;
 
     public static bool HasGlobalOptions
     {
@@ -113,7 +115,8 @@ sealed class DevProxyCommand : RootCommand
                 return field;
             }
 
-            var args = Environment.GetCommandLineArgs();
+            // Arguments after -- belong to the command that devproxy run runs
+            var args = Environment.GetCommandLineArgs().TakeWhile(arg => arg != RunCommand.CommandSeparator).ToArray();
             field = args.Any(arg => globalOptions.Contains(arg)) ||
                                 args.Any(arg => helpOptions.Contains(arg));
             _hasGlobalOptionsResolved = true;
@@ -351,6 +354,33 @@ sealed class DevProxyCommand : RootCommand
         }
     }
 
+    /// <summary>
+    /// Determines if <c>devproxy run</c> is being invoked. Like other subcommands, it must be the first argument.
+    /// </summary>
+    public static bool IsRunCommand
+    {
+        get
+        {
+            if (_isRunCommandResolved)
+            {
+                return field;
+            }
+
+            field = IsRunSubcommand(Environment.GetCommandLineArgs()[1..]);
+            _isRunCommandResolved = true;
+            return field;
+        }
+    }
+
+    // args excludes the program name.
+    internal static bool IsRunSubcommand(string[] args) =>
+        args.Length > 0 && string.Equals(args[0], RunCommand.CommandName, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Determines if the command starts the proxy: the root command or <c>devproxy run</c>.
+    /// </summary>
+    public static bool IsProxyCommand => IsRootCommand || IsRunCommand;
+
     public static bool IsInternalDaemon
     {
         get
@@ -483,6 +513,11 @@ sealed class DevProxyCommand : RootCommand
         _app = app;
         // Use special parsing for stdio command to disable response file expansion (@file)
         // This allows npm package names like @devproxy/mcp to be passed through literally
+        // devproxy run passes everything after -- to the command it runs unchanged
+        if (IsRunCommand && _runCommand is not null)
+        {
+            (args, _runCommand.ChildArgs) = RunCommand.SplitArgs(args);
+        }
         var parseResult = IsStdioCommand
             ? StdioCommand.ParseStdioArgs(this, args)
             : Parse(args);
@@ -698,7 +733,26 @@ sealed class DevProxyCommand : RootCommand
         return null;
     }
 
-    private async Task<int> InvokeAsync(ParseResult parseResult, CancellationToken cancellationToken)
+    private Task<int> InvokeAsync(ParseResult parseResult, CancellationToken cancellationToken) =>
+        StartProxyAsync(parseResult, async ct =>
+        {
+            await _app!.WaitForShutdownAsync(ct);
+            return 0;
+        }, cancellationToken);
+
+    private Task<int> InvokeRunAsync(ParseResult parseResult, CancellationToken cancellationToken) =>
+        StartProxyAsync(parseResult, async ct =>
+        {
+            var exitCode = await _runCommand!.RunChildAsync(_app!, _proxyConfiguration, ct);
+            await _app!.WaitForShutdownAsync(ct);
+            return exitCode;
+        }, cancellationToken);
+
+    /// <summary>
+    /// Starts the proxy and then runs <paramref name="runUntilShutdown"/>, which returns
+    /// the exit code once the proxy has stopped.
+    /// </summary>
+    private async Task<int> StartProxyAsync(ParseResult parseResult, Func<CancellationToken, Task<int>> runUntilShutdown, CancellationToken cancellationToken)
     {
         if (_app is null)
         {
@@ -830,9 +884,7 @@ sealed class DevProxyCommand : RootCommand
             // Hotkeys write directly to the console, so release them after startup logging is complete.
             _app.Services.GetRequiredService<InteractiveConsoleService>().CompleteStartupMessages();
 
-            await _app.WaitForShutdownAsync(cancellationToken);
-
-            return 0;
+            return await runUntilShutdown(cancellationToken);
         }
         catch (TaskCanceledException)
         {
@@ -870,17 +922,37 @@ sealed class DevProxyCommand : RootCommand
         }
     }
 
+    private static readonly string[] _runCommandOptionNames = [
+        ConfigFileOptionName,
+        EnvOptionName,
+        FailOnOptionName,
+        RecordOptionName,
+        ReportDirOptionName,
+        UrlsToWatchOptionName
+    ];
+
+    // devproxy run shares the root options that make sense for an owned instance and
+    // the plugin options. Recursive root options, such as --log-level, apply already.
+    private RunCommand CreateRunCommand(IEnumerable<Option> options)
+    {
+        _runCommand = new RunCommand(_serviceProvider.GetRequiredService<ILogger<RunCommand>>(), options);
+        _runCommand.SetAction(InvokeRunAsync);
+        return _runCommand;
+    }
+
     private void ConfigureCommand()
     {
         _configFileOption.Validators.Add(CreateConfigFileValidator(_configOptions.ConfigFile));
 
         var options = CreateRootOptions(_proxyConfiguration);
         options.Add(_configFileOption);
-        options.AddRange(_plugins
+        var pluginOptions = _plugins
             .SelectMany(p => p.GetOptions())
             // remove duplicates by comparing the option names
             .GroupBy(o => o.Name)
-            .Select(g => g.First()));
+            .Select(g => g.First())
+            .ToArray();
+        options.AddRange(pluginOptions);
         this.AddOptions(options.OrderByName());
 
         var commands = new List<Command>
@@ -897,7 +969,8 @@ sealed class DevProxyCommand : RootCommand
             ActivatorUtilities.CreateInstance<SystemProxyCommand>(_serviceProvider),
             ActivatorUtilities.CreateInstance<LogsCommand>(_serviceProvider),
             ActivatorUtilities.CreateInstance<ValidateCommand>(_serviceProvider),
-            ActivatorUtilities.CreateInstance<PluginCommand>(_serviceProvider)
+            ActivatorUtilities.CreateInstance<PluginCommand>(_serviceProvider),
+            CreateRunCommand([.. options.Where(o => _runCommandOptionNames.Contains(o.Name)), .. pluginOptions])
         };
         var pluginCommands = _plugins.SelectMany(p => p.GetCommands().Select(c => (Plugin: p, Command: c)));
         foreach (var group in pluginCommands.GroupBy(pc => pc.Command.Name))
@@ -1295,9 +1368,16 @@ sealed class DevProxyCommand : RootCommand
     private static IEnumerable<string> SplitFailOnValues(IEnumerable<string> values) =>
         values.SelectMany(v => v.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
 
+    // devproxy run fails on violations and no traffic by default. An explicit --fail-on replaces the default.
+    internal static FailOn ResolveFailOn(ParseResult parseResult, bool isRun) =>
+        isRun && parseResult.GetResult(FailOnOptionName) is null
+            ? RunCommand.DefaultFailOn
+            : ParseFailOn(parseResult.GetValueOrDefault<string[]>(FailOnOptionName));
+
     private void ConfigureFromOptions(ParseResult parseResult)
     {
-        _runRecorder.FailOn = ParseFailOn(parseResult.GetValueOrDefault<string[]>(FailOnOptionName));
+        var isRun = parseResult.CommandResult.Command is RunCommand;
+        _runRecorder.FailOn = ResolveFailOn(parseResult, isRun);
         var port = parseResult.GetValueOrDefault<int?>(PortOptionName);
         if (port is not null)
         {
@@ -1365,7 +1445,14 @@ sealed class DevProxyCommand : RootCommand
         {
             _proxyConfiguration.InstallCert = installCert.Value;
         }
-        LogUnattendedDefaults(asSystemProxy, installCert);
+        if (isRun)
+        {
+            ApplyRunCommandSettings(_proxyConfiguration);
+        }
+        else
+        {
+            LogUnattendedDefaults(asSystemProxy, installCert);
+        }
         var timeout = parseResult.GetValueOrDefault<long?>(TimeoutOptionName);
         if (timeout is not null)
         {
@@ -1389,6 +1476,18 @@ sealed class DevProxyCommand : RootCommand
         {
             _proxyConfiguration.Output = output.Value;
         }
+    }
+
+    // devproxy run starts an owned instance that doesn't change machine-wide settings,
+    // listens on free ports, and doesn't restart while the command runs.
+    internal static void ApplyRunCommandSettings(IProxyConfiguration proxyConfiguration)
+    {
+        proxyConfiguration.AsSystemProxy = false;
+        proxyConfiguration.InstallCert = false;
+        proxyConfiguration.NoFirstRun = true;
+        proxyConfiguration.NoWatch = true;
+        proxyConfiguration.Port = 0;
+        proxyConfiguration.ApiPort = 0;
     }
 
     private void LogUnattendedDefaults(bool? asSystemProxyOption, bool? installCertOption)

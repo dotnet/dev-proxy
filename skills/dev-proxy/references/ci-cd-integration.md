@@ -8,6 +8,33 @@ When `CI` is set, or Dev Proxy is started without a terminal (stdin redirected),
 
 Use action versions that support the authenticated API. For integrations that have not yet added bearer authentication, use the CLI and authenticated HTTP examples below.
 
+## Run a Command Through Dev Proxy (`devproxy run`)
+
+The simplest way to test a command, such as a test suite, is `devproxy run`. It starts its own Dev Proxy instance on free ports, runs the command with its traffic routed through Dev Proxy, stops Dev Proxy when the command exits, and prints the run summary:
+
+```bash
+devproxy run -c .devproxy/devproxyrc.json -- npm test
+```
+
+- Put the command after `--`. Dev Proxy passes everything after `--` to the command unchanged
+- Dev Proxy doesn't register itself as the system proxy or install its root certificate, and doesn't restart when the config file changes. `--port` and `--api-port` aren't available; Dev Proxy picks free ports
+- Dev Proxy logs and the run summary go to stderr. stdout belongs to the command
+- When Dev Proxy stops first, for example after Ctrl+C, a configured `timeoutSeconds` or `devproxy stop`, it kills the command and its child processes
+
+Environment variables set for the command:
+
+| Variable | Value |
+|----------|-------|
+| `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy` | The Dev Proxy URL. Existing values are replaced |
+| `NO_PROXY`, `no_proxy` | The existing value with `localhost,127.0.0.1,::1` added |
+| `NODE_EXTRA_CA_CERTS` | The Dev Proxy root certificate |
+| `NODE_USE_ENV_PROXY` | `1`, so Node.js v24+ `fetch` uses the proxy variables |
+| `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` | A bundle with the trusted roots and the Dev Proxy root certificate. It starts from the file in an existing `SSL_CERT_FILE`, or from the system root store |
+
+Exit codes: when the command exits with a non-zero exit code, `devproxy run` exits with it. Otherwise it applies the run verdict. `devproxy run` uses `--fail-on violations,no-traffic` by default, so a run without traffic to `urlsToWatch` fails with `4`. Pass `--fail-on` to replace the default. When the command can't start, `devproxy run` exits with `127`.
+
+Clients that ignore proxy environment variables, or that don't read these certificate variables (for example Java or .NET on Linux without trusting the certificate), need their own configuration.
+
 ## GitHub Actions (Recommended)
 
 Use the official [Dev Proxy Actions](https://github.com/marketplace/actions/dev-proxy-actions) for the simplest integration.

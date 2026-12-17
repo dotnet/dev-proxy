@@ -10,13 +10,15 @@ sealed class DevProxyConfigOptions : RootCommand
 {
     public string? ConfigFile { get; private set; }
 
-    public int? ApiPort => _parseResult?.GetValueOrDefault<int?>(DevProxyCommand.ApiPortOptionName);
+    // devproxy run always listens on free ports and never registers as the system proxy
+    public int? ApiPort => IsRunMode ? 0 : _parseResult?.GetValueOrDefault<int?>(DevProxyCommand.ApiPortOptionName);
     public string? ApiIpAddress => _parseResult?.GetValueOrDefault<string?>(DevProxyCommand.ApiIpAddressOptionName);
-    public bool? AsSystemProxy => _parseResult?.GetValueOrDefault<bool?>(DevProxyCommand.AsSystemProxyOptionName);
-    public int? Port => _parseResult?.GetValueOrDefault<int?>(DevProxyCommand.PortOptionName);
+    public bool? AsSystemProxy => IsRunMode ? false : _parseResult?.GetValueOrDefault<bool?>(DevProxyCommand.AsSystemProxyOptionName);
+    public int? Port => IsRunMode ? 0 : _parseResult?.GetValueOrDefault<int?>(DevProxyCommand.PortOptionName);
     public bool Discover => _parseResult?.GetValueOrDefault<bool?>(DevProxyCommand.DiscoverOptionName) ?? false;
     public string? IPAddress => _parseResult?.GetValueOrDefault<string?>(DevProxyCommand.IpAddressOptionName);
     public bool IsStdioMode => _parseResult?.CommandResult.Command.Name == "stdio";
+    public bool IsRunMode { get; private set; }
     public OutputFormat? Output => _parseResult?.GetValueOrDefault<OutputFormat?>(DevProxyCommand.OutputOptionName);
     public LogLevel? LogLevel => _parseResult?.GetValueOrDefault<LogLevel?>(DevProxyCommand.LogLevelOptionName);
 
@@ -263,6 +265,14 @@ sealed class DevProxyConfigOptions : RootCommand
         if (!DevProxyCommand.IsStdioSubcommand(args))
         {
             _ = Subcommands.Remove(_stdioCommand);
+        }
+
+        // Parse the options of devproxy run like root options, without the
+        // command after -- whose arguments aren't Dev Proxy options.
+        IsRunMode = DevProxyCommand.IsRunSubcommand(args);
+        if (IsRunMode)
+        {
+            args = RunCommand.SplitArgs(args[1..]).DevProxyArgs;
         }
 
         _parseResult = Parse(args);
