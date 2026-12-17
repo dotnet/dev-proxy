@@ -51,6 +51,6 @@ These are always warnings, also with `--portable`:
 - `requiredVersion` not set (reported only with `--portable`).
 - A `$schema` version that differs from the installed Dev Proxy version.
 
-When the project's `package.json` pins `@devproxy/cli` to a version range that the running Dev Proxy doesn't satisfy, `config validate` reports an error with the `npx devproxy` command to run the project's version instead.
+When the project's `package.json` pins `@devproxy/cli` to a version range that the running Dev Proxy doesn't satisfy, `config validate` reports an error with the commands to run the project's version instead: `npm install`, then `npx devproxy`.
 
 Paths inside referenced files, such as `@file` responses in mock files or `dataFile` in CRUD API definitions, aren't checked.

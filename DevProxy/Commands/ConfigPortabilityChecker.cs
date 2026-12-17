@@ -337,7 +337,7 @@ static partial class ConfigPortabilityChecker
         {
             var relativeConfigFile = Path.GetRelativePath(context.ProjectRoot, Path.GetFullPath(configFile)).Replace('\\', '/');
             context.Errors.Add(new("package.json",
-                $"The project uses {NpmPackageName} {versionRange.Trim()}, but Dev Proxy {installedVersion} is running. To use the project's version, run from '{context.ProjectRoot}': npx devproxy config validate -c \"{relativeConfigFile}\""));
+                $"The project uses {NpmPackageName} {versionRange.Trim()}, but Dev Proxy {installedVersion} is running. To use the project's version, run from '{context.ProjectRoot}': npm install, then npx devproxy config validate -c \"{relativeConfigFile}\". Without npm install, npx can download the unrelated devproxy package"));
         }
     }
 
