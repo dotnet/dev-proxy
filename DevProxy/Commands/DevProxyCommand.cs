@@ -713,6 +713,11 @@ sealed class DevProxyCommand : RootCommand
         // daemon knows whether the command line resolved to starting the proxy. The
         // parent process that spawned them echoes the outcome from the daemon's log.
         await ReconcileOrphanedSystemProxiesAsync(cancellationToken);
+        if (VersionRequirement.GetError(_proxyConfiguration) is { } versionError)
+        {
+            _logger.LogError("{VersionError}", versionError);
+            return 1;
+        }
         // Environment overrides from config and --env are applied by now, so this
         // validates and pins the effective token before anything reads it.
         if (!ApiSecurity.TryInitializeToken(out var tokenError))

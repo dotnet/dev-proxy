@@ -131,6 +131,42 @@ public sealed class ConfigValidateTests : IDisposable
         Assert.DoesNotContain("plugins[0].urlsToWatch", GetPaths(result, "warnings"));
     }
 
+    [Theory]
+    [InlineData("0.0.1")]
+    [InlineData("latest")]
+    public async Task ReportsUnsatisfiedOrInvalidRequiredVersion(string requiredVersion)
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
+            {
+              "requiredVersion": "{{requiredVersion}}",
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        Assert.Contains("requiredVersion", GetPaths(result, "errors"));
+        Assert.Equal(2, exitCode);
+    }
+
+    [Fact]
+    public async Task AcceptsSatisfiedRequiredVersion()
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
+            {
+              "requiredVersion": ">=0.0.1",
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        Assert.DoesNotContain("requiredVersion", GetPaths(result, "errors"));
+        Assert.Equal(0, exitCode);
+    }
+
     [Fact]
     public async Task ReportsMissingConfigSection()
     {
