@@ -395,7 +395,7 @@ done
 | `/proxy/mockRequest` | POST | Trigger mock request (equivalent of pressing `w`) |
 | `/proxy/rootCertificate` | GET | Download root cert in PEM format (optional `format`: `crt` (default) or `pem`) |
 
-Run `devproxy api show` for endpoint information, or `devproxy api show --output json` for query parameters, request body schemas, and response codes per endpoint. All endpoints require `Authorization: Bearer <token>`; browser origins must also be explicitly allowed with `apiAllowedOrigins`.
+Run `devproxy api show` for endpoint information, or `devproxy api show --output json` for query parameters, request body schemas, and response codes per endpoint. All endpoints require `Authorization: Bearer <token>`; browser origins must also be explicitly allowed with `apiAllowedOrigins`. For token retrieval, `DEV_PROXY_API_TOKEN` and API binding, see [API Authentication and Binding](configuration.md#api-authentication-and-binding). For the recording workflow and the reporting plugins it triggers, see [Recording Workflow](analyze-api-usage.md#recording-workflow).
 
 ## Environment Variables for Azure API Center
 

@@ -217,6 +217,8 @@ curl --noproxy '*' --fail http://127.0.0.1:8897/proxy -H "Authorization: Bearer 
 
 For multiple instances, select one with `devproxy api token --pid <PID>`. Use `devproxy status --output json` to discover its actual API URL, especially with `--api-port 0`. Status emits one JSONL `result` per instance, with `pid`, `apiUrl`, `apiStatus` and instance details; `apiStatus` distinguishes `available`, `unauthorized`, `invalidCredentials`, and `unavailable`. An empty result has `running: false`.
 
+For the API endpoints and a scripted recording sequence, see [Dev Proxy API Reference](ci-cd-integration.md#dev-proxy-api-reference) and [General CI/CD Pattern](ci-cd-integration.md#general-cicd-pattern).
+
 Status exits with `0` when a matching running instance is found, even if its API cannot be queried, and `1` when none is found. Check the diagnostic or `apiStatus` field for API availability and authentication failures.
 
 Browser access is disabled by default. Set `apiAllowedOrigins` to exact origins such as `http://127.0.0.1:3000`, without paths, wildcards, or trailing slashes. Origins do not replace authentication.
