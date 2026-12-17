@@ -67,6 +67,15 @@
         ]
       }
     },
+    "include": {
+      "type": "array",
+      "description": "Paths to Dev Proxy config files to compose with this config file, for example API-specific presets. Paths are relative to this config file. Each included config file keeps its own plugins, URLs to watch and plugin configuration. Plugins from included config files run before the plugins in this config file, in the order in which the files are included. Settings in this config file override global settings from included config files. Included config files can't include other config files.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
     "ipAddress": {
       "type": "string",
       "anyOf": [
