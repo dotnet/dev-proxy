@@ -838,6 +838,29 @@ public sealed class GenerationPluginsIntegrationTests
         }
     }
 
+    [Fact]
+    public async Task MockGenerator_RecordsTheOriginalUrlOfRewrittenRequests()
+    {
+        var generator = CreateMockGenerator();
+        var rewritten = JsonExchange("GET", "https://api.contoso.com/items?api_key=canary", "[]");
+        // RewritePlugin routes the request to an emulator but keeps its original URL
+        rewritten.Context!.Session.Request.Url = "http://localhost:5000/items?api_key=canary";
+
+        var (dir, folder) = await GenerateMocksAsync(generator, [rewritten]);
+        try
+        {
+            var mock = Assert.Single(ReadMocks(folder));
+            Assert.Equal("https://api.contoso.com/items?api_key=*", mock.GetProperty("request").GetProperty("url").GetString());
+
+            using var replay = await ReplayHost.StartAsync(folder.FullName);
+            Assert.Equal(HttpStatusCode.OK, (await replay.SendIfWatchedAsync("GET", "https://api.contoso.com/items?api_key=other"))?.Status);
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
     /// <summary>
     /// Replays a generated mocks folder with MockResponsePlugin, configured
     /// with the folder's devproxyrc.json.

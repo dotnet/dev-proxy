@@ -218,7 +218,7 @@ public sealed class MockGeneratorPlugin(
     {
         var request = session.Request;
         var response = session.Response!;
-        Logger.LogDebug("Processing request {Method} {Url}...", request.Method, request.Url);
+        Logger.LogDebug("Processing request {Method} {Url}...", request.Method, request.OriginalUrl);
 
         var (jsonBody, binaryBody) = GetResponseBody(response);
         var statusCode = (int)response.StatusCode;
@@ -234,7 +234,7 @@ public sealed class MockGeneratorPlugin(
             Request = new()
             {
                 Method = request.Method,
-                Url = GetUrl(request.Url),
+                Url = GetUrl(request.OriginalUrl),
             },
             Response = new()
             {
@@ -253,7 +253,7 @@ public sealed class MockGeneratorPlugin(
             .Prepend(statusCode.ToString(CultureInfo.InvariantCulture))
             .Append(binaryBody is not null ? Convert.ToBase64String(SHA256.HashData(binaryBody)) : JsonSerializer.Serialize(jsonBody)));
         var requestBody = Configuration.MatchRequestBody && request.Method != "GET" && request.HasBody ? request.BodyString : null;
-        return new(mock, binaryBody, responseKey, request.Url, requestBody, request.ContentType);
+        return new(mock, binaryBody, responseKey, request.OriginalUrl, requestBody, request.ContentType);
     }
 
     private string GetHeaderValue(string name, string value)
