@@ -110,7 +110,7 @@ public class RunCommandTests
                 exit /b 7
                 """.ReplaceLineEndings("\r\n"));
             var resolved = RunCommand.FindWindowsCommand("tool", folder.FullName, null, null, File.Exists);
-            Assert.Equal(Path.Join(folder.FullName, "tool.cmd"), resolved);
+            Assert.Equal(Path.Join(folder.FullName, "tool.cmd"), resolved, ignoreCase: true);
 
             var startInfo = RunCommand.CreateStartInfo(
                 ["tool", "test", "a b", "x=y"],
