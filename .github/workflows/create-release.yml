@@ -24,6 +24,7 @@ jobs:
         architecture:
           - win-x64
           - win-x86
+          - win-arm64
           - linux-x64
           - linux-arm64
           - osx-x64
@@ -176,7 +177,11 @@ jobs:
         run: |
           winget install --id JRSoftware.InnoSetup -e -s winget
           $env:path += ";$env:LOCALAPPDATA/Programs/Inno Setup 6"
-          ISCC.exe ${{ steps.installer.outputs.filename }} /F"dev-proxy-installer-${{ matrix.architecture }}-${{ github.ref_name }}" 
+          $architectureArgs = @()
+          if ('${{ matrix.architecture }}' -eq 'win-arm64') {
+            $architectureArgs = @('/DMyAppArchitecture=arm64')
+          }
+          ISCC.exe ${{ steps.installer.outputs.filename }} @architectureArgs /F"dev-proxy-installer-${{ matrix.architecture }}-${{ github.ref_name }}"
         working-directory: ./${{ env.release }}
       - name: Sign installer
         if: contains(matrix.architecture, 'win-')
@@ -204,6 +209,23 @@ jobs:
         if: contains(matrix.architecture, 'win-')
         run: |
           $(Get-FileHash ./${{ env.release }}/dev-proxy-installer-${{ matrix.architecture }}-${{ github.ref_name }}.exe -Algorithm SHA256).Hash
+  verify_windows_arm64:
+    name: Verify Windows Arm64 binaries
+    needs: [publish_binaries]
+    runs-on: windows-11-arm
+    permissions:
+      contents: read
+    env:
+      release: 'dev-proxy-win-arm64-${{ github.ref_name }}'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries-${{ env.release }}
+      - name: Extract release
+        run: Expand-Archive -Path ./${{ env.release }}.zip -DestinationPath ./${{ env.release }}
+      - name: Smoke test release
+        run: ./scripts/smoke-test-release.ps1 -ReleasePath ./${{ env.release }} -Version '${{ github.ref_name }}' -Architecture Arm64
   publish_nuget:
     name: Publish to NuGet
     needs: [publish_binaries]
@@ -240,9 +262,70 @@ jobs:
           --api-key ${{ steps.login.outputs.NUGET_API_KEY }}
           --source https://api.nuget.org/v3/index.json
           --skip-duplicate
+  publish_npm:
+    name: Publish to npm
+    # npm versions are immutable, so publish only after every release gate
+    # passed and the GitHub release exists.
+    needs: [create_release]
+    runs-on: ubuntu-latest
+    environment:
+      name: gh_releases
+    permissions:
+      contents: read
+      # Publishes through npm trusted publishing (OIDC), without an npm token.
+      id-token: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # No registry-url: it writes an .npmrc with a placeholder token, and
+      # trusted publishing needs none.
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.x
+      - name: Ensure npm supports trusted publishing
+        run: |
+          # Trusted publishing needs npm 11.5.1 or later.
+          if ! node -e "const [a, b, c] = process.argv[1].split('.').map(Number); process.exit(a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1))) ? 0 : 1)" "$(npm --version)"; then
+            npm install -g npm@^11.5.1
+          fi
+          npm --version
+      - name: Download release binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binaries-dev-proxy-*
+          path: artifacts
+      - name: Stage npm packages
+        run: node npm/scripts/stage-packages.mjs --version "${GITHUB_REF_NAME#v}" --artifacts artifacts --out npm-dist
+      - name: Smoke test packed packages
+        run: node npm/scripts/smoke-test.mjs --packages npm-dist --version "${GITHUB_REF_NAME#v}"
+      - name: Publish to npm
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          case "$version" in
+            *-beta*) tag=beta ;;
+            *-alpha*) tag=alpha ;;
+            *) tag=latest ;;
+          esac
+          publish() {
+            local name
+            name=$(node -p "require('./$1/package.json').name")
+            # Skip versions published by an earlier attempt of this run.
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version is already published"
+              return
+            fi
+            npm publish "./$1" --provenance --access public --tag "$tag"
+          }
+          # Publish the platform packages before the wrapper, so the wrapper
+          # never resolves to a version whose binaries aren't available yet.
+          for dir in npm-dist/cli-*; do
+            publish "$dir"
+          done
+          publish npm-dist/cli
   create_release:
     name: Create Release
-    needs: [publish_binaries]
+    needs: [publish_binaries, verify_windows_arm64]
     environment:
       name: gh_releases
     runs-on: [windows-latest]

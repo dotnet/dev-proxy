@@ -26,7 +26,7 @@ sealed class GraphUtils(
     private readonly ILogger _logger = logger;
 
     // throttle requests per workload
-    public static string BuildThrottleKey(IHttpRequest r) => BuildThrottleKey(r.RequestUri);
+    public static string BuildThrottleKey(IHttpRequest r) => BuildThrottleKey(new Uri(r.OriginalUrl));
 
     public static string BuildThrottleKey(Uri uri)
     {

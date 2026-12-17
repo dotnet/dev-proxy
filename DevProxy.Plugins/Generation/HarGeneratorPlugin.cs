@@ -70,7 +70,7 @@ public sealed class HarGeneratorPlugin(
                     r is not null &&
                     r.Context is not null &&
                     r.Context.Session is not null &&
-                    ProxyUtils.MatchesUrlToWatch(UrlsToWatch, r.Context.Session.Request.RequestUri.AbsoluteUri)).Select(CreateHarEntry)]
+                    ProxyUtils.MatchesUrlToWatch(UrlsToWatch, r.Context.Session.Request.OriginalUrl)).Select(CreateHarEntry)]
             }
         };
 
@@ -134,7 +134,8 @@ public sealed class HarGeneratorPlugin(
 
         var request = log.Context.Session.Request;
         var response = log.Context.Session.Response!;
-        var queryParams = HttpUtility.ParseQueryString(request.RequestUri?.Query ?? "");
+        var requestUri = new Uri(request.OriginalUrl);
+        var queryParams = HttpUtility.ParseQueryString(requestUri.Query);
 
         var entry = new HarEntry
         {
@@ -143,7 +144,7 @@ public sealed class HarGeneratorPlugin(
             Request = new HarRequest
             {
                 Method = request.Method,
-                Url = GetUrl(request.RequestUri),
+                Url = GetUrl(requestUri),
                 HttpVersion = $"HTTP/{request.HttpVersion}",
                 Headers = [.. request.Headers.Select(h => new HarHeader { Name = h.Name, Value = GetHeaderValue(h.Name, string.Join(", ", h.Value)) })],
                 QueryString = [.. queryParams
