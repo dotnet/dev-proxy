@@ -161,6 +161,77 @@ public sealed class ConfigCommandTests : IDisposable
         Assert.Equal(Path.Combine(".devproxy", "devproxyrc.json"), ConfigCommand.GetNewConfigFilePath("devproxyrc.json", null, _folder));
     }
 
+    private const string JsonTemplate = """
+        {
+          "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v1.2.3/rc.schema.json",
+          "plugins": [],
+          "urlsToWatch": [],
+          "logLevel": "information"
+        }
+        """;
+
+    [Fact]
+    public void ConfigScenarioGenerator_Mock_CreatesEnabledPluginWithMockForEachUrl()
+    {
+        var configPath = Path.Combine(".devproxy", "devproxyrc.json");
+        string[] urls = ["https://api.contoso.com/*", "http://localhost:3000/api/*"];
+
+        var generated = ConfigScenarioGenerator.Create(ConfigScenario.Mock, urls, configPath, ConfigCommand.ConfigFileFormat.Json, JsonTemplate, _folder);
+
+        using var config = JsonDocument.Parse(generated.Config.Content);
+        var root = config.RootElement;
+        Assert.Equal(["$schema", "plugins", "urlsToWatch", "mockResponsePlugin", "logLevel"], root.EnumerateObject().Select(p => p.Name));
+        var plugin = Assert.Single(root.GetProperty("plugins").EnumerateArray());
+        Assert.Equal("MockResponsePlugin", plugin.GetProperty("name").GetString());
+        Assert.True(plugin.GetProperty("enabled").GetBoolean());
+        Assert.Equal(urls, root.GetProperty("urlsToWatch").EnumerateArray().Select(u => u.GetString()));
+        Assert.Equal("https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v1.2.3/mockresponseplugin.schema.json",
+            root.GetProperty("mockResponsePlugin").GetProperty("$schema").GetString());
+        Assert.Equal("devproxyrc.mocks.json", root.GetProperty("mockResponsePlugin").GetProperty("mocksFile").GetString());
+
+        var mocksFile = Assert.Single(generated.SupportingFiles);
+        Assert.Equal(Path.Combine(".devproxy", "devproxyrc.mocks.json"), mocksFile.Path);
+        using var mocks = JsonDocument.Parse(mocksFile.Content);
+        var mockList = mocks.RootElement.GetProperty("mocks").EnumerateArray().ToList();
+        Assert.Equal(urls, mockList.Select(m => m.GetProperty("request").GetProperty("url").GetString()));
+        Assert.All(mockList, m => Assert.Equal(ConfigScenarioGenerator.MockMessage,
+            m.GetProperty("response").GetProperty("body").GetProperty("message").GetString()));
+
+        Assert.Equal("devproxy --config-file .devproxy/devproxyrc.json", generated.Command);
+        Assert.Contains($"`{generated.Command}`", generated.Instruction, StringComparison.Ordinal);
+        Assert.Contains(".devproxy/devproxyrc.mocks.json", generated.Instruction, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ConfigScenarioGenerator_SupportingFileExists_UsesNumberedName()
+    {
+        CreateFile(".devproxy", "devproxyrc.errors.json");
+        CreateFile(".devproxy", "devproxyrc.errors-2.json");
+
+        var generated = ConfigScenarioGenerator.Create(ConfigScenario.Errors, ["https://api.contoso.com/*"],
+            Path.Combine(".devproxy", "devproxyrc.json"), ConfigCommand.ConfigFileFormat.Json, JsonTemplate, _folder);
+
+        Assert.Equal(Path.Combine(".devproxy", "devproxyrc.errors-3.json"), Assert.Single(generated.SupportingFiles).Path);
+        using var config = JsonDocument.Parse(generated.Config.Content);
+        Assert.Equal("devproxyrc.errors-3.json", config.RootElement.GetProperty("genericRandomErrorPlugin").GetProperty("errorsFile").GetString());
+    }
+
+    [Fact]
+    public void ConfigScenarioGenerator_Yaml_ReferencesSchemaInComment()
+    {
+        var generated = ConfigScenarioGenerator.Create(ConfigScenario.RateLimit, ["https://api.contoso.com/*"],
+            "devproxyrc.yaml", ConfigCommand.ConfigFileFormat.Yaml, JsonTemplate, _folder);
+
+        Assert.StartsWith("# yaml-language-server: $schema=https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v1.2.3/rc.schema.json",
+            generated.Config.Content, StringComparison.Ordinal);
+        using var config = JsonDocument.Parse(ProxyYaml.ConvertYamlToJson(generated.Config.Content));
+        Assert.False(config.RootElement.TryGetProperty("$schema", out _));
+        Assert.Equal(["RetryAfterPlugin", "RateLimitingPlugin"],
+            config.RootElement.GetProperty("plugins").EnumerateArray().Select(p => p.GetProperty("name").GetString()));
+        Assert.True(config.RootElement.GetProperty("plugins")[1].GetProperty("enabled").GetBoolean());
+        Assert.Empty(generated.SupportingFiles);
+    }
+
     private void CreateFile(params string[] pathSegments)
     {
         var path = Path.Combine([_folder, .. pathSegments]);

@@ -339,6 +339,7 @@ You can run multiple detached instances simultaneously when using `--as-system-p
 | `devproxy --config-file path.json` | Start with specific config |
 | `devproxy config new` | Create new config file |
 | `devproxy config new myconfig` | Create named config file |
+| `devproxy config new --scenario mock --url "https://api.contoso.com/*"` | Create a ready-to-run config for a scenario (`mock`, `errors` or `rate-limit`) and print an instruction to share it with contributors (versions later than v4.2.0) |
 | `devproxy config get <id>` | Download preset from gallery |
 | `devproxy cert ensure` | Ensure SSL cert exists and is trusted |
 | `devproxy cert export` | Write the root certificate to a file (PEM, CRT, or DER; versions later than v4.0.0) |

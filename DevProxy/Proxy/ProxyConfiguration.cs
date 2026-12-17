@@ -12,6 +12,9 @@ namespace DevProxy.Proxy;
 
 sealed class ProxyConfiguration : IProxyConfiguration, IProcessTreeProxyConfiguration, IReportsProxyConfiguration
 {
+    internal const string DefaultIPAddress = "127.0.0.1";
+    internal const int DefaultPort = 8000;
+
     private readonly IConfigurationRoot _configurationRoot;
 
     public int ApiPort { get; set; } = 8897;
@@ -34,7 +37,7 @@ sealed class ProxyConfiguration : IProxyConfiguration, IProcessTreeProxyConfigur
     }
     public Dictionary<string, string> Env { get; set; } = [];
     public IEnumerable<MockRequestHeader>? FilterByHeaders { get; set; }
-    public string? IPAddress { get; set; } = "127.0.0.1";
+    public string? IPAddress { get; set; } = DefaultIPAddress;
     public bool InstallCert { get; set; } = true;
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public OutputFormat Output { get; set; } = OutputFormat.Text;
@@ -44,7 +47,7 @@ sealed class ProxyConfiguration : IProxyConfiguration, IProcessTreeProxyConfigur
     public bool NoWatch { get; set; }
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public ReleaseType NewVersionNotification { get; set; } = ReleaseType.Stable;
-    public int Port { get; set; } = 8000;
+    public int Port { get; set; } = DefaultPort;
     public bool Record { get; set; }
     public string? ReportsFolder { get; set; }
     public string? RequiredVersion { get; set; }

@@ -198,14 +198,51 @@ sealed class ConfigCommand : Command
         {
             Description = "Configuration format to use (json or yaml)"
         };
+        var scenarioOption = new Option<string?>("--scenario")
+        {
+            Description = "Scenario to configure for the URLs specified with --url: mock returns mock responses, errors returns random errors, rate-limit simulates rate limits. Without a scenario, an empty config is created",
+            HelpName = "scenario"
+        };
+        _ = scenarioOption.AcceptOnlyFromAmong([.. ConfigScenarioGenerator.Names.Keys.Order(StringComparer.Ordinal)]);
+        var urlOption = new Option<string[]>("--url")
+        {
+            Description = "URL of the API to use in the scenario, for example https://api.contoso.com/*. Use * as a wildcard. Repeat to specify multiple URLs",
+            HelpName = "url"
+        };
+        urlOption.Validators.Add(input =>
+        {
+            var invalidUrl = input.GetValueOrDefault<string[]>()?.FirstOrDefault(u => !ConfigScenarioGenerator.IsValidUrl(u));
+            if (invalidUrl is not null)
+            {
+                input.AddError($"'{invalidUrl}' is not a valid URL. Specify an absolute URL that starts with http:// or https://");
+            }
+        });
         configNewCommand.Add(nameArgument);
         configNewCommand.Add(formatOption);
+        configNewCommand.Add(scenarioOption);
+        configNewCommand.Add(urlOption);
+        configNewCommand.Validators.Add(result =>
+        {
+            var hasScenario = result.GetValue(scenarioOption) is not null;
+            var hasUrls = result.GetValue(urlOption) is { Length: > 0 };
+            if (hasScenario && !hasUrls)
+            {
+                result.AddError("Specify the URL of the API to use in the scenario with --url");
+            }
+            else if (!hasScenario && hasUrls)
+            {
+                result.AddError("Specify the scenario to configure for the URLs with --scenario");
+            }
+        });
         configNewCommand.SetAction(async (parseResult) =>
         {
             var format = parseResult.GetValue(formatOption);
             var name = parseResult.GetValue(nameArgument);
+            var scenarioName = parseResult.GetValue(scenarioOption);
+            ConfigScenario? scenario = scenarioName is null ? null : ConfigScenarioGenerator.Names[scenarioName];
+            var urls = parseResult.GetValue(urlOption) ?? [];
             var outputFormat = parseResult.GetValueOrDefault<OutputFormat?>(DevProxyCommand.OutputOptionName) ?? OutputFormat.Text;
-            return await CreateConfigFileAsync(name, format, outputFormat);
+            return await CreateConfigFileAsync(name, format, scenario, urls, outputFormat);
         });
 
         var configOpenCommand = new Command("open", "Open devproxyrc.json");
@@ -242,6 +279,7 @@ sealed class ConfigCommand : Command
             ("devproxy config new", "Create default devproxyrc.json"),
             ("devproxy config new --format yaml", "Create default devproxyrc.yaml"),
             ("devproxy config new myconfig.json", "Create named config file"),
+            ("devproxy config new --scenario mock --url \"https://api.contoso.com/*\"", "Create config that mocks an API"),
             ("devproxy config get <config-id>", "Download config from gallery"),
             ("devproxy config open", "Open config in default editor"),
             ("devproxy config validate -c myconfig.json", "Validate config without starting"),
@@ -487,7 +525,7 @@ sealed class ConfigCommand : Command
         }
     }
 
-    private async Task<int> CreateConfigFileAsync(string? name, ConfigFileFormat? format, OutputFormat outputFormat)
+    private async Task<int> CreateConfigFileAsync(string? name, ConfigFileFormat? format, ConfigScenario? scenario, IReadOnlyList<string> urls, OutputFormat outputFormat)
     {
         try
         {
@@ -497,20 +535,61 @@ sealed class ConfigCommand : Command
             _logger.LogDebug("Reading config template from {TemplateFilePath}...", templateFilePath);
             var template = await File.ReadAllTextAsync(templateFilePath);
 
-            var targetFileName = GetNewConfigFilePath(name, format, Directory.GetCurrentDirectory());
-            await File.WriteAllTextAsync(targetFileName, template);
+            var workingDirectory = Directory.GetCurrentDirectory();
+            var targetFileName = GetNewConfigFilePath(name, format, workingDirectory);
+
+            if (scenario is null)
+            {
+                await WriteNewFileAsync(targetFileName, template);
+                if (outputFormat == OutputFormat.Json)
+                {
+                    var json = JsonSerializer.Serialize(new
+                    {
+                        path = targetFileName
+                    }, ProxyUtils.JsonSerializerOptions);
+                    _logger.LogStructuredOutput(json);
+                }
+                else
+                {
+                    _logger.LogInformation("Config file created at {TargetFileName}", targetFileName);
+                }
+                return 0;
+            }
+
+            var jsonTemplate = selectedFormat == ConfigFileFormat.Json
+                ? template
+                : await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, ConfigTemplatesFolder, "devproxyrc.json"));
+            var generated = ConfigScenarioGenerator.Create(scenario.Value, urls, targetFileName, selectedFormat, jsonTemplate, workingDirectory);
+
+            // write the files that the config references first, so that
+            // the config never points to files that don't exist
+            foreach (var file in generated.SupportingFiles)
+            {
+                await WriteNewFileAsync(file.Path, file.Content);
+            }
+            await WriteNewFileAsync(generated.Config.Path, generated.Config.Content);
 
             if (outputFormat == OutputFormat.Json)
             {
                 var json = JsonSerializer.Serialize(new
                 {
-                    path = targetFileName
+                    path = generated.Config.Path,
+                    files = generated.SupportingFiles.Select(f => f.Path),
+                    command = generated.Command,
+                    instruction = generated.Instruction
                 }, ProxyUtils.JsonSerializerOptions);
                 _logger.LogStructuredOutput(json);
             }
             else
             {
-                _logger.LogInformation("Config file created at {TargetFileName}", targetFileName);
+                _logger.LogInformation("Config file created at {TargetFileName}", generated.Config.Path);
+                foreach (var file in generated.SupportingFiles)
+                {
+                    _logger.LogInformation("File created at {FilePath}", file.Path);
+                }
+                _logger.LogInformation("Run it with: {Command}", generated.Command);
+                _logger.LogInformation("To let other contributors and coding agents know about this setup, add this to your repository's instructions, like AGENTS.md:{NewLine}{NewLine}{Instruction}",
+                    Environment.NewLine, Environment.NewLine, generated.Instruction);
             }
             return 0;
         }
@@ -522,6 +601,14 @@ sealed class ConfigCommand : Command
             }
             return 1;
         }
+    }
+
+    // Fails instead of overwriting a file that was created in the meantime
+    private static async Task WriteNewFileAsync(string path, string content)
+    {
+        await using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        await using var writer = new StreamWriter(stream);
+        await writer.WriteAsync(content);
     }
 
     private static string GetDefaultConfigFileName(ConfigFileFormat? format) =>
