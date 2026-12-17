@@ -40,6 +40,20 @@ public sealed class RunRecorderTests
     }
 
     [Fact]
+    public void RunFinding_OmitsNullExampleUrlWithDefaultSerializerOptions()
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(new RunFinding
+        {
+            Type = "fault",
+            Plugin = "P",
+            Finding = "F",
+            Count = 1
+        });
+
+        Assert.DoesNotContain("ExampleUrl", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void GetSummary_GroupsFindingsByPluginAndFinding_WithFirstUrlWithoutQuery()
     {
         var recorder = new RunRecorder();

@@ -39,6 +39,8 @@ sealed class SummaryOutput : IDisposable
     private readonly Lock _lock = new();
     private readonly ConcurrentDictionary<(string Category, LogLevel Level, string Message), byte> _consoleMessages = new();
     private StreamWriter? _logWriter;
+    private string? _logFilePath;
+    private string? _logFileError;
     private Action<string> _writeStdout = static _ => { };
     private long _suppressedMessages;
 
@@ -49,7 +51,13 @@ sealed class SummaryOutput : IDisposable
     /// <summary>
     /// Full path of the file with the full log.
     /// </summary>
-    public string? LogFilePath { get; private set; }
+    public string? LogFilePath => Enabled ? _logFilePath : null;
+
+    /// <summary>
+    /// Why the log file couldn't be opened, or <see langword="null"/> when it
+    /// was opened or summary mode is off.
+    /// </summary>
+    public string? LogFileError => Enabled ? _logFileError : null;
 
     /// <summary>
     /// Number of warnings and errors that weren't shown on the console,
@@ -72,26 +80,36 @@ sealed class SummaryOutput : IDisposable
         {
             if (_logWriter is null)
             {
-                string path;
-                if (string.IsNullOrEmpty(logFilePath))
+                // Command-line validation runs after logging is configured, so
+                // failures are reported later instead of thrown here.
+                try
                 {
-                    StateManager.CleanupOldLogs();
-                    path = StateManager.GenerateLogFilePath();
-                    PrivateFiles.EnsureDirectory(StateManager.GetConfigFolder());
-                    PrivateFiles.EnsureDirectory(StateManager.GetLogsFolder());
-                }
-                else
-                {
-                    path = Path.GetFullPath(logFilePath);
-                    var directory = Path.GetDirectoryName(path);
-                    if (!string.IsNullOrEmpty(directory))
+                    string path;
+                    if (string.IsNullOrEmpty(logFilePath))
                     {
-                        _ = Directory.CreateDirectory(directory);
+                        StateManager.CleanupOldLogs();
+                        path = StateManager.GenerateLogFilePath();
+                        PrivateFiles.EnsureDirectory(StateManager.GetConfigFolder());
+                        PrivateFiles.EnsureDirectory(StateManager.GetLogsFolder());
                     }
-                }
+                    else
+                    {
+                        path = Path.GetFullPath(logFilePath);
+                        var directory = Path.GetDirectoryName(path);
+                        if (!string.IsNullOrEmpty(directory))
+                        {
+                            _ = Directory.CreateDirectory(directory);
+                        }
+                    }
 
-                _logWriter = new StreamWriter(path, append: false, new UTF8Encoding(false)) { AutoFlush = true };
-                LogFilePath = path;
+                    _logWriter = new StreamWriter(path, append: false, new UTF8Encoding(false)) { AutoFlush = true };
+                    _logFilePath = path;
+                    _logFileError = null;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                {
+                    _logFileError = $"Couldn't open the log file {logFilePath}: {ex.Message}";
+                }
             }
 
             Output = output;

@@ -4,6 +4,7 @@
 
 using DevProxy.Abstractions.Proxy;
 using System.Runtime.CompilerServices;
+using System.Text.Json.Serialization;
 
 namespace DevProxy.Proxy;
 
@@ -63,6 +64,7 @@ public sealed class RunFinding
     /// <summary>
     /// URL of the first affected request, without its query string and fragment.
     /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ExampleUrl { get; init; }
 }
 

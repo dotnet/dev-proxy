@@ -30,6 +30,29 @@ public sealed class SummaryOutputTests : IDisposable
     }
 
     [Fact]
+    public void Enable_ReportsLogFileErrorInsteadOfThrowing()
+    {
+        var directory = Path.GetDirectoryName(_logFile)!;
+        _ = Directory.CreateDirectory(directory);
+
+        _summaryOutput.Enable(directory, OutputFormat.Json, TextWriter.Null);
+
+        Assert.NotNull(_summaryOutput.LogFileError);
+        Assert.Null(_summaryOutput.LogFilePath);
+    }
+
+    [Fact]
+    public void Disable_StopsAdvertisingLogFile()
+    {
+        _summaryOutput.Enable(_logFile, OutputFormat.Text, TextWriter.Null);
+        Assert.Equal(Path.GetFullPath(_logFile), _summaryOutput.LogFilePath);
+
+        _summaryOutput.Disable();
+
+        Assert.Null(_summaryOutput.LogFilePath);
+    }
+
+    [Fact]
     public void ConsoleLogger_ShowsOnlyDistinctWarningsAndErrors()
     {
         _summaryOutput.Enable(_logFile, OutputFormat.Text, TextWriter.Null);

@@ -718,6 +718,11 @@ sealed class DevProxyCommand : RootCommand
             _logger.LogError("{LogFileError}", IsInternalDaemon
                 ? $"{LogFileOptionName} can't be used with {DetachedOptionName}. Dev Proxy running in the background always writes its log to a file. To see it, use 'devproxy logs'."
                 : $"{LogFileOptionName} works only in summary mode. Add {SummaryOptionName} or set summary to true in the configuration file.");
+            return 2;
+        }
+        if (SummaryOutput.Shared.LogFileError is { } logFileError)
+        {
+            _logger.LogError("{LogFileError}", logFileError);
             return 1;
         }
 
