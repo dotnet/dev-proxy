@@ -799,8 +799,8 @@ public sealed class ConfigValidateTests : IDisposable
         _ = Directory.CreateDirectory(Path.Combine(target, ".git"));
     }
 
-    private static async Task WriteFileAsync(string path, string contents) =>
-        await File.WriteAllTextAsync(path.EnsureFolder(), contents);
+    private static Task WriteFileAsync(string path, string contents) =>
+        File.WriteAllTextAsync(path.EnsureFolder(), contents);
 
     private static List<(string Path, string Message)> GetMessages(JsonElement result, string property) =>
         [.. result.GetProperty(property).EnumerateArray().Select(e => (e.GetProperty("path").GetString()!, e.GetProperty("message").GetString()!))];
