@@ -59,6 +59,7 @@ Update `schemas/v<old>/` to `schemas/v<new>/` in:
 - `DevProxy/config-templates/devproxyrc.json` - `$schema` URL
 - `DevProxy/config-templates/devproxyrc.yaml` - `$schema` URL
 - `DevProxy.Plugins/Mocking/MockResponsePlugin.cs` - hardcoded schema URL
+- `DevProxy.Plugins/Generation/MockGeneratorPlugin.cs` - hardcoded schema URLs
 
 **Category C: Installer Files** (format: `X.Y.Z` or `X.Y.Z-beta.N`)
 Update version in:

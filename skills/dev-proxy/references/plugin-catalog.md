@@ -234,7 +234,25 @@ No configuration properties.
 
 ### MockGeneratorPlugin
 
-No configuration properties.
+Generates a self-contained `mocks-<timestamp>/` folder in the current directory with `mocks.json`, binary response bodies (`response-N.bin`), and a `devproxyrc.json` that replays the recording with `MockResponsePlugin` (`blockUnmockedRequests: true`). All paths are relative, so you can move or commit the folder.
+
+| Property | Default | Description |
+|----------|---------|-------------|
+| `includeSensitiveInformation` | `false` | Keep secrets instead of redacting them |
+| `matchRequestBody` | `false` | Match write requests to the same URL by `bodyFragment` |
+| `redactJsonPaths` | `[]` | Extra JSONPath expressions (for example `$..email`) to redact in JSON bodies |
+
+**Record then replay:**
+
+1. Add `MockGeneratorPlugin` (and optionally `OpenApiSpecGeneratorPlugin`) to your config, start Dev Proxy, press `r` to record, exercise the API, press `s` to stop.
+2. Review the generated folder, then replay it offline with `devproxy --config-file mocks-<timestamp>/devproxyrc.json`.
+
+- The replay config watches the same `urlsToWatch` as the recording (in order, including `!` exclusions, with sensitive query parameter values redacted to `*`). A redacted exclusion that would also match recorded requests is dropped with a warning, so those requests stay mocked. Requests to watched URLs that weren't recorded return `502` instead of reaching the live API. Requests to URLs that the recording didn't watch, or excluded, pass through.
+- Mocks use the URL the client requested (the rewritten URL if RewritePlugin sets `matchOriginalUrl` to `false`), so a recording made while RewritePlugin routes requests to an emulator or another host replays without RewritePlugin.
+- Repeated requests to the same URL replay in recorded order using `nth`. Repeats with identical responses (status, headers other than per-response ones like `Date`, and body) collapse into one mock. When a request was recorded with different responses, a request beyond the recorded count returns `502` instead of reaching the API. Requests recorded once, and repeats collapsed into one mock, replay any number of times. `200` responses without a body are skipped, unless the same request also got other responses, so that the sequence keeps its order.
+- By default, sensitive headers (`Authorization`, cookies, API keys) become `REDACTED` (`Set-Cookie` keeps its name and attributes), sensitive query parameter values become `*` (still matching on replay), sensitive parameters in `Location` and `Content-Location` URLs (query and fragment) and in `Link` header targets become `REDACTED`, and token, secret and password properties in JSON bodies (matched case-insensitively) are redacted while keeping the JSON shape.
+- Redaction doesn't cover secrets in URL path segments or in non-JSON bodies. Review the folder before committing it.
+- With `matchRequestBody`, `bodyFragment` comes from the request body after request plugins ran. Record without plugins that change request bodies (such as LanguageModelFailurePlugin), or the mocks match the changed bodies and replay returns `502` for the original ones.
 
 ### ApiCenterOnboardingPlugin
 
