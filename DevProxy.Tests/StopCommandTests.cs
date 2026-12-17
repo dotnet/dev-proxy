@@ -3,13 +3,18 @@
 // See the LICENSE file in the project root for more information.
 
 using DevProxy.Abstractions.Proxy;
+using DevProxy.Abstractions.Utils;
 using DevProxy.Commands;
 using DevProxy.Logging;
 using DevProxy.Proxy;
 using DevProxy.State;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.CommandLine;
+using System.Diagnostics;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 
 using Xunit;
@@ -110,5 +115,99 @@ public class StopCommandPidReuseTests
             File.Delete(statePath);
             File.Delete(legacyPath);
         }
+    }
+}
+
+[Collection("management-environment")]
+public class StopCommandRunSummaryTests
+{
+    [Fact]
+    public async Task Stop_StoredSummaryHasViolationMissingFromApiSnapshot_ReportsStoredSummaryAndExitCode()
+    {
+        // A child process stands in for the instance, so that it can exit when stopped
+        using var instance = Process.Start(OperatingSystem.IsWindows()
+            ? new ProcessStartInfo("ping", "-n 60 127.0.0.1") { RedirectStandardOutput = true }
+            : new ProcessStartInfo("sleep", "60"))!;
+        var pid = instance.Id;
+        var statePath = StateManager.GetInstanceStateFilePath(pid);
+        var tokenPath = ApiSecurity.GetTokenFilePath(pid);
+        var summaryPath = StateManager.GetRunSummaryFilePath(pid);
+        using var api = new TcpListener(IPAddress.Loopback, 0);
+        try
+        {
+            if (File.Exists(statePath) || File.Exists(tokenPath) || File.Exists(summaryPath))
+            {
+                // Don't touch a real instance's files.
+                return;
+            }
+            var processStartTime = new DateTimeOffset(instance.StartTime.ToUniversalTime(), TimeSpan.Zero);
+            api.Start();
+            await StateManager.SaveStateAsync(new()
+            {
+                Pid = pid,
+                ProcessStartTime = processStartTime,
+                ApiUrl = $"http://127.0.0.1:{((IPEndPoint)api.LocalEndpoint).Port}",
+            });
+            _ = Directory.CreateDirectory(Path.GetDirectoryName(tokenPath)!);
+            await File.WriteAllTextAsync(tokenPath, "test-token");
+            // The summary the instance stored after an in-flight request recorded a violation
+            var stored = new RunSummary { Verdict = "violations", WatchedRequests = 2, Checks = 1, Violations = 1, ExitCode = 3 };
+            await File.WriteAllTextAsync(summaryPath, JsonSerializer.Serialize(
+                new { ProcessStartTime = processStartTime, Summary = stored }, ProxyUtils.JsonSerializerOptions));
+            // The snapshot the API returned before shutdown doesn't have the violation yet
+            var snapshot = JsonSerializer.Serialize(
+                new RunSummary { Verdict = "passed", WatchedRequests = 1, Checks = 1 }, ProxyUtils.JsonSerializerOptions);
+            var apiTask = AnswerStopRequestAsync(api, instance, snapshot);
+            var logger = new RecordingLogger<StopCommand>();
+
+            var exitCode = await StopCommandTests.CreateRootCommand(new StopCommand(logger, NullLogger<SystemProxyManager>.Instance))
+                .Parse(["stop", "--pid", pid.ToString(CultureInfo.InvariantCulture), "--output", "json"])
+                .InvokeAsync();
+            await apiTask;
+
+            Assert.Equal(3, exitCode);
+            var entry = Assert.Single(logger.Entries, e => e.EventId == LogEvents.StructuredOutput);
+            using var json = JsonDocument.Parse(entry.Message);
+            Assert.Equal("stopped", json.RootElement.GetProperty("status").GetString());
+            var summary = json.RootElement.GetProperty("summary");
+            Assert.Equal("violations", summary.GetProperty("verdict").GetString());
+            Assert.Equal(1, summary.GetProperty("violations").GetInt64());
+        }
+        finally
+        {
+            if (!instance.HasExited)
+            {
+                instance.Kill();
+            }
+            File.Delete(statePath);
+            File.Delete(tokenPath);
+            File.Delete(summaryPath);
+        }
+    }
+
+    // Answers the stop request with the given summary once the instance exited
+    private static async Task AnswerStopRequestAsync(TcpListener api, Process instance, string summary)
+    {
+        using var client = await api.AcceptTcpClientAsync();
+        var stream = client.GetStream();
+        var request = new StringBuilder();
+        var buffer = new byte[1024];
+        while (!request.ToString().Contains("\r\n\r\n", StringComparison.Ordinal))
+        {
+            var read = await stream.ReadAsync(buffer);
+            if (read == 0)
+            {
+                return;
+            }
+            _ = request.Append(Encoding.ASCII.GetString(buffer, 0, read));
+        }
+        Assert.StartsWith("POST /proxy/stopProxy ", request.ToString(), StringComparison.Ordinal);
+        instance.Kill();
+        await instance.WaitForExitAsync();
+        var body = Encoding.UTF8.GetBytes(summary);
+        var head = Encoding.ASCII.GetBytes(
+            $"HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
+        await stream.WriteAsync(head);
+        await stream.WriteAsync(body);
     }
 }
