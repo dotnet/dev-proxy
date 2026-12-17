@@ -370,8 +370,11 @@ None of these have configuration properties.
 
 Rewrites request URLs using regex capture groups and sets request header values. Each rule matches on `in.url`; `out.url` (optional) rewrites the URL, and `out.headers` (optional, `[{ "name", "value" }]`) replaces the header value or adds the header if it's missing. `out.url` and header values can reference environment variables with `${env:VAR_NAME}` (values are inserted as-is, so in `out.url` they can reference capture groups); if a referenced variable isn't set, Dev Proxy logs an error and skips the rule.
 
+A rewritten URL only changes where Dev Proxy sends the request. By default, plugins after RewritePlugin (including response-phase and reporting plugins) still match `urlsToWatch` against, and report, the URL the client requested, so you can route a real API host to a local emulator and keep plugins like RateLimitingPlugin targeting the real host. Set `matchOriginalUrl` to `false` to match and report the rewritten URL instead.
+
 | Property | Default | Description |
 |----------|---------|-------------|
+| `matchOriginalUrl` | `true` | Match `urlsToWatch` and report by the URL the client requested; `false` uses the rewritten URL |
 | `rewritesFile` | `rewrites.json` | Path to rewrite rules file |
 
 ### MockRequestPlugin

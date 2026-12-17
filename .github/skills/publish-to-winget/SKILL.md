@@ -20,7 +20,7 @@ Before starting, verify ALL of the following:
 2. **`curl`** is available
 3. **`shasum`** (macOS) or **`sha256sum`** (Linux) is available for computing SHA256 hashes
 4. **`awk`** is available
-5. **The installer** `.exe` is already published at the GitHub Releases URL for the target version
+5. **The installers** (`win-x64` and `win-arm64` `.exe`) are already published at the GitHub Releases URL for the target version
 
 If any prerequisite fails, stop and tell the user what's missing.
 
@@ -67,19 +67,20 @@ Determine the fork name (the authenticated user's fork):
 FORK_REPO=$(gh api user --jq '.login')/winget-pkgs
 ```
 
-### Step 3: Download Installer and Compute SHA256
+### Step 3: Download Installers and Compute SHA256
 
-Download the installer to a temporary file, validate the download succeeded, then compute the SHA256 hash:
+Each release publishes an x64 and an Arm64 installer. For each architecture (`x64` and `arm64`), download the installer to a temporary file, validate the download succeeded, then compute the SHA256 hash:
 
 ```bash
-INSTALLER_URL="${GITHUB_RELEASE_URL}<version>/dev-proxy-installer-win-x64-v<version>.exe"
+ARCH=x64 # then repeat with ARCH=arm64
+INSTALLER_URL="${GITHUB_RELEASE_URL}<version>/dev-proxy-installer-win-${ARCH}-v<version>.exe"
 INSTALLER_FILE=$(mktemp)
 curl -fSL -o "${INSTALLER_FILE}" "${INSTALLER_URL}"
 ```
 
 If `curl` exits with a non-zero status (e.g., HTTP 404), stop and tell the user the installer is not available at that URL.
 
-Compute the hash from the downloaded file:
+Compute the hash from the downloaded file and keep it as `SHA256_X64` or `SHA256_ARM64`:
 
 ```bash
 SHA256=$(shasum -a 256 "${INSTALLER_FILE}" | awk '{print $1}')
@@ -88,7 +89,7 @@ rm -f "${INSTALLER_FILE}"
 
 On Linux, use `sha256sum` instead of `shasum -a 256`.
 
-If the hash equals `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` (SHA256 of an empty file), treat this as a failure.
+If a hash equals `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` (SHA256 of an empty file), treat this as a failure.
 
 ### Step 4: Get Upstream master HEAD SHA
 
@@ -180,7 +181,10 @@ InstallerType: inno
 Installers:
  - InstallerUrl: https://github.com/dotnet/dev-proxy/releases/download/v<version>/dev-proxy-installer-win-x64-v<version>.exe
    Architecture: x64
-   InstallerSha256: <sha256-hash>
+   InstallerSha256: <SHA256_X64>
+ - InstallerUrl: https://github.com/dotnet/dev-proxy/releases/download/v<version>/dev-proxy-installer-win-arm64-v<version>.exe
+   Architecture: arm64
+   InstallerSha256: <SHA256_ARM64>
 ManifestType: installer
 ManifestVersion: <MANIFEST_VERSION>
 ```
@@ -241,7 +245,7 @@ Show the user the PR URL when done.
 |---------|----------|
 | `gh` not found | Install with `brew install gh` then `gh auth login` |
 | `gh auth` not logged in | Run `gh auth login` |
-| Installer 404 | Verify the release exists at `https://github.com/dotnet/dev-proxy/releases/tag/v<version>` |
+| Installer 404 | Verify the release exists and includes both the `win-x64` and `win-arm64` installers at `https://github.com/dotnet/dev-proxy/releases/tag/v<version>` |
 | Empty SHA256 hash | The curl download failed — check the URL and your network |
 | Branch already exists (422) | The script handles this by force-updating the existing branch |
 | Fork already exists | `gh repo fork` is idempotent — safe to re-run |

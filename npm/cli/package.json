@@ -1,0 +1,35 @@
+{
+  "name": "@devproxy/cli",
+  "version": "0.0.0-development",
+  "description": "Dev Proxy is an API simulator that helps you effortlessly test your app beyond the happy path.",
+  "keywords": [
+    "api",
+    "mock",
+    "proxy",
+    "testing",
+    "resilience",
+    "devproxy"
+  ],
+  "homepage": "https://aka.ms/devproxy",
+  "bugs": "https://github.com/dotnet/dev-proxy/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dotnet/dev-proxy.git",
+    "directory": "npm/cli"
+  },
+  "license": "MIT",
+  "bin": {
+    "devproxy": "bin/devproxy.js"
+  },
+  "files": [
+    "bin",
+    "lib"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {}
+}
