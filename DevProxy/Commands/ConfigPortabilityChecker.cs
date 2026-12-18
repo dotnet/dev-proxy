@@ -445,6 +445,14 @@ static partial class ConfigPortabilityChecker
                 absoluteLink = candidate;
             }
 
+            // a relative target that goes above the project folder depends on the
+            // folder names outside the project, even when it comes back inside
+            if (escapingLink is null && isInProject && !Path.IsPathRooted(info.LinkTarget) &&
+                projectRoots!.GetTextualEscape(current, info.LinkTarget) is { } textualEscape)
+            {
+                escapingLink = (candidate, textualEscape);
+            }
+
             // Windows applies .. in a link target to the target text, while macOS and
             // Linux apply it after resolving the links that precede it
             var linkTarget = OperatingSystem.IsWindows()
@@ -481,6 +489,41 @@ static partial class ConfigPortabilityChecker
         // the folders above the project are part of every path into it
         public bool IsOutside(string location) =>
             !Contains(location) && !IsAncestor(location, Root) && !IsAncestor(location, ResolvedRoot);
+
+        /// <summary>
+        /// Reads a relative link target as text from the link's folder and returns
+        /// the first location above the project folder that it names, if any.
+        /// </summary>
+        public string? GetTextualEscape(string linkFolder, string linkTarget)
+        {
+            var projectRoot = IsInFolder(linkFolder, Root) ? Root : ResolvedRoot;
+            var relativeFolder = Path.GetRelativePath(projectRoot, linkFolder);
+            var depth = relativeFolder == "." ? 0 : relativeFolder.Split(
+                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries).Length;
+            var location = linkFolder;
+            foreach (var segment in linkTarget.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (segment == ".")
+                {
+                    continue;
+                }
+
+                if (segment == "..")
+                {
+                    location = Path.GetDirectoryName(location) ?? location;
+                    if (--depth < 0)
+                    {
+                        return location;
+                    }
+                    continue;
+                }
+
+                location = Path.Combine(location, segment);
+                depth++;
+            }
+
+            return null;
+        }
 
         private static bool IsAncestor(string location, string folder) =>
             string.Equals(Path.GetPathRoot(location), location, StringComparison.Ordinal) || IsInFolder(folder, location);

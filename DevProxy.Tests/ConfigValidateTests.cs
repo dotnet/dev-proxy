@@ -757,12 +757,6 @@ public sealed class ConfigValidateTests : IDisposable
     [InlineData("parent segments", false)]
     public async Task ReportsSymbolicLinkChainThatLeavesTheProjectAndReturns(string form, bool explicitMocksFile)
     {
-        // Windows applies .. in link targets to the target text, so it doesn't visit the folder outside the project
-        if (form == "parent segments" && OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         var projectDir = Path.Combine(_tempDir, "project");
         var devProxyDir = Path.Combine(projectDir, ".devproxy");
         var outsideDir = Path.Combine(_tempDir, "outside");
@@ -870,6 +864,44 @@ public sealed class ConfigValidateTests : IDisposable
     public async Task IgnoresBlankInputFileWhenNotUsed(string plugin, string section)
     {
         var (exitCode, result) = await ValidateWithExitCodeAsync(GetDefaultInputConfig(plugin, section), portable: true);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReportsSymbolicLinkWhoseTargetReentersTheProjectByFolderName(bool explicitMocksFile)
+    {
+        var projectDir = Path.Combine(_tempDir, "original");
+        await WriteFileAsync(Path.Combine(projectDir, ".git", "HEAD"), "ref: refs/heads/main");
+        await WriteFileAsync(Path.Combine(projectDir, "data", "mocks.json"), """{ "mocks": [] }""");
+        _ = File.CreateSymbolicLink(Path.Combine(projectDir, "mocks.json"), Path.Combine("..", "original", "data", "mocks.json"));
+        var configFile = Path.Combine(projectDir, "devproxyrc.json");
+        await WriteFileAsync(configFile,
+            GetDefaultInputConfig("MockResponsePlugin", explicitMocksFile ? """{ "mocksFile": "mocks.json" }""" : null));
+
+        var (exitCode, result) = await ValidateFileAsync(configFile, portable: true);
+
+        Assert.Equal(2, exitCode);
+        Assert.Contains(GetMessages(result, "errors"), m => m.Message.Contains("outside the project", StringComparison.Ordinal));
+
+        var (_, warningsResult) = await ValidateFileAsync(configFile, portable: false);
+        Assert.Contains(GetMessages(warningsResult, "warnings"), m => m.Message.Contains("outside the project", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AcceptsSymbolicLinkWithParentSegmentsThatStaysInsideProject()
+    {
+        var devProxyDir = Path.Combine(_tempDir, ".devproxy");
+        await WriteFileAsync(Path.Combine(_tempDir, ".git", "HEAD"), "ref: refs/heads/main");
+        await WriteFileAsync(Path.Combine(_tempDir, "data", "mocks.json"), """{ "mocks": [] }""");
+        var configFile = Path.Combine(devProxyDir, "devproxyrc.json");
+        await WriteFileAsync(configFile, GetDefaultInputConfig("MockResponsePlugin", null));
+        _ = File.CreateSymbolicLink(Path.Combine(devProxyDir, "mocks.json"), Path.Combine("..", "data", "mocks.json"));
+
+        var (exitCode, result) = await ValidateFileAsync(configFile, portable: true);
 
         Assert.Equal(0, exitCode);
         Assert.Empty(GetPaths(result, "errors"));
