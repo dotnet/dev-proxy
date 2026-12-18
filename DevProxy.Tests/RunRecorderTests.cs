@@ -734,17 +734,20 @@ public sealed class RunRecorderTests
             })
             .Build();
 
-    [Fact]
-    public void PluginOrderLint_RejectingOpenApiValidationAfterMock_Warns()
+    [Theory]
+    [InlineData("MockResponsePlugin")]
+    [InlineData("EntraMockResponsePlugin")]
+    [InlineData("OpenAIMockResponsePlugin")]
+    public void PluginOrderLint_RejectingOpenApiValidationAfterMock_Warns(string mockPlugin)
     {
         var warning = Assert.Single(PluginOrderLint.GetWarnings(
         [
-            new(0, "MockResponsePlugin", null),
+            new(0, mockPlugin, null),
             new(1, "OpenApiValidationPlugin", typeof(OpenApiValidationPlugin), ValidationConfig("Reject"))
         ]));
 
         Assert.Equal(1, warning.Index);
-        Assert.Contains("MockResponsePlugin", warning.Message, StringComparison.Ordinal);
+        Assert.Contains(mockPlugin, warning.Message, StringComparison.Ordinal);
     }
 
     [Theory]
