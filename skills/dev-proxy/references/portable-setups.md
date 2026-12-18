@@ -20,7 +20,7 @@ Rules:
 - Reference files with paths relative to the config file, for example `mocks/mocks.json`, or `../openapi.json` for a spec the app also uses. Use `/` as the separator. Dev Proxy accepts it on every operating system, but treats `\` as a separator only on Windows.
 - Keep every referenced file in the project. Don't reference absolute paths, paths in the home folder (`~/`) or the Dev Proxy data folder (`~dataFolder`).
 - Use `~appFolder` only for files that ship with Dev Proxy, such as `~appFolder/plugins/DevProxy.Plugins.dll`.
-- Set `requiredVersion` (for example `"^4.2.0"`) and use the `$schema` URLs of a version it allows, so that everyone uses a compatible Dev Proxy version.
+- Set `requiredVersion` (for example `"^4.2.0"`) and use the `$schema` URLs of a version it allows, so that everyone uses a compatible Dev Proxy version. Ranges match like npm with prereleases included: `^4.2.0` allows 4.3.0-beta.1 but not 5.0.0-beta.1. The `@devproxy/cli` pin in `package.json` is checked the same way.
 - In JavaScript and TypeScript projects, pin `@devproxy/cli` as a dev dependency and run Dev Proxy with `npx devproxy` (see [installation.md](installation.md)).
 - Don't commit settings that only apply to one machine: `watchPids` (use `watchProcessNames`) or `preferredBrowserPath` (DevToolsPlugin).
 - Avoid fixed `port`, `apiPort` and `ipAddress` values unless the app needs them. Other machines might already use the port.

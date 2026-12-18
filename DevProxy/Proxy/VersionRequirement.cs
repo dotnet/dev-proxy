@@ -17,8 +17,11 @@ namespace DevProxy.Proxy;
 /// Supports a subset of npm's semver range syntax with full major.minor.patch versions:
 /// an exact version (4.1.0, =4.1.0), comparators (&gt;=4.1.0, &gt;4.1.0, &lt;=4.1.0, &lt;5.0.0),
 /// caret (^4.1.0) and tilde (~4.1.0) ranges. Separate comparators with spaces to require
-/// all of them and use || to allow alternatives. Versions, including prereleases,
-/// are matched by SemVer 2.0.0 precedence, so 4.2.0-beta.1 satisfies ^4.1.0.
+/// all of them and use || to allow alternatives. Ranges match like npm's node-semver
+/// with includePrerelease: versions, including prereleases, are compared by SemVer 2.0.0
+/// precedence, so 4.2.0-beta.1 satisfies ^4.1.0. Caret and tilde ranges exclude
+/// prereleases of their upper bound, so ^4.1.0 means &gt;=4.1.0 &lt;5.0.0-0 and
+/// 5.0.0-beta.1 doesn't satisfy it.
 /// </remarks>
 static class VersionRequirement
 {
@@ -26,6 +29,7 @@ static class VersionRequirement
     internal const string ReleasesUrl = "https://aka.ms/devproxy/releases";
 
     private static readonly string[] _operators = [">=", "<=", ">", "<", "=", "^", "~"];
+    private static readonly string[] _lowestPrerelease = ["0"];
 
     internal static string? GetError(IProxyConfiguration proxyConfiguration) =>
         proxyConfiguration is ProxyConfiguration { RequiredVersion: var requiredVersion }
@@ -146,17 +150,18 @@ static class VersionRequirement
             "<" => compare < 0,
             "=" => compare == 0,
             // ^ and ~ allow updates that don't change the leftmost non-zero part,
-            // or the patch version only
+            // or the patch version only. Like node-semver, the upper bound is the
+            // lowest prerelease of the next version, so it excludes its prereleases.
             "^" => compare >= 0 && version.CompareTo(GetCaretUpperBound(required)) < 0,
-            "~" => compare >= 0 && version.CompareTo(new(required.Major, required.Minor + 1, 0)) < 0,
+            "~" => compare >= 0 && version.CompareTo(new(required.Major, required.Minor + 1, 0, _lowestPrerelease)) < 0,
             _ => false
         };
     }
 
     private static SemVersion GetCaretUpperBound(SemVersion required) =>
-        required.Major > 0 ? new(required.Major + 1, 0, 0) :
-        required.Minor > 0 ? new(0, required.Minor + 1, 0) :
-        new(0, 0, required.Patch + 1);
+        required.Major > 0 ? new(required.Major + 1, 0, 0, _lowestPrerelease) :
+        required.Minor > 0 ? new(0, required.Minor + 1, 0, _lowestPrerelease) :
+        new(0, 0, required.Patch + 1, _lowestPrerelease);
 
     // A SemVer 2.0.0 version with an optional v prefix. Build metadata is ignored.
     private sealed class SemVersion(long major, long minor, long patch, string[] prerelease)
