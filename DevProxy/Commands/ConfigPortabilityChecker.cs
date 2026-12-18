@@ -439,7 +439,9 @@ static partial class ConfigPortabilityChecker
                 continue;
             }
 
-            var isInProject = projectRoots?.Contains(candidate) == true;
+            // the project folder itself can be reached through a link, like an alias
+            // for the checkout, which isn't part of the project
+            var isInProject = projectRoots?.ContainsBelowRoot(candidate) == true;
             if (absoluteLink is null && isInProject && Path.IsPathRooted(info.LinkTarget))
             {
                 absoluteLink = candidate;
@@ -485,6 +487,12 @@ static partial class ConfigPortabilityChecker
     private sealed record ProjectRoots(string Root, string ResolvedRoot)
     {
         public bool Contains(string location) => IsInFolder(location, Root) || IsInFolder(location, ResolvedRoot);
+
+        public bool ContainsBelowRoot(string location) =>
+            Contains(location) && !IsSameFolder(location, Root) && !IsSameFolder(location, ResolvedRoot);
+
+        private static bool IsSameFolder(string location, string folder) =>
+            IsInFolder(location, folder) && IsInFolder(folder, location);
 
         // the folders above the project are part of every path into it
         public bool IsOutside(string location) =>

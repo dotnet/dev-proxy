@@ -892,6 +892,26 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
+    public async Task AcceptsProjectReachedThroughAbsoluteSymbolicLink()
+    {
+        // a temp folder that goes through a system link, like /var on macOS, would hide the alias
+        var tempDir = GetCanonicalPath(_tempDir);
+        var projectDir = Path.Combine(tempDir, "project");
+        await WriteFileAsync(Path.Combine(projectDir, ".git", "HEAD"), "ref: refs/heads/main");
+        await WriteFileAsync(Path.Combine(projectDir, ".devproxy", "data", "mocks.json"), """{ "mocks": [] }""");
+        await WriteFileAsync(Path.Combine(projectDir, ".devproxy", "devproxyrc.json"),
+            GetDefaultInputConfig("MockResponsePlugin", """{ "mocksFile": "data/mocks.json" }"""));
+        var aliasDir = Path.Combine(tempDir, "alias");
+        _ = Directory.CreateSymbolicLink(aliasDir, projectDir);
+
+        var (exitCode, result) = await ValidateFileAsync(Path.Combine(aliasDir, ".devproxy", "devproxyrc.json"), portable: true);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+        Assert.DoesNotContain("mySection.mocksFile", GetPaths(result, "warnings"));
+    }
+
+    [Fact]
     public async Task AcceptsSymbolicLinkWithParentSegmentsThatStaysInsideProject()
     {
         var devProxyDir = Path.Combine(_tempDir, ".devproxy");
@@ -1171,6 +1191,18 @@ public sealed class ConfigValidateTests : IDisposable
                   "mySection": {{section}}
                 }
                 """;
+
+    private static string GetCanonicalPath(string path)
+    {
+        var root = Path.GetPathRoot(path)!;
+        var current = root;
+        foreach (var segment in path[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, segment);
+            current = Directory.ResolveLinkTarget(current, returnFinalTarget: true)?.FullName ?? current;
+        }
+        return current;
+    }
 
     private static Task WriteFileAsync(string path, string contents) =>
         File.WriteAllTextAsync(path.EnsureFolder(), contents);
