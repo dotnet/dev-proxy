@@ -593,6 +593,31 @@ public sealed class ConfigValidateTests : IDisposable
         Assert.DoesNotContain(result.GetProperty("warnings").EnumerateArray(), w => w.GetProperty("path").GetString() == "urlsToWatch");
     }
 
+    [Fact]
+    public async Task DoesNotWarnAboutExcludedUrlsThatOverlapWithAnEarlierWildcardEntry()
+    {
+        _ = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["!http://b.example/*", "http://a.example/*"]
+            }
+            """);
+        _ = WriteIncludedConfig("b/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["http://b.example/*/items"]
+            }
+            """);
+
+        // http://b.example/private/items matches the root entry and the second include
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""
+            { "include": ["a/devproxyrc.json", "b/devproxyrc.json"], "urlsToWatch": ["http://*.example/private/*"] }
+            """);
+
+        Assert.Equal(0, exitCode);
+        Assert.DoesNotContain(result.GetProperty("warnings").EnumerateArray(), w => w.GetProperty("path").GetString() == "urlsToWatch");
+    }
+
     [Theory]
     [InlineData("!ws://b.example/*", "http://b.example/*")]
     [InlineData("!https://b.example/*", "wss://b.example/*")]

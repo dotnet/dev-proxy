@@ -743,6 +743,34 @@ sealed class ConfigCommand : Command
         static Regex ToRegex(string pattern) =>
             new(ProxyUtils.PatternToRegex(Normalize(pattern)), RegexOptions.IgnoreCase);
 
+        // whether two patterns, where * matches any string, match at least one common URL
+        static bool Overlap(string a, string b)
+        {
+            var visited = new HashSet<(int, int)>();
+            bool Match(int i, int j)
+            {
+                if (!visited.Add((i, j)))
+                {
+                    return false;
+                }
+                if (i == a.Length && j == b.Length)
+                {
+                    return true;
+                }
+                if (i < a.Length && a[i] == '*' && (Match(i + 1, j) || (j < b.Length && Match(i, j + 1))))
+                {
+                    return true;
+                }
+                if (j < b.Length && b[j] == '*' && (Match(i, j + 1) || (i < a.Length && Match(i + 1, j))))
+                {
+                    return true;
+                }
+                return i < a.Length && j < b.Length && a[i] != '*' && b[j] != '*' &&
+                    char.ToUpperInvariant(a[i]) == char.ToUpperInvariant(b[j]) && Match(i + 1, j + 1);
+            }
+            return Match(0, 0);
+        }
+
         for (var i = 0; i < stackedUrls.Count; i++)
         {
             var (pattern, source) = stackedUrls[i];
@@ -751,7 +779,6 @@ sealed class ConfigCommand : Command
                 continue;
             }
 
-            var patternRegex = ToRegex(pattern);
             foreach (var (earlierPattern, earlierSource) in stackedUrls.Take(i))
             {
                 if (ToRegex(earlierPattern).IsMatch(Normalize(pattern)))
@@ -767,7 +794,7 @@ sealed class ConfigCommand : Command
                     break;
                 }
 
-                if (!IsExclusion(earlierPattern) && patternRegex.IsMatch(Normalize(earlierPattern)))
+                if (!IsExclusion(earlierPattern) && Overlap(Normalize(earlierPattern), Normalize(pattern)))
                 {
                     // an earlier entry watches some of the URLs of this pattern
                     break;
