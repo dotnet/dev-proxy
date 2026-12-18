@@ -225,6 +225,8 @@ public sealed class ConfigCommandTests : IDisposable
     [InlineData("it's/devproxyrc.json", "'it'\\''s/devproxyrc.json'")]
     [InlineData("~/devproxyrc.json", "'~/devproxyrc.json'")]
     [InlineData(@"back\slash/devproxyrc.json", @"'back\slash/devproxyrc.json'")]
+    [InlineData("@configs/devproxyrc.json", "./@configs/devproxyrc.json")]
+    [InlineData("-configs/devproxyrc.json", "./-configs/devproxyrc.json")]
     public void ToDisplayPath_NonWindows_UsesPosixSingleQuotes(string path, string expected) =>
         Assert.Equal(expected, ConfigCommand.ToDisplayPath(path, isWindows: false));
 
@@ -234,6 +236,7 @@ public sealed class ConfigCommandTests : IDisposable
     [InlineData("a&b/devproxyrc.json", "\"a&b/devproxyrc.json\"")]
     [InlineData("cash$TESTPATH/devproxyrc.json", "'cash$TESTPATH/devproxyrc.json'")]
     [InlineData("it's `tick`/devproxyrc.json", "'it''s `tick`/devproxyrc.json'")]
+    [InlineData(@"@configs\devproxyrc.json", "./@configs/devproxyrc.json")]
     public void ToDisplayPath_Windows_UsesDoubleQuotesOrPowerShellSingleQuotes(string path, string expected) =>
         Assert.Equal(expected, ConfigCommand.ToDisplayPath(path, isWindows: true));
 

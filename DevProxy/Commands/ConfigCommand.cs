@@ -685,6 +685,11 @@ sealed class ConfigCommand : Command
     {
         // Backslashes separate folders only on Windows; elsewhere they're part of a name
         var displayPath = isWindows ? path.Replace('\\', '/') : path;
+        // A leading @ reads as a response file and a leading - as an option
+        if (displayPath.Length > 0 && displayPath[0] is '@' or '-')
+        {
+            displayPath = "./" + displayPath;
+        }
         if (displayPath.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' or '/' or ':' or '+' or '@' or ',' or '='))
         {
             return displayPath;
