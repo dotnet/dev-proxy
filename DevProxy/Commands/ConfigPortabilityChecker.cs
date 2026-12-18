@@ -174,13 +174,27 @@ static partial class ConfigPortabilityChecker
         }
 
         var section = string.IsNullOrWhiteSpace(configSectionName) ? null : configuration.GetSection(configSectionName);
-        // a configured path is checked with the other plugin settings
-        if (section?[input.Setting] is not null || !input.IsUsed(section))
+        var configuredValue = section?[input.Setting];
+        if (!input.IsUsed(section))
         {
             return;
         }
 
         var settingPath = section is null ? $"plugins[{index}]" : $"{configSectionName!.Replace(':', '.')}.{input.Setting}";
+        // the plugin always reads this file, so a blank value points at a file that doesn't exist
+        if (configuredValue is not null && string.IsNullOrWhiteSpace(configuredValue))
+        {
+            context.AddMachineDependent(settingPath,
+                $"{pluginName} reads the file in '{input.Setting}', but the value is blank, so file not found. Set it to a file in the project or remove it to use '{input.DefaultValue}'");
+            return;
+        }
+
+        // a configured path is checked with the other plugin settings
+        if (configuredValue is not null)
+        {
+            return;
+        }
+
         var fullPath = Path.GetFullPath(input.DefaultValue, context.ConfigFolder);
         if (!CheckLinkTarget(context, settingPath, input.DefaultValue, fullPath, PathKind.File))
         {

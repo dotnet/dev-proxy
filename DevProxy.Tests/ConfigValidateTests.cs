@@ -729,6 +729,30 @@ public sealed class ConfigValidateTests : IDisposable
         Assert.Contains(GetMessages(result, "errors"), m => m.Message.Contains("absolute target", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("MockResponsePlugin", """{ "mocksFile": "" }""", "mySection.mocksFile")]
+    [InlineData("CrudApiPlugin", """{ "apiFile": "  " }""", "mySection.apiFile")]
+    [InlineData("RateLimitingPlugin", """{ "whenLimitExceeded": "Custom", "customResponseFile": "" }""", "mySection.customResponseFile")]
+    public async Task ReportsBlankDefaultInputFileAsMissing(string plugin, string section, string expectedPath)
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync(GetDefaultInputConfig(plugin, section), portable: true);
+
+        Assert.Equal(2, exitCode);
+        Assert.Equal([expectedPath], GetPaths(result, "errors"));
+        Assert.Contains(GetMessages(result, "errors"), m => m.Message.Contains("blank", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("RateLimitingPlugin", """{ "customResponseFile": "" }""")]
+    [InlineData("MockResponsePlugin", """{ "noMocks": true, "mocksFile": "" }""")]
+    public async Task IgnoresBlankInputFileWhenNotUsed(string plugin, string section)
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync(GetDefaultInputConfig(plugin, section), portable: true);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+    }
+
     [Fact]
     public async Task AcceptsRelativeSymbolicLinkInsideProject()
     {
