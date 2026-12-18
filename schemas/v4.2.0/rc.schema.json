@@ -37,7 +37,7 @@
     },
     "env": {
       "type": "object",
-      "description": "Environment variables to set for the Dev Proxy process. Values are also used to replace {name} placeholders in API spec files used by the MinimalPermissions plugins. Values passed with --env replace these. Changes to HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, or NO_PROXY (including lowercase variants) require a full stop/start; hot reload cannot refresh cached HTTP proxy settings.",
+      "description": "Environment variables to set for the Dev Proxy process. Values are also used to replace {name} placeholders in API spec files used by the MinimalPermissions plugins. Values passed with --env replace these. Changes to HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, or NO_PROXY (including lowercase variants) require a full stop/start; hot reload cannot refresh cached HTTP proxy settings. In an included config file, values only replace placeholders in that file and aren't set for the Dev Proxy process.",
       "propertyNames": {
         "minLength": 1,
         "pattern": "^[^=]+$"
@@ -69,7 +69,7 @@
     },
     "include": {
       "type": "array",
-      "description": "Paths to Dev Proxy config files to compose with this config file, for example API-specific presets. Paths are relative to this config file. Each included config file keeps its own plugins, URLs to watch and plugin configuration. Plugins from included config files run before the plugins in this config file, in the order in which the files are included. Settings in this config file override global settings from included config files. Included config files can't include other config files.",
+      "description": "Paths to Dev Proxy config files to compose with this config file, for example API-specific presets. Paths are relative to this config file. Each included config file keeps its own plugins, URLs to watch and plugin configuration. Plugins from included config files run before the plugins in this config file, in the order in which the files are included. Settings in this config file override global settings from included config files. The env section of an included config file only replaces placeholders in that file, while the env section of this config file applies to all included config files. Included config files can't include other config files.",
       "items": {
         "type": "string",
         "minLength": 1

@@ -345,15 +345,58 @@ public sealed class ConfigCompositionTests : IDisposable
     }
 
     [Fact]
-    public void FailsWhenIncludedEnvironmentVariablesDifferInCase()
+    public void ScopesIncludedEnvToItsOwnFile()
     {
-        _ = WriteFile("a/devproxyrc.json", """{ "plugins": [], "env": { "MODE": "true" } }""");
-        _ = WriteFile("b/devproxyrc.json", """{ "plugins": [], "env": { "MODE": "True" } }""");
+        _ = WriteFile("a/devproxyrc.json", """{ "plugins": [], "env": { "DEVPROXY_TEST_INCLUDE_PORT": "9001" }, "port": "${DEVPROXY_TEST_INCLUDE_PORT}" }""");
+        _ = WriteFile("b/devproxyrc.json", """{ "plugins": [], "env": { "DEVPROXY_TEST_INCLUDE_PORT": "9002" }, "apiPort": "${DEVPROXY_TEST_INCLUDE_PORT}" }""");
         var rootConfigFile = WriteFile("devproxyrc.json", """{ "include": ["a/devproxyrc.json", "b/devproxyrc.json"] }""");
 
-        var ex = Assert.Throws<InvalidOperationException>(() => BuildConfiguration(rootConfigFile));
+        var configuration = BuildConfiguration(rootConfigFile);
 
-        Assert.Contains("env", ex.Message, StringComparison.Ordinal);
+        Assert.Equal("9001", configuration["port"]);
+        Assert.Equal("9002", configuration["apiPort"]);
+        // the proxy process gets only the root config's env
+        Assert.Null(configuration["env:DEVPROXY_TEST_INCLUDE_PORT"]);
+    }
+
+    [Fact]
+    public void DoesNotResolveIncludedGlobalSettingsWithEnvFromOtherIncludes()
+    {
+        _ = WriteFile("a/devproxyrc.json", """{ "plugins": [], "env": { "DEVPROXY_TEST_OTHER_INCLUDE_PORT": "9001" } }""");
+        _ = WriteFile("b/devproxyrc.json", """{ "plugins": [], "port": "${DEVPROXY_TEST_OTHER_INCLUDE_PORT}" }""");
+        var rootConfigFile = WriteFile("devproxyrc.json", """{ "include": ["a/devproxyrc.json", "b/devproxyrc.json"] }""");
+
+        var configuration = BuildConfiguration(rootConfigFile);
+
+        Assert.Equal("${DEVPROXY_TEST_OTHER_INCLUDE_PORT}", configuration["port"]);
+    }
+
+    [Theory]
+    [InlineData("b")]
+    [InlineData("a")]
+    public void ResolvesIncludedPluginSettingsOnlyWithEnvFromTheSameFile(string envFile)
+    {
+        var env = $$"""{ "DEVPROXY_TEST_SCOPED_PLUGIN_PATH": {{PluginPath}} }""";
+        _ = WriteFile("a/devproxyrc.json", $$"""{ "plugins": [], "env": {{(envFile == "a" ? env : "{}")}} }""");
+        _ = WriteFile("b/devproxyrc.json", $$"""
+            {
+              "env": {{(envFile == "b" ? env : "{}")}},
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": "${DEVPROXY_TEST_SCOPED_PLUGIN_PATH}" }],
+              "urlsToWatch": ["https://api.contoso.com/*"]
+            }
+            """);
+        var rootConfigFile = WriteFile("devproxyrc.json", """{ "include": ["a/devproxyrc.json", "b/devproxyrc.json"] }""");
+
+        if (envFile == "b")
+        {
+            using var provider = BuildPlugins(rootConfigFile);
+            _ = Assert.Single(provider.GetServices<IPlugin>());
+        }
+        else
+        {
+            var ex = Assert.ThrowsAny<Exception>(() => BuildPlugins(rootConfigFile));
+            Assert.Contains("${DEVPROXY_TEST_SCOPED_PLUGIN_PATH}", ex.Message, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

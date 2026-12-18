@@ -934,29 +934,6 @@ sealed class ConfigCommand : Command
             errors.Add(new(VersionRequirement.ConfigKey, versionError, versionSource));
         }
 
-        // Like the proxy, resolve placeholders in plugin settings with the
-        // env variables merged from all config files
-        var mergedEnvironmentVariables = GetMergedEnvironmentVariables(rootConfiguration, globalSettings);
-        if (mergedEnvironmentVariables.Count > environmentVariables.Count)
-        {
-            for (var i = 0; i < loaded.Count; i++)
-            {
-                if (loaded[i].Configuration is null)
-                {
-                    continue;
-                }
-
-                try
-                {
-                    loaded[i] = loaded[i] with { Configuration = ConfigComposition.LoadInclude(loaded[i].Path, mergedEnvironmentVariables).Configuration };
-                }
-                catch (Exception ex) when (ex is InvalidOperationException or FormatException or InvalidDataException or YamlException)
-                {
-                    // already reported when the include was first loaded
-                }
-            }
-        }
-
         var hasEnabledPlugins = false;
         foreach (var (path, json, document, configuration) in loaded)
         {
@@ -971,15 +948,6 @@ sealed class ConfigCommand : Command
         }
 
         return (hasEnabledPlugins, validateSchemas);
-    }
-
-    private static Dictionary<string, string> GetMergedEnvironmentVariables(IConfiguration rootConfiguration, Dictionary<string, string?> globalSettings)
-    {
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(globalSettings)
-            .AddConfiguration(rootConfiguration)
-            .Build();
-        return ConfigComposition.GetIncludeEnvironmentVariables(configuration, null);
     }
 
     /// <summary>

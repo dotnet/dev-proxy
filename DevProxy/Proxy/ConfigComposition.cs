@@ -36,6 +36,8 @@ static class ConfigComposition
         "$schema",
         "plugins",
         "urlsToWatch",
+        // An included config file's env only resolves placeholders in that file
+        "env",
         IncludeKey
     };
 
@@ -287,13 +289,10 @@ static class ConfigComposition
 
     private static bool AreEqual(Dictionary<string, string?> first, Dictionary<string, string?> second) =>
         first.Count == second.Count &&
-        first.All(kvp => second.TryGetValue(kvp.Key, out var value) && AreEqual(kvp.Key, kvp.Value, value));
+        first.All(kvp => second.TryGetValue(kvp.Key, out var value) && AreEqual(kvp.Value, value));
 
-    // JSON and YAML config files represent booleans with different casing.
-    // Environment variables are passed to processes as-is, so their values
-    // must match exactly.
-    private static bool AreEqual(string key, string? first, string? second) =>
+    // JSON and YAML config files represent booleans with different casing
+    private static bool AreEqual(string? first, string? second) =>
         string.Equals(first, second, StringComparison.Ordinal) ||
-        (!IsInSection(key, "env") &&
-            bool.TryParse(first, out var firstBool) && bool.TryParse(second, out var secondBool) && firstBool == secondBool);
+        (bool.TryParse(first, out var firstBool) && bool.TryParse(second, out var secondBool) && firstBool == secondBool);
 }

@@ -567,7 +567,7 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
-    public async Task ResolvesIncludedPluginPathsWithEnvFromOtherIncludes()
+    public async Task DoesNotResolveIncludedPluginPathsWithEnvFromOtherIncludes()
     {
         _ = WriteIncludedConfig("a/devproxyrc.json", $$"""
             { "env": { "DEVPROXY_TEST_PLUGIN_PATH": {{RealPluginPath}} } }
@@ -581,8 +581,8 @@ public sealed class ConfigValidateTests : IDisposable
 
         var (exitCode, result) = await ValidateWithExitCodeAsync("""{ "include": ["a/devproxyrc.json", "b/devproxyrc.json"] }""");
 
-        Assert.Equal(0, exitCode);
-        Assert.Empty(result.GetProperty("errors").EnumerateArray());
+        Assert.NotEqual(0, exitCode);
+        Assert.NotEmpty(result.GetProperty("errors").EnumerateArray());
     }
 
     [Theory]
