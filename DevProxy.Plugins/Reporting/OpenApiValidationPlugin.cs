@@ -6,24 +6,36 @@ using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Proxy.Http;
 using DevProxy.Abstractions.Utils;
+using DevProxy.Plugins.Mocking;
 using DevProxy.Plugins.Utils;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.OpenApi;
 using Microsoft.OpenApi.Reader;
 using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace DevProxy.Plugins.Reporting;
 
+public enum OpenApiInvalidRequestAction
+{
+    Report,
+    Reject
+}
+
 public sealed class OpenApiValidationPluginConfiguration
 {
+    public OpenApiInvalidRequestAction OnInvalidRequest { get; set; } = OpenApiInvalidRequestAction.Report;
     public bool ReportUnmatchedRequests { get; set; }
     public IEnumerable<string>? SpecFiles { get; set; }
     public string? SpecsFolder { get; set; }
+    public bool ValidateRequests { get; set; }
 }
 
 public sealed class OpenApiValidationPlugin(
@@ -31,7 +43,8 @@ public sealed class OpenApiValidationPlugin(
     ILogger<OpenApiValidationPlugin> logger,
     ISet<UrlToWatch> urlsToWatch,
     IProxyConfiguration proxyConfiguration,
-    IConfigurationSection pluginConfigurationSection) :
+    IConfigurationSection pluginConfigurationSection,
+    IRunRecorder? runRecorder = null) :
     BaseReportingPlugin<OpenApiValidationPluginConfiguration>(
         httpClient,
         logger,
@@ -45,6 +58,10 @@ public sealed class OpenApiValidationPlugin(
     private const int MaxBodySize = 5 * 1024 * 1024;
 
     private readonly ConditionalWeakTable<IProxySession, object> _completedSessions = [];
+    // request findings are kept separately, so that validating a request before
+    // it's sent doesn't keep its response from being validated later, and the
+    // request is validated once, also when it's reported in both phases
+    private readonly ConditionalWeakTable<IProxySession, RequestOutcome> _requestOutcomes = [];
     private readonly ConditionalWeakTable<IProxySession, ValidationOutcome> _outcomes = [];
     private List<LoadedSpec> _specs = [];
 
@@ -100,6 +117,64 @@ public sealed class OpenApiValidationPlugin(
         }
     }
 
+    public override Task BeforeRequestAsync(ProxyRequestArgs e, CancellationToken cancellationToken)
+    {
+        Logger.LogTrace("{Method} called", nameof(BeforeRequestAsync));
+
+        ArgumentNullException.ThrowIfNull(e);
+
+        // requests are validated even when a plugin before this one already
+        // answered them, because the client still sent an invalid request.
+        // Skipped requests are logged after the response
+        if (!Configuration.ValidateRequests ||
+            !e.HasRequestUrlMatch(UrlsToWatch) ||
+            IsCorsPreflight(e.ProxySession.Request))
+        {
+            return Task.CompletedTask;
+        }
+
+        var outcome = GetOrValidateRequest(e.ProxySession);
+        if (outcome.Match is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        outcome.IsReported = true;
+        if (outcome.Issues.Count == 0)
+        {
+            runRecorder?.RecordCheck(Name);
+            Logger.LogTrace("Left {Name}", nameof(BeforeRequestAsync));
+            return Task.CompletedTask;
+        }
+
+        var loggingContext = new LoggingContext(e.ProxySession);
+        var operation = DescribeOperation(e.ProxySession.Request, outcome.Match);
+        foreach (var issue in outcome.Issues)
+        {
+            Logger.LogRequest($"OpenAPI request violation{operation}: {DescribeRequestIssue(issue)}", MessageType.Violation, loggingContext);
+        }
+        // a request counts as one violation, regardless of how many issues it has
+        runRecorder?.RecordViolation(Name, DescribeFinding(e.ProxySession.Request, outcome.Match), e.ProxySession.Request.OriginalUrl);
+
+        if (Configuration.OnInvalidRequest == OpenApiInvalidRequestAction.Reject)
+        {
+            if (e.ResponseState.HasBeenSet || e.ProxySession.HasResponse)
+            {
+                Logger.LogRequest(
+                    $"Couldn't reject the invalid request because a plugin before {Name} already answered it. Move {Name} before mocking plugins.",
+                    MessageType.Warning,
+                    loggingContext);
+            }
+            else
+            {
+                Reject(e, outcome);
+            }
+        }
+
+        Logger.LogTrace("Left {Name}", nameof(BeforeRequestAsync));
+        return Task.CompletedTask;
+    }
+
     public override Task AfterResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken)
     {
         Logger.LogTrace("{Method} called", nameof(AfterResponseAsync));
@@ -134,8 +209,15 @@ public sealed class OpenApiValidationPlugin(
         }
         else if (outcome.Result.Issues.Any())
         {
+            // request issues reported as violations before the request was sent
+            // aren't logged again
+            var requestReported = _requestOutcomes.TryGetValue(e.ProxySession, out var requestOutcome) && requestOutcome.IsReported;
             foreach (var issue in outcome.Result.Issues)
             {
+                if (requestReported && issue.Location == OpenApiValidationIssueLocation.Request)
+                {
+                    continue;
+                }
                 Logger.LogRequest(
                     $"OpenAPI {issue.Location.ToString().ToLowerInvariant()} validation: {issue}",
                     MessageType.Warning,
@@ -239,76 +321,325 @@ public sealed class OpenApiValidationPlugin(
 
     internal IReadOnlyList<string> GetNotes(IProxySession session) => GetOrValidate(session).Notes;
 
-    private ValidationOutcome GetOrValidate(IProxySession session) =>
-        _outcomes.GetValue(session, s =>
-        {
-            var notes = new List<string>();
-            return new ValidationOutcome(ValidateSession(s, notes), notes);
-        });
+    private RequestOutcome GetOrValidateRequest(IProxySession session) =>
+        _requestOutcomes.GetValue(session, ValidateRequest);
 
-    private OpenApiValidationResult? ValidateSession(IProxySession session, List<string> notes)
+    private ValidationOutcome GetOrValidate(IProxySession session)
+    {
+        var requestOutcome = GetOrValidateRequest(session);
+        // without a response, the outcome isn't cached, so that the response is
+        // validated once it's available
+        return session.Response is null
+            ? CreateOutcome(session, requestOutcome)
+            : _outcomes.GetValue(session, s => CreateOutcome(s, requestOutcome));
+    }
+
+    private RequestOutcome ValidateRequest(IProxySession session)
     {
         var request = session.Request;
-        var response = session.Response;
-        var requestText = $"{request.Method} {request.OriginalUrl}";
-        int? statusCode = response is null ? null : (int)response.StatusCode;
+        var issues = new List<OpenApiValidationIssue>();
+        var notes = new List<string>();
 
         var match = FindOperation(request);
         if (match is null)
         {
-            return null;
+            return new(null, issues, notes);
         }
-
-        var issues = new List<OpenApiValidationIssue>();
-        var specFile = match.Spec.FilePath;
 
         if (match.PathTemplate is null)
         {
             issues.Add(new()
             {
                 Location = OpenApiValidationIssueLocation.Request,
+                Part = "path",
+                Rule = "paths",
                 Message = $"Path '{match.RelativePath}' isn't documented in the spec"
             });
-            return new()
-            {
-                Request = requestText,
-                StatusCode = statusCode,
-                SpecFile = specFile,
-                Issues = issues
-            };
         }
-
-        if (match.Operation is null)
+        else if (match.Operation is null)
         {
             issues.Add(new()
             {
                 Location = OpenApiValidationIssueLocation.Request,
+                Part = "method",
+                Rule = "operation",
                 Message = $"Method {request.Method} isn't documented for path '{match.PathTemplate}'"
             });
-            return new()
-            {
-                Request = requestText,
-                StatusCode = statusCode,
-                SpecFile = specFile,
-                Issues = issues
-            };
+        }
+        else
+        {
+            ValidateParameters(request, match, issues);
+            ValidateRequestBody(request, match.Operation, issues, notes, match.Spec);
         }
 
-        ValidateParameters(request, match, issues);
-        ValidateRequestBody(request, match.Operation, issues, notes, match.Spec);
-        if (response is not null)
+        return new(match, issues, notes);
+    }
+
+    private static ValidationOutcome CreateOutcome(IProxySession session, RequestOutcome requestOutcome)
+    {
+        var match = requestOutcome.Match;
+        if (match is null)
+        {
+            return new(null, requestOutcome.Notes);
+        }
+
+        var request = session.Request;
+        var response = session.Response;
+        var issues = new List<OpenApiValidationIssue>(requestOutcome.Issues);
+        var notes = new List<string>(requestOutcome.Notes);
+        // the error response for a rejected request comes from the proxy, not the API
+        if (response is not null && match.Operation is not null && !requestOutcome.IsRejected)
         {
             ValidateResponse(response, match.Operation, issues, notes, match.Spec);
         }
 
-        return new()
+        return new(new()
         {
-            Request = requestText,
-            StatusCode = statusCode,
-            Operation = $"{request.Method} {match.PathTemplate}",
-            SpecFile = specFile,
+            Request = $"{request.Method} {request.OriginalUrl}",
+            StatusCode = response is null ? null : (int)response.StatusCode,
+            Operation = match.Operation is null ? null : $"{request.Method} {match.PathTemplate}",
+            OperationId = match.Operation?.OperationId,
+            SpecFile = match.Spec.FilePath,
             Issues = issues
+        }, notes);
+    }
+
+    private void Reject(ProxyRequestArgs e, RequestOutcome outcome)
+    {
+        var match = outcome.Match!;
+        var request = e.ProxySession.Request;
+        var headers = new List<HttpHeader>();
+
+        HttpStatusCode statusCode;
+        if (match.PathTemplate is null)
+        {
+            statusCode = HttpStatusCode.NotFound;
+        }
+        else if (match.Operation is null)
+        {
+            statusCode = HttpStatusCode.MethodNotAllowed;
+            headers.Add(new("Allow", string.Join(", ", GetAllowedMethods(request))));
+        }
+        else
+        {
+            // prefer the status code that the operation documents
+            statusCode = !DocumentsStatusCode(match.Operation, HttpStatusCode.BadRequest) &&
+                DocumentsStatusCode(match.Operation, HttpStatusCode.UnprocessableEntity)
+                ? HttpStatusCode.UnprocessableEntity
+                : HttpStatusCode.BadRequest;
+        }
+
+        byte[] body;
+        if (match.Operation is not null &&
+            OpenApiResponseBuilder.TryBuildDocumentedResponse(match.Operation, statusCode, out var documented))
+        {
+            var (bytes, contentType) = EncodeBody(documented!.Body ?? string.Empty, documented.ContentType);
+            body = bytes;
+            if (contentType is not null)
+            {
+                headers.Add(new("Content-Type", contentType));
+            }
+        }
+        else
+        {
+            body = Encoding.UTF8.GetBytes(CreateProblemDetails(statusCode, outcome.Issues));
+            headers.Add(new("Content-Type", "application/problem+json"));
+        }
+
+        if (request.Headers.Any(h => h.Name.Equals("Origin", StringComparison.OrdinalIgnoreCase)))
+        {
+            headers.Add(new("Access-Control-Allow-Origin", "*"));
+        }
+
+        e.ProxySession.Respond(body, statusCode, headers);
+        e.ResponseState.HasBeenSet = true;
+        outcome.IsRejected = true;
+
+        Logger.LogRequest($"{(int)statusCode} Rejected the request because it doesn't match the OpenAPI spec", MessageType.Mocked, new LoggingContext(e.ProxySession));
+    }
+
+    private static bool DocumentsStatusCode(OpenApiOperation operation, HttpStatusCode statusCode) =>
+        operation.Responses?.ContainsKey(((int)statusCode).ToString(CultureInfo.InvariantCulture)) == true;
+
+    // RFC 9457 problem details
+    private static string CreateProblemDetails(HttpStatusCode statusCode, IEnumerable<OpenApiValidationIssue> issues)
+    {
+        var problem = new JsonObject
+        {
+            ["type"] = "about:blank",
+            ["title"] = statusCode switch
+            {
+                HttpStatusCode.NotFound => "Not Found",
+                HttpStatusCode.MethodNotAllowed => "Method Not Allowed",
+                HttpStatusCode.UnprocessableEntity => "Unprocessable Content",
+                _ => "Bad Request"
+            },
+            ["status"] = (int)statusCode,
+            ["detail"] = $"The request doesn't match the OpenAPI spec. {string.Join(" ", issues.Select(i => $"{DescribeRequestIssue(i)}."))}",
+            ["errors"] = new JsonArray([.. issues.Select(CreateProblemError)])
         };
+        return problem.ToJsonString();
+    }
+
+    private static JsonObject CreateProblemError(OpenApiValidationIssue issue)
+    {
+        var error = new JsonObject
+        {
+            ["part"] = issue.Part,
+            ["rule"] = issue.Rule,
+            ["message"] = issue.Message
+        };
+        if (!string.IsNullOrEmpty(issue.JsonPointer))
+        {
+            error["pointer"] = issue.JsonPointer;
+        }
+        return error;
+    }
+
+    // stable across requests: uses the spec's path template, never the concrete URL
+    private static string DescribeFinding(IHttpRequest request, OperationMatch? match) =>
+        match?.PathTemplate is { } pathTemplate
+            ? $"request doesn't match spec for {request.Method} {pathTemplate}"
+            : "request doesn't match spec: undocumented path";
+
+    private static string DescribeOperation(IHttpRequest request, OperationMatch match) =>
+        match.Operation is null
+            ? string.Empty
+            : match.Operation.OperationId is { Length: > 0 } operationId
+                ? $" of {request.Method} {match.PathTemplate} ({operationId})"
+                : $" of {request.Method} {match.PathTemplate}";
+
+    // e.g. "query parameter 'limit' (rule: parameter.schema): ..." or "body /name (rule: requestBody.schema): ..."
+    private static string DescribeRequestIssue(OpenApiValidationIssue issue)
+    {
+        var where = new StringBuilder(issue.Part);
+        if (issue.Part == "body")
+        {
+            if (!string.IsNullOrEmpty(issue.JsonPointer))
+            {
+                _ = where.Append(' ').Append(issue.JsonPointer);
+            }
+        }
+        else if (!string.IsNullOrEmpty(issue.Path))
+        {
+            _ = where.Append(" '").Append(issue.Path).Append('\'');
+        }
+        if (!string.IsNullOrEmpty(issue.Rule))
+        {
+            _ = where.Append(where.Length > 0 ? " " : string.Empty).Append("(rule: ").Append(issue.Rule).Append(')');
+        }
+        return where.Length > 0 ? $"{where}: {issue.Message}" : issue.Message;
+    }
+
+    /// <summary>
+    /// Converts a value path from the schema validator, e.g. <c>$.items[0]["a.b"]</c>,
+    /// to a JSON pointer relative to the root, e.g. <c>/items/0/a.b</c>.
+    /// </summary>
+    internal static string ToJsonPointer(string path, string root)
+    {
+        if (!path.StartsWith(root, StringComparison.Ordinal))
+        {
+            return string.Empty;
+        }
+
+        var pointer = new StringBuilder();
+        var i = root.Length;
+        while (i < path.Length)
+        {
+            string token;
+            if (path[i] == '.')
+            {
+                var end = path.IndexOfAny(['.', '['], i + 1);
+                end = end < 0 ? path.Length : end;
+                token = path[(i + 1)..end];
+                i = end;
+            }
+            else if (path[i] == '[' && i + 1 < path.Length && path[i + 1] == '"')
+            {
+                // quoted property names are JSON strings, which can contain ']'
+                var end = i + 2;
+                while (end < path.Length && path[end] != '"')
+                {
+                    end += path[end] == '\\' ? 2 : 1;
+                }
+                if (end + 1 >= path.Length || path[end + 1] != ']')
+                {
+                    return string.Empty;
+                }
+                token = JsonSerializer.Deserialize<string>(path[(i + 1)..(end + 1)]) ?? string.Empty;
+                i = end + 2;
+            }
+            else if (path[i] == '[')
+            {
+                var end = path.IndexOf(']', i, StringComparison.Ordinal);
+                if (end < 0)
+                {
+                    return string.Empty;
+                }
+                token = path[(i + 1)..end];
+                i = end + 1;
+            }
+            else
+            {
+                return string.Empty;
+            }
+            _ = pointer.Append('/').Append(token.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal));
+        }
+        return pointer.ToString();
+    }
+
+    // encodes the body with the charset that the content type declares, so that the
+    // bytes match the header, falling back to UTF-8 for unsupported charsets
+    private static (byte[] Body, string? ContentType) EncodeBody(string body, string? contentType)
+    {
+        if (contentType is null ||
+            !MediaTypeHeaderValue.TryParse(contentType, out var mediaType) ||
+            string.IsNullOrEmpty(mediaType.CharSet))
+        {
+            return (Encoding.UTF8.GetBytes(body), contentType);
+        }
+
+        try
+        {
+            return (Encoding.GetEncoding(mediaType.CharSet.Trim('"')).GetBytes(body), contentType);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+        {
+            mediaType.CharSet = "utf-8";
+            return (Encoding.UTF8.GetBytes(body), mediaType.ToString());
+        }
+    }
+
+    // the methods that the most specific matching path documents for the request URL,
+    // with server-level overrides applied, across all specs
+    private List<string> GetAllowedMethods(IHttpRequest request)
+    {
+        var requestUri = new Uri(request.OriginalUrl);
+        var requestUrl = requestUri.GetLeftPart(UriPartial.Path);
+        string[] requestUrls = requestUri.IsDefaultPort && requestUri.Port >= 0
+            ? [requestUrl, InsertPort(requestUri, requestUrl)]
+            : [requestUrl];
+
+        var methods = new List<string>();
+        foreach (var server in _specs.SelectMany(s => s.Servers))
+        {
+            foreach (var relativePath in GetRelativePaths(server, requestUrls))
+            {
+                if (FindPaths(server, relativePath).FirstOrDefault().Path is not { } path)
+                {
+                    continue;
+                }
+
+                foreach (var method in path.Operations.Keys.Select(m => m.Method.ToUpperInvariant()))
+                {
+                    if (!methods.Contains(method, StringComparer.Ordinal))
+                    {
+                        methods.Add(method);
+                    }
+                }
+            }
+        }
+        return methods;
     }
 
     private OperationMatch? FindOperation(IHttpRequest request)
@@ -488,6 +819,8 @@ public sealed class OpenApiValidationPlugin(
                     {
                         Location = OpenApiValidationIssueLocation.Request,
                         Path = parameter.Name,
+                        Part = locationName,
+                        Rule = "parameter.required",
                         Message = $"Missing required {locationName} parameter '{parameter.Name}'"
                     });
                 }
@@ -496,7 +829,7 @@ public sealed class OpenApiValidationPlugin(
 
             ValidateParameterValue(parameter.Name, $"{locationName} parameter", values, parameter.Schema,
                 parameter.Style ?? GetDefaultStyle(parameter.In.Value), parameter.Explode,
-                OpenApiValidationIssueLocation.Request, issues, match.Spec, decode);
+                OpenApiValidationIssueLocation.Request, issues, match.Spec, decode, locationName);
         }
 
         // unknown query parameters
@@ -512,6 +845,8 @@ public sealed class OpenApiValidationPlugin(
             {
                 Location = OpenApiValidationIssueLocation.Request,
                 Path = name,
+                Part = "query",
+                Rule = "parameters",
                 Message = $"Query parameter '{name}' isn't documented"
             });
         }
@@ -572,9 +907,10 @@ public sealed class OpenApiValidationPlugin(
         IsExplodedFormObject(parameter) && OpenApiSchemaValidator.AllowsDynamicProperties(parameter.Schema);
 
     /// <param name="decode">Function to decode <paramref name="values"/>, or null if they aren't encoded.</param>
+    /// <param name="part">Part of the request with the parameter, or null for response headers.</param>
     private static void ValidateParameterValue(string name, string kind, List<string> values, IOpenApiSchema? schema,
         ParameterStyle style, bool explode, OpenApiValidationIssueLocation location, List<OpenApiValidationIssue> issues,
-        LoadedSpec spec, Func<string, string>? decode = null)
+        LoadedSpec spec, Func<string, string>? decode = null, string? part = null)
     {
         if (schema is null || OpenApiSchemaValidator.GetEffectiveType(schema) == JsonSchemaType.Object)
         {
@@ -605,6 +941,9 @@ public sealed class OpenApiValidationPlugin(
             {
                 Location = location,
                 Path = error.Path,
+                Part = part,
+                JsonPointer = part is null ? null : ToJsonPointer(error.Path, name),
+                Rule = part is null ? null : "parameter.schema",
                 Message = $"Invalid {kind} value '{displayValue}': {error.Message}"
             });
         }
@@ -622,6 +961,8 @@ public sealed class OpenApiValidationPlugin(
                 issues.Add(new()
                 {
                     Location = OpenApiValidationIssueLocation.Request,
+                    Part = "body",
+                    Rule = "requestBody.required",
                     Message = "Missing required request body"
                 });
             }
@@ -633,6 +974,8 @@ public sealed class OpenApiValidationPlugin(
             issues.Add(new()
             {
                 Location = OpenApiValidationIssueLocation.Request,
+                Part = "body",
+                Rule = "requestBody",
                 Message = "Request body isn't documented for this operation"
             });
             return;
@@ -720,12 +1063,16 @@ public sealed class OpenApiValidationPlugin(
         }
 
         var locationName = location.ToString().ToLowerInvariant();
+        var isRequest = location == OpenApiValidationIssueLocation.Request;
+        var part = isRequest ? "body" : null;
         var contentType = GetMediaType(message.ContentType);
         if (contentType is null)
         {
             issues.Add(new()
             {
                 Location = location,
+                Part = part,
+                Rule = isRequest ? "requestBody.content" : null,
                 Message = $"The {locationName} has a body but no Content-Type header"
             });
             return;
@@ -737,6 +1084,8 @@ public sealed class OpenApiValidationPlugin(
             issues.Add(new()
             {
                 Location = location,
+                Part = part,
+                Rule = isRequest ? "requestBody.content" : null,
                 Message = $"Content type '{contentType}' isn't documented. Documented: {string.Join(", ", content.Keys)}"
             });
             return;
@@ -778,6 +1127,8 @@ public sealed class OpenApiValidationPlugin(
             issues.Add(new()
             {
                 Location = location,
+                Part = part,
+                Rule = isRequest ? "requestBody.content.schema" : null,
                 Message = $"The {locationName} body isn't valid JSON: {ex.Message}"
             });
             return;
@@ -794,6 +1145,9 @@ public sealed class OpenApiValidationPlugin(
                 {
                     Location = location,
                     Path = error.Path,
+                    Part = part,
+                    JsonPointer = isRequest ? ToJsonPointer(error.Path, "$") : null,
+                    Rule = isRequest ? "requestBody.content.schema" : null,
                     Message = error.Message
                 });
             }
@@ -1113,4 +1467,11 @@ public sealed class OpenApiValidationPlugin(
         Dictionary<string, string> PathValues);
 
     private sealed record ValidationOutcome(OpenApiValidationResult? Result, IReadOnlyList<string> Notes);
+
+    private sealed record RequestOutcome(OperationMatch? Match, List<OpenApiValidationIssue> Issues, List<string> Notes)
+    {
+        // reported as a violation before the request was sent
+        public bool IsReported { get; set; }
+        public bool IsRejected { get; set; }
+    }
 }

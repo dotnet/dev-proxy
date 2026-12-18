@@ -4,6 +4,7 @@
 
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Commands;
+using DevProxy.Logging;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 
@@ -27,6 +28,7 @@ namespace DevProxy.Proxy;
 ///        │
 ///        ├─ --record set?           ──► controller.StartRecording()
 ///        │
+///        ├─ summary mode?           ──► print nothing (console shows only the startup line)
 ///        ├─ Output == Json?         ──► print API instructions (even non-interactive,
 ///        │                              so agents can drive the HTTP API)
 ///        ├─ else interactive?       ──► print hotkeys
@@ -94,7 +96,13 @@ internal sealed class InteractiveConsoleService(
             return;
         }
 
-        if (configuration.Output == OutputFormat.Json)
+        // Summary mode keeps the console to the startup line, so the
+        // hotkeys still work but aren't listed.
+        if (SummaryOutput.Shared.Enabled)
+        {
+            logger.LogDebug("Summary mode: not listing API instructions and hotkeys.");
+        }
+        else if (configuration.Output == OutputFormat.Json)
         {
             // Always print API instructions in machine mode so LLMs/agents can use
             // the HTTP API even when there's no interactive terminal.

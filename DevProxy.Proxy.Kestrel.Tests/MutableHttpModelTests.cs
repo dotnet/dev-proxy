@@ -76,6 +76,18 @@ public class MutableHttpModelTests
         Assert.Equal("<html/>", response.BodyString);
     }
 
+    [Theory]
+    [InlineData("x-unknown")]
+    [InlineData("utf-7")]
+    public void BodyString_FallsBackToUtf8ForUnknownOrUnsupportedCharset(string charset)
+    {
+        var headers = new HeaderCollection();
+        headers.Add("Content-Type", $"application/json; charset={charset}");
+        var request = new MutableHttpRequest("POST", new Uri("https://example.com/"), HttpVersion.Version11, headers, Encoding.UTF8.GetBytes("""{"name":"Zoë"}"""));
+
+        Assert.Equal("""{"name":"Zoë"}""", request.BodyString);
+    }
+
     [Fact]
     public void Respond_SetsPluginMockedResponse()
     {

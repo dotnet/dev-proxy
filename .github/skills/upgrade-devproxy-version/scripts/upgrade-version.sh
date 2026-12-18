@@ -29,6 +29,9 @@ if [[ -z "$CURRENT_VERSION" ]]; then
     exit 1
 fi
 
+# Current version as a regex with escaped dots
+CURRENT_VERSION_RE="${CURRENT_VERSION//./\\.}"
+
 echo "Upgrading Dev Proxy from $CURRENT_VERSION to $NEW_VERSION"
 echo "Workspace: $WORKSPACE_ROOT"
 echo ""
@@ -45,7 +48,7 @@ fi
 # Step 2: Update csproj files (Category A)
 echo ""
 echo "Step 2: Updating csproj Version tags..."
-for csproj in DevProxy/DevProxy.csproj DevProxy.Abstractions/DevProxy.Abstractions.csproj DevProxy.Plugins/DevProxy.Plugins.csproj; do
+for csproj in DevProxy/DevProxy.csproj DevProxy.Abstractions/DevProxy.Abstractions.csproj DevProxy.Plugins/DevProxy.Plugins.csproj DevProxy.Proxy.Kestrel/DevProxy.Proxy.Kestrel.csproj; do
     if [[ -f "$WORKSPACE_ROOT/$csproj" ]]; then
         sed -i '' "s|<Version>$CURRENT_VERSION</Version>|<Version>$NEW_VERSION</Version>|g" "$WORKSPACE_ROOT/$csproj"
         echo "  Updated: $csproj"
@@ -55,26 +58,30 @@ done
 # Step 3: Update schema URLs in JSON and CS files (Category B)
 echo ""
 echo "Step 3: Updating schema URLs..."
-# JSON files
-for json in DevProxy/devproxyrc.json DevProxy/devproxy-errors.json DevProxy/config/*.json DevProxy/config-templates/*.json; do
-    if [[ -f "$WORKSPACE_ROOT/$json" ]]; then
-        sed -i '' "s|schemas/v$CURRENT_VERSION/|schemas/v$NEW_VERSION/|g" "$WORKSPACE_ROOT/$json"
-        echo "  Updated: $json"
-    fi
-done
-
-for yaml in DevProxy/config-templates/*.yaml; do
-    if [[ -f "$WORKSPACE_ROOT/$yaml" ]]; then
-        sed -i '' "s|schemas/v$CURRENT_VERSION/|schemas/v$NEW_VERSION/|g" "$WORKSPACE_ROOT/$yaml"
-        echo "  Updated: $yaml"
+# JSON and YAML files (globs anchored to the workspace root)
+for file in "$WORKSPACE_ROOT"/DevProxy/devproxyrc.json "$WORKSPACE_ROOT"/DevProxy/devproxy-errors.json \
+    "$WORKSPACE_ROOT"/DevProxy/config/*.json "$WORKSPACE_ROOT"/DevProxy/config-templates/*.json \
+    "$WORKSPACE_ROOT"/tests/clients/devproxy/*.json \
+    "$WORKSPACE_ROOT"/DevProxy/*.yaml "$WORKSPACE_ROOT"/DevProxy/config-templates/*.yaml; do
+    if [[ -f "$file" ]]; then
+        sed -i '' "s|schemas/v$CURRENT_VERSION/|schemas/v$NEW_VERSION/|g" "$file"
+        echo "  Updated: ${file#"$WORKSPACE_ROOT"/}"
     fi
 done
 
 # CS files with hardcoded schema URLs
-MOCK_PLUGIN="$WORKSPACE_ROOT/DevProxy.Plugins/Mocking/MockResponsePlugin.cs"
-if [[ -f "$MOCK_PLUGIN" ]]; then
-    sed -i '' "s|schemas/v$CURRENT_VERSION/|schemas/v$NEW_VERSION/|g" "$MOCK_PLUGIN"
-    echo "  Updated: DevProxy.Plugins/Mocking/MockResponsePlugin.cs"
+for cs in DevProxy.Plugins/Mocking/MockResponsePlugin.cs DevProxy.Plugins/Mocking/MockStdioResponsePlugin.cs DevProxy.Plugins/Mocking/WebSocketMockResponsePlugin.cs DevProxy.Plugins/Generation/MockGeneratorPlugin.cs; do
+    if [[ -f "$WORKSPACE_ROOT/$cs" ]]; then
+        sed -i '' "s|schemas/v$CURRENT_VERSION/|schemas/v$NEW_VERSION/|g" "$WORKSPACE_ROOT/$cs"
+        echo "  Updated: $cs"
+    fi
+done
+
+# Schema validation tests pin the current version (const and schema URLs)
+SCHEMA_TESTS="DevProxy.Abstractions.Tests/Utils/ProxyUtilsSchemaValidationTests.cs"
+if [[ -f "$WORKSPACE_ROOT/$SCHEMA_TESTS" ]]; then
+    sed -i '' "s|$CURRENT_VERSION_RE|$NEW_VERSION|g" "$WORKSPACE_ROOT/$SCHEMA_TESTS"
+    echo "  Updated: $SCHEMA_TESTS"
 fi
 
 # Step 4: Update installer files (Category C)
@@ -148,6 +155,19 @@ if [[ -f "$WORKSPACE_ROOT/scripts/Dockerfile_local" ]]; then
         sed -i '' "s|DEVPROXY_VERSION=$CURRENT_DOCKER_LOCAL|DEVPROXY_VERSION=$NEW_DOCKER_LOCAL|g" "$WORKSPACE_ROOT/scripts/Dockerfile_local"
         echo "  Updated: scripts/Dockerfile_local (to $NEW_DOCKER_LOCAL)"
     fi
+fi
+
+# Step 7: List leftover references to the old version for manual review
+echo ""
+echo "Step 7: Searching for leftover references to $CURRENT_VERSION..."
+LEFTOVERS=$(grep -rInE "(^|[^0-9.])$CURRENT_VERSION_RE([^0-9]|$)" "$WORKSPACE_ROOT" \
+    --exclude-dir=.git --exclude-dir=schemas --exclude-dir=bin --exclude-dir=obj --exclude-dir=node_modules \
+    --exclude=packages.lock.json --exclude=package-lock.json --exclude='CHANGELOG*' || true)
+if [[ -n "$LEFTOVERS" ]]; then
+    echo "  Review these matches and update them if they refer to the Dev Proxy version:"
+    echo "$LEFTOVERS" | sed "s|^$WORKSPACE_ROOT/|    |"
+else
+    echo "  None found"
 fi
 
 echo ""

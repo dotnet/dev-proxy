@@ -145,7 +145,7 @@ public sealed class RateLimitingPlugin(
                 });
                 ThrottleResponse(e);
                 state.HasBeenSet = true;
-                runRecorder?.RecordFault(Name);
+                runRecorder?.RecordFault(Name, "rate limit exceeded", request.OriginalUrl);
             }
             else
             {
@@ -195,7 +195,7 @@ public sealed class RateLimitingPlugin(
                     string body = ProxyUtils.SerializeBody(Configuration.CustomResponse.Body);
                     e.ProxySession.Respond(body, responseCode, headers);
                     state.HasBeenSet = true;
-                    runRecorder?.RecordFault(Name);
+                    runRecorder?.RecordFault(Name, "rate limit exceeded", request.OriginalUrl);
                 }
                 else
                 {

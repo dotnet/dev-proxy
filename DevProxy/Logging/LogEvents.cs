@@ -13,4 +13,10 @@ static class LogEvents
     /// containing the parsed JSON object.
     /// </summary>
     public static readonly EventId StructuredOutput = new(1, "StructuredOutput");
+
+    /// <summary>
+    /// EventId for the line that summary mode prints when the proxy starts.
+    /// The state is a <see cref="SummaryStartupInfo"/>.
+    /// </summary>
+    public static readonly EventId SummaryStartup = new(2, "SummaryStartup");
 }
