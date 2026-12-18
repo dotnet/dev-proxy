@@ -434,7 +434,7 @@ var proxyEnvironment = new HttpProxyEnvironment();
 var systemProxySession = new SystemProxySession();
 // Created once so that the run summary covers hot reloads
 var runRecorder = new RunRecorder();
-if (DevProxyCommand.IsRootCommand)
+if (DevProxyCommand.IsProxyCommand)
 {
     StateManager.DeleteRunSummary(Environment.ProcessId);
 }
@@ -464,7 +464,7 @@ do
     }
 } while (shouldRestart);
 
-if (DevProxyCommand.IsRootCommand && runRecorder.Started)
+if (DevProxyCommand.IsProxyCommand && runRecorder.Started)
 {
     var summary = runRecorder.GetSummary();
     if (runRecorder.StopRequested)
@@ -473,16 +473,18 @@ if (DevProxyCommand.IsRootCommand && runRecorder.Started)
         // were still in flight when it asked the instance to stop
         await StoreRunSummaryAsync(summary);
     }
+    // devproxy run leaves stdout to the command it runs
+    var summaryWriter = DevProxyCommand.IsRunCommand ? Console.Error : Console.Out;
     var summaryText = runRecorder.Output == OutputFormat.Json
         ? FormatJsonEntry("summary", summary)
         : RunSummaryFormatter.FormatText(summary);
     var summaryOutput = SummaryOutput.Shared;
     if (summaryOutput.Enabled)
     {
-        await Console.Out.WriteAsync(summaryOutput.FormatSummaryPreamble(summary));
+        await summaryWriter.WriteAsync(summaryOutput.FormatSummaryPreamble(summary));
         summaryOutput.WriteToLogFile(summaryText + Environment.NewLine);
     }
-    await Console.Out.WriteLineAsync(summaryText);
+    await summaryWriter.WriteLineAsync(summaryText);
     if (exitCode == 0)
     {
         exitCode = summary.ExitCode;
@@ -494,7 +496,7 @@ var systemProxyReleased = systemProxySession.Release(new SystemProxyManager(Null
 
 // When removing the system proxy failed, keep the instance state so orphan recovery
 // can remove it later.
-if (DevProxyCommand.IsRootCommand && systemProxyReleased)
+if (DevProxyCommand.IsProxyCommand && systemProxyReleased)
 {
     await StateManager.DeleteStateAsync();
 }

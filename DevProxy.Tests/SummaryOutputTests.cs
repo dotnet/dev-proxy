@@ -160,7 +160,7 @@ public sealed class SummaryOutputTests : IDisposable
         _ = services.AddLogging(builder =>
         {
             _ = builder.AddConsole();
-            builder.AddSummaryOutput(_summaryOutput, _logFile, OutputFormat.Text, showSkipMessages: true);
+            builder.AddSummaryOutput(_summaryOutput, _logFile, OutputFormat.Text, showSkipMessages: true, Console.Out);
         });
 
         Assert.DoesNotContain(services, d => d.ServiceType == typeof(ILoggerProvider) && d.ImplementationType == typeof(ConsoleLoggerProvider));

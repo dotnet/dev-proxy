@@ -181,12 +181,25 @@ sealed class ConfigCommand : Command
         {
             Description = "The ID of the config to download"
         };
+        var dirOption = new Option<string?>("--dir")
+        {
+            Description = "Folder in your project to save the config's Dev Proxy files to, for example .devproxy. Without it, the config is saved in the Dev Proxy data folder. Existing files are never overwritten.",
+            HelpName = "folder"
+        };
         configGetCommand.Add(configIdArgument);
+        configGetCommand.Add(dirOption);
         configGetCommand.SetAction(async (parseResult) =>
         {
             var configId = parseResult.GetValue(configIdArgument);
+            var dir = parseResult.GetValue(dirOption);
             var outputFormat = parseResult.GetValueOrDefault<OutputFormat?>(DevProxyCommand.OutputOptionName) ?? OutputFormat.Text;
-            return configId is null ? 1 : await DownloadConfigAsync(configId, outputFormat);
+            if (configId is null)
+            {
+                return 1;
+            }
+            return dir is null
+                ? await DownloadConfigAsync(configId, outputFormat)
+                : await DownloadConfigToFolderAsync(configId, dir, Directory.GetCurrentDirectory(), outputFormat);
         });
 
         var configNewCommand = new Command("new", "Create new Dev Proxy configuration file");
@@ -244,6 +257,7 @@ sealed class ConfigCommand : Command
             ("devproxy config new --format yaml", "Create default devproxyrc.yaml"),
             ("devproxy config new myconfig.json", "Create named config file"),
             ("devproxy config get <config-id>", "Download config from gallery"),
+            ("devproxy config get <config-id> --dir .devproxy", "Download config from gallery into the project"),
             ("devproxy config open", "Open config in default editor"),
             ("devproxy config validate -c myconfig.json", "Validate config without starting"),
         ]);
@@ -385,35 +399,7 @@ sealed class ConfigCommand : Command
 
         foreach (var configFile in allConfigFiles)
         {
-            _logger.LogDebug("Reading file {ConfigFile}...", configFile);
-
-            var fileContents = File.ReadAllText(configFile);
-
-            // Check for plugins marker (case-insensitive)
-            // For JSON: "plugins":
-            // For YAML: plugins:
-            if (fileContents.Contains("\"plugins\":", StringComparison.OrdinalIgnoreCase) ||
-                fileContents.Contains("plugins:", StringComparison.OrdinalIgnoreCase))
-            {
-                _logger.LogDebug("File {ConfigFile} contains proxy config", configFile);
-                configInfo.ConfigFiles.Add(configFile);
-                continue;
-            }
-
-            // Check for responses/mocks marker (case-insensitive)
-            // For JSON: "responses": or "mocks":
-            // For YAML: responses: or mocks:
-            if (fileContents.Contains("\"responses\":", StringComparison.OrdinalIgnoreCase) ||
-                fileContents.Contains("\"mocks\":", StringComparison.OrdinalIgnoreCase) ||
-                fileContents.Contains("responses:", StringComparison.OrdinalIgnoreCase) ||
-                fileContents.Contains("mocks:", StringComparison.OrdinalIgnoreCase))
-            {
-                _logger.LogDebug("File {ConfigFile} contains mock data", configFile);
-                configInfo.MockFiles.Add(configFile);
-                continue;
-            }
-
-            _logger.LogDebug("File {ConfigFile} is not a proxy config or mock data", configFile);
+            AddFileToConfigInfo(configInfo, configFile);
         }
 
         if (configInfo.ConfigFiles.Count > 0)
@@ -426,6 +412,39 @@ sealed class ConfigCommand : Command
         }
 
         return configInfo;
+    }
+
+    private void AddFileToConfigInfo(ProxyConfigInfo configInfo, string configFile)
+    {
+        _logger.LogDebug("Reading file {ConfigFile}...", configFile);
+
+        var fileContents = File.ReadAllText(configFile);
+
+        // Check for plugins marker (case-insensitive)
+        // For JSON: "plugins":
+        // For YAML: plugins:
+        if (fileContents.Contains("\"plugins\":", StringComparison.OrdinalIgnoreCase) ||
+            fileContents.Contains("plugins:", StringComparison.OrdinalIgnoreCase))
+        {
+            _logger.LogDebug("File {ConfigFile} contains proxy config", configFile);
+            configInfo.ConfigFiles.Add(configFile);
+            return;
+        }
+
+        // Check for responses/mocks marker (case-insensitive)
+        // For JSON: "responses": or "mocks":
+        // For YAML: responses: or mocks:
+        if (fileContents.Contains("\"responses\":", StringComparison.OrdinalIgnoreCase) ||
+            fileContents.Contains("\"mocks\":", StringComparison.OrdinalIgnoreCase) ||
+            fileContents.Contains("responses:", StringComparison.OrdinalIgnoreCase) ||
+            fileContents.Contains("mocks:", StringComparison.OrdinalIgnoreCase))
+        {
+            _logger.LogDebug("File {ConfigFile} contains mock data", configFile);
+            configInfo.MockFiles.Add(configFile);
+            return;
+        }
+
+        _logger.LogDebug("File {ConfigFile} is not a proxy config or mock data", configFile);
     }
 
     private async Task<string[]> GetFilesToDownloadAsync(string sampleFolderName)
@@ -461,31 +480,271 @@ sealed class ConfigCommand : Command
 
     private async Task DownloadFileAsync(string filePath, string targetFolderPath, string configId)
     {
+        var content = await DownloadFileContentAsync(filePath);
+        var filePathInsideSample = Path.GetRelativePath($"samples/{configId}", filePath);
+        var directoryNameInsideSample = Path.GetDirectoryName(filePathInsideSample);
+        if (directoryNameInsideSample is not null)
+        {
+            _ = Directory.CreateDirectory(Path.Combine(targetFolderPath, directoryNameInsideSample));
+        }
+        var localFilePath = Path.Combine(targetFolderPath, filePathInsideSample);
+
+        await File.WriteAllBytesAsync(localFilePath, content);
+
+        _logger.LogDebug("File downloaded successfully to {LocalFilePath}", localFilePath);
+    }
+
+    private async Task<byte[]> DownloadFileContentAsync(string filePath)
+    {
         var url = new Uri($"https://raw.githubusercontent.com/pnp/proxy-samples/main/{filePath.Replace("#", "%23", StringComparison.OrdinalIgnoreCase)}");
         _logger.LogDebug("Downloading file {FilePath}...", filePath);
 
         var response = await _httpClient.GetAsync(url);
-
-        if (response.IsSuccessStatusCode)
-        {
-            var contentStream = await response.Content.ReadAsStreamAsync();
-            var filePathInsideSample = Path.GetRelativePath($"samples/{configId}", filePath);
-            var directoryNameInsideSample = Path.GetDirectoryName(filePathInsideSample);
-            if (directoryNameInsideSample is not null)
-            {
-                _ = Directory.CreateDirectory(Path.Combine(targetFolderPath, directoryNameInsideSample));
-            }
-            var localFilePath = Path.Combine(targetFolderPath, filePathInsideSample);
-
-            using var fileStream = new FileStream(localFilePath, FileMode.Create, FileAccess.Write, FileShare.None);
-            await contentStream.CopyToAsync(fileStream);
-
-            _logger.LogDebug("File downloaded successfully to {LocalFilePath}", localFilePath);
-        }
-        else
+        if (!response.IsSuccessStatusCode)
         {
             throw new HttpRequestException($"Failed to download file {url}. Status code: {response.StatusCode}");
         }
+
+        return await response.Content.ReadAsByteArrayAsync();
+    }
+
+    internal async Task<int> DownloadConfigToFolderAsync(string configId, string targetFolder, string workingDirectory, OutputFormat outputFormat)
+    {
+        var writtenFiles = new List<string>();
+        try
+        {
+            if (outputFormat == OutputFormat.Text)
+            {
+                _logger.LogInformation("Downloading config {ConfigId}...", configId);
+            }
+
+            var sampleFiles = await GetFilesToDownloadAsync(configId);
+            if (sampleFiles.Length == 0)
+            {
+                ReportDownloadToFolderError(outputFormat, configId, "notFound", $"Config {configId} not found in the samples repo");
+                return 1;
+            }
+
+            var projectFiles = GetProjectFiles(sampleFiles, configId, targetFolder, workingDirectory);
+            if (projectFiles.Count == 0)
+            {
+                ReportDownloadToFolderError(outputFormat, configId, "noDevProxyFiles", $"Config {configId} has no Dev Proxy files in a {ProjectConfigFolderName} folder");
+                return 1;
+            }
+
+            var conflicts = GetExistingPaths(projectFiles.Select(f => f.TargetPath), workingDirectory);
+            if (conflicts.Count > 0)
+            {
+                ReportDownloadToFolderError(
+                    outputFormat,
+                    configId,
+                    "conflict",
+                    $"Config {configId} wasn't saved because these files already exist: {string.Join(", ", conflicts.Select(ToDisplayPath))}",
+                    "Choose another folder with --dir",
+                    conflicts);
+                return 1;
+            }
+
+            // Download all files before writing any, so that a failed
+            // download doesn't leave an incomplete config in the project
+            var contents = new List<(string TargetPath, byte[] Content)>();
+            foreach (var (samplePath, targetPath) in projectFiles)
+            {
+                contents.Add((targetPath, await DownloadFileContentAsync(samplePath)));
+            }
+
+            foreach (var (targetPath, content) in contents)
+            {
+                var fullPath = Path.Combine(workingDirectory, targetPath);
+                var folder = Path.GetDirectoryName(fullPath);
+                if (!string.IsNullOrEmpty(folder))
+                {
+                    _ = Directory.CreateDirectory(folder);
+                }
+                using var fileStream = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                writtenFiles.Add(fullPath);
+                await fileStream.WriteAsync(content);
+            }
+
+            // Like for downloads to the data folder, only consider files
+            // directly in the folder as configs or mocks
+            var configInfo = new ProxyConfigInfo();
+            var fullTargetFolder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetFolder, workingDirectory));
+            foreach (var fullPath in projectFiles
+                .Select(f => Path.GetFullPath(f.TargetPath, workingDirectory))
+                .Where(f => string.Equals(Path.GetDirectoryName(f), fullTargetFolder, StringComparison.Ordinal)))
+            {
+                AddFileToConfigInfo(configInfo, fullPath);
+            }
+            if (configInfo.ConfigFiles.Count > 0)
+            {
+                configInfo.MockFiles.Clear();
+            }
+            var configFiles = SortConfigFiles(configInfo.ConfigFiles.Select(f => Path.GetRelativePath(workingDirectory, f)));
+            var files = projectFiles.Select(f => f.TargetPath).ToArray();
+            var (commands, instruction) = GetRunInstruction(configFiles);
+
+            if (outputFormat == OutputFormat.Json)
+            {
+                var json = JsonSerializer.Serialize(new
+                {
+                    configId,
+                    path = fullTargetFolder,
+                    configFiles = configInfo.ConfigFiles,
+                    mockFiles = configInfo.MockFiles,
+                    files,
+                    commands,
+                    instruction
+                }, ProxyUtils.JsonSerializerOptions);
+                _logger.LogStructuredOutput(json);
+                return 0;
+            }
+
+            foreach (var file in files)
+            {
+                _logger.LogInformation("File created at {File}", ToDisplayPath(file));
+            }
+            LogRunInstruction(commands, instruction);
+
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            foreach (var file in writtenFiles)
+            {
+                try
+                {
+                    File.Delete(file);
+                }
+                catch (Exception deleteEx) when (deleteEx is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogDebug(deleteEx, "Couldn't remove {File}", file);
+                }
+            }
+            ReportDownloadToFolderError(outputFormat, configId, "failed", $"Error downloading config {configId}: {ex.Message}", exception: ex);
+            return 1;
+        }
+    }
+
+    private void ReportDownloadToFolderError(OutputFormat outputFormat, string configId, string status, string message, string? hint = null, IReadOnlyList<string>? conflicts = null, Exception? exception = null)
+    {
+        if (outputFormat == OutputFormat.Json)
+        {
+            _logger.LogStructuredOutput(JsonSerializer.Serialize(new { configId, status, message, hint, conflicts }, ProxyUtils.JsonSerializerOptions));
+            return;
+        }
+
+        if (exception is not null)
+        {
+            _logger.LogError(exception, "Error downloading config");
+            return;
+        }
+        _logger.LogError("{Message}", hint is null ? message : $"{message}. {hint}");
+    }
+
+    /// <summary>
+    /// Maps the files in the sample's .devproxy folder to paths in
+    /// <paramref name="targetFolder"/>, keeping their layout so that
+    /// references between them keep working. Other sample files, like
+    /// the sample's app or readme, aren't included.
+    /// </summary>
+    internal static IReadOnlyList<(string SamplePath, string TargetPath)> GetProjectFiles(IEnumerable<string> sampleFiles, string configId, string targetFolder, string workingDirectory)
+    {
+        var prefix = $"samples/{configId}/{ProjectConfigFolderName}/";
+        var fullTargetFolder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetFolder, workingDirectory));
+        var files = new List<(string, string)>();
+        foreach (var sampleFile in sampleFiles)
+        {
+            if (!sampleFile.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            var targetPath = Path.Combine(targetFolder, sampleFile[prefix.Length..].Replace('/', Path.DirectorySeparatorChar));
+            if (!Path.GetFullPath(targetPath, workingDirectory).StartsWith(fullTargetFolder + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            files.Add((sampleFile, targetPath));
+        }
+        return files;
+    }
+
+    internal static IReadOnlyList<string> GetExistingPaths(IEnumerable<string> paths, string workingDirectory) =>
+        [.. paths.Where(p => Path.Exists(Path.Combine(workingDirectory, p)))];
+
+    // Puts the configs that Dev Proxy discovers by default first
+    private static IReadOnlyList<string> SortConfigFiles(IEnumerable<string> configFiles) =>
+        [.. configFiles
+            .OrderBy(f => Path.GetFileNameWithoutExtension(f).Equals("devproxyrc", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .ThenBy(f => f, StringComparer.Ordinal)];
+
+    internal static string ToDisplayPath(string path) => ToDisplayPath(path, OperatingSystem.IsWindows());
+
+    // Quotes paths with characters that the current OS's shells interpret,
+    // so that commands that include them can be copied and run as-is
+    internal static string ToDisplayPath(string path, bool isWindows)
+    {
+        // Backslashes separate folders only on Windows; elsewhere they're part of a name
+        var displayPath = isWindows ? path.Replace('\\', '/') : path;
+        // A leading @ reads as a response file and a leading - as an option
+        if (displayPath.Length > 0 && displayPath[0] is '@' or '-')
+        {
+            displayPath = "./" + displayPath;
+        }
+        if (displayPath.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' or '/' or ':' or '+' or '@' or ',' or '='))
+        {
+            return displayPath;
+        }
+        if (!isWindows)
+        {
+            // POSIX single quotes keep every character literal, except
+            // a single quote, which needs to close, escape and reopen
+            return $"'{displayPath.Replace("'", "'\\''", StringComparison.Ordinal)}'";
+        }
+        // Double quotes work in cmd and PowerShell. PowerShell expands $ and
+        // backticks in them, so use its single quotes for those paths.
+        // Windows file names can't contain double quotes.
+        return displayPath.Contains('$', StringComparison.Ordinal) || displayPath.Contains('`', StringComparison.Ordinal)
+            ? $"'{displayPath.Replace("'", "''", StringComparison.Ordinal)}'"
+            : $"\"{displayPath}\"";
+    }
+
+    /// <summary>
+    /// Returns the commands to start Dev Proxy with the specified configs and
+    /// a short instruction to add to the project's contributor or agent
+    /// instructions.
+    /// </summary>
+    internal static (IReadOnlyList<string> Commands, string? Instruction) GetRunInstruction(IReadOnlyList<string> configFiles) =>
+        GetRunInstruction(configFiles, OperatingSystem.IsWindows());
+
+    internal static (IReadOnlyList<string> Commands, string? Instruction) GetRunInstruction(IReadOnlyList<string> configFiles, bool isWindows)
+    {
+        var commands = configFiles.Select(f => $"devproxy --config-file {ToDisplayPath(f, isWindows)}").ToArray();
+        var instruction = commands.Length switch
+        {
+            0 => null,
+            1 => $"This project has a Dev Proxy config at {ToDisplayPath(configFiles[0], isWindows)}. To start Dev Proxy with it, run `{commands[0]}`.",
+            _ => $"This project has Dev Proxy configs in {ToDisplayPath(Path.GetDirectoryName(configFiles[0]) ?? ".", isWindows)}. To start Dev Proxy, run one of: {string.Join(", ", commands.Select(c => $"`{c}`"))}."
+        };
+        return (commands, instruction);
+    }
+
+    private void LogRunInstruction(IReadOnlyList<string> commands, string? instruction)
+    {
+        if (instruction is null)
+        {
+            return;
+        }
+
+        _logger.LogInformation("");
+        _logger.LogInformation("To start Dev Proxy with the config, run:");
+        foreach (var command in commands)
+        {
+            _logger.LogInformation("  {Command}", command);
+        }
+        _logger.LogInformation("");
+        _logger.LogInformation("To let other contributors and coding agents know about it, add this to your project's instructions, like AGENTS.md:");
+        _logger.LogInformation("  {Instruction}", instruction);
     }
 
     private async Task<int> CreateConfigFileAsync(string? name, ConfigFileFormat? format, OutputFormat outputFormat)
@@ -500,18 +759,24 @@ sealed class ConfigCommand : Command
 
             var targetFileName = GetNewConfigFilePath(name, format, Directory.GetCurrentDirectory());
             await File.WriteAllTextAsync(targetFileName, template);
+            var (commands, instruction) = GetRunInstruction([targetFileName]);
 
             if (outputFormat == OutputFormat.Json)
             {
                 var json = JsonSerializer.Serialize(new
                 {
-                    path = targetFileName
+                    path = targetFileName,
+                    files = new[] { targetFileName },
+                    commands,
+                    instruction
                 }, ProxyUtils.JsonSerializerOptions);
                 _logger.LogStructuredOutput(json);
             }
             else
             {
                 _logger.LogInformation("Config file created at {TargetFileName}", targetFileName);
+                _logger.LogInformation("The config has no plugins yet. Add plugins to it, or get a ready-to-use config from the gallery with devproxy config get <config-id> --dir {ProjectConfigFolderName}", ProjectConfigFolderName);
+                LogRunInstruction(commands, instruction);
             }
             return 0;
         }

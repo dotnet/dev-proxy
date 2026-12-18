@@ -65,9 +65,9 @@ STOP — Read [references/analyze-api-usage.md](references/analyze-api-usage.md)
 
 ### CI/CD Integration
 
-Automate API testing in GitHub Actions, Azure Pipelines, or any CI system.
+Automate API testing in GitHub Actions, Azure Pipelines, or any CI system. To test a single command, such as a test suite, use `devproxy run -- <command>`.
 
-STOP — Read [references/ci-cd-integration.md](references/ci-cd-integration.md) for GitHub Actions setup, Azure Pipelines config, general CI patterns, and pipeline templates.
+STOP — Read [references/ci-cd-integration.md](references/ci-cd-integration.md) for `devproxy run`, GitHub Actions setup, Azure Pipelines config, general CI patterns, and pipeline templates.
 
 ### Configuration & Plugin Reference
 

@@ -209,7 +209,7 @@ The verdict is the first that applies:
 | `not-verified` | Requests were watched but no plugin checked them | `5` (`--fail-on not-verified`) |
 | `passed` | At least one check passed and none failed | `0` |
 
-Without `--fail-on`, the verdict doesn't change the exit code. In a pipeline, use `--fail-on violations,no-traffic,not-verified` so that a run that didn't verify anything doesn't pass silently.
+Without `--fail-on`, the verdict doesn't change the exit code. In a pipeline, use `--fail-on violations,no-traffic,not-verified` so that a run that didn't verify anything doesn't pass silently. `devproxy run` uses `--fail-on violations,no-traffic` by default (see [ci-cd-integration.md](ci-cd-integration.md#run-a-command-through-dev-proxy-devproxy-run)).
 
 With `--output json`, the summary is a JSONL record:
 
@@ -394,6 +394,7 @@ You can run multiple detached instances simultaneously when using `--as-system-p
 | `devproxy config new` | Create new config file |
 | `devproxy config new myconfig` | Create named config file |
 | `devproxy config get <id>` | Download preset from gallery |
+| `devproxy config get <id> --dir .devproxy` | Download preset from gallery into the project (versions later than v4.2.0) |
 | `devproxy cert ensure` | Ensure SSL cert exists and is trusted |
 | `devproxy cert export` | Write the root certificate to a file (PEM, CRT, or DER; versions later than v4.0.0) |
 | `devproxy jwt create` | Create a JWT for testing |
