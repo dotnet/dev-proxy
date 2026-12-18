@@ -154,7 +154,7 @@ public sealed class OpenApiValidationPlugin(
             Logger.LogRequest($"OpenAPI request violation{operation}: {DescribeRequestIssue(issue)}", MessageType.Violation, loggingContext);
         }
         // a request counts as one violation, regardless of how many issues it has
-        runRecorder?.RecordViolation(Name);
+        runRecorder?.RecordViolation(Name, DescribeFinding(e.ProxySession.Request, outcome.Match), e.ProxySession.Request.OriginalUrl);
 
         if (Configuration.OnInvalidRequest == OpenApiInvalidRequestAction.Reject)
         {
@@ -495,6 +495,12 @@ public sealed class OpenApiValidationPlugin(
         }
         return error;
     }
+
+    // stable across requests: uses the spec's path template, never the concrete URL
+    private static string DescribeFinding(IHttpRequest request, OperationMatch? match) =>
+        match?.PathTemplate is { } pathTemplate
+            ? $"request doesn't match spec for {request.Method} {pathTemplate}"
+            : "request doesn't match spec: undocumented path";
 
     private static string DescribeOperation(IHttpRequest request, OperationMatch match) =>
         match.Operation is null

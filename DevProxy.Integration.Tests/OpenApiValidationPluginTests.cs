@@ -1933,6 +1933,39 @@ public sealed class OpenApiValidationPluginTests : IDisposable
         _ => throw new ArgumentOutOfRangeException(nameof(kind))
     };
 
+    [Fact]
+    public async Task ValidateRequests_RecordsViolationFindingWithSpecPathTemplate()
+    {
+        var runRecorder = new RunRecorder();
+        var plugin = await CreateRequestValidationPluginAsync("report", runRecorder, spec: """
+            openapi: 3.0.3
+            info: { title: Items, version: '1.0' }
+            servers:
+              - url: https://api.contoso.com
+            paths:
+              /items/{id}:
+                get:
+                  parameters:
+                    - { name: id, in: path, required: true, schema: { type: string } }
+                    - { name: q, in: query, required: true, schema: { type: string } }
+                  responses:
+                    '204': { description: ok }
+            """);
+
+        foreach (var id in new[] { "1", "2" })
+        {
+            var exchange = TestExchange.Request("GET", $"https://api.contoso.com/items/{id}");
+            await plugin.BeforeRequestAsync(exchange.RequestArgs, CancellationToken.None);
+        }
+
+        var summary = runRecorder.GetSummary();
+        Assert.Equal(2, summary.Violations);
+        var finding = Assert.Single(summary.Findings);
+        Assert.Equal("request doesn't match spec for GET /items/{id}", finding.Finding);
+        Assert.Equal(2, finding.Count);
+        Assert.Equal("https://api.contoso.com/items/1", finding.ExampleUrl);
+    }
+
     [Theory]
     [InlineData("path", "paths")]
     [InlineData("method", "operation")]
