@@ -4,6 +4,7 @@
 
 using DevProxy.Abstractions.Proxy;
 using System.Runtime.CompilerServices;
+using System.Text.Json.Serialization;
 
 namespace DevProxy.Proxy;
 
@@ -45,6 +46,34 @@ public sealed class PluginRunSummary
     public long Violations { get; init; }
 }
 
+/// <summary>
+/// Faults or violations with the same plugin and finding, reported as one
+/// line in summary mode.
+/// </summary>
+#pragma warning disable CA1515 // required for the API controller
+public sealed class RunFinding
+#pragma warning restore CA1515
+{
+    /// <summary>
+    /// <c>fault</c> or <c>violation</c>.
+    /// </summary>
+    public required string Type { get; init; }
+    public required string Plugin { get; init; }
+    public required string Finding { get; init; }
+    public long Count { get; init; }
+    /// <summary>
+    /// URL of the first affected request, without its query string and fragment.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExampleUrl { get; init; }
+}
+
+static class RunFindingType
+{
+    public const string Fault = "fault";
+    public const string Violation = "violation";
+}
+
 #pragma warning disable CA1515 // required for the API controller
 public sealed class RunSummary
 #pragma warning restore CA1515
@@ -55,6 +84,11 @@ public sealed class RunSummary
     public long Checks { get; init; }
     public long Violations { get; init; }
     public Dictionary<string, PluginRunSummary> Plugins { get; init; } = [];
+    /// <summary>
+    /// Faults and violations grouped by plugin and finding, in the order
+    /// they first occurred.
+    /// </summary>
+    public IReadOnlyList<RunFinding> Findings { get; init; } = [];
     /// <summary>
     /// The exit code Dev Proxy exits with for this verdict, given --fail-on.
     /// 0 when --fail-on isn't set or the verdict doesn't match it.
@@ -75,6 +109,7 @@ public sealed class RunRecorder : IRunRecorder
     private readonly Lock _countersLock = new();
     private long _watchedRequests;
     private readonly Dictionary<string, PluginCounters> _plugins = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Type, string Plugin, string Finding), FindingCounter> _findings = [];
     private volatile bool _stopRequested;
     // Registering, violating and resolving an expectation are synchronized,
     // so that each expectation counts once, as either passed or failed
@@ -138,11 +173,12 @@ public sealed class RunRecorder : IRunRecorder
         }
     }
 
-    public void RecordFault(string pluginName)
+    public void RecordFault(string pluginName, string finding, string? url)
     {
         lock (_countersLock)
         {
             GetCounters(pluginName).Faults++;
+            RecordFinding(RunFindingType.Fault, pluginName, finding, url);
         }
     }
 
@@ -187,7 +223,7 @@ public sealed class RunRecorder : IRunRecorder
         }
     }
 
-    public void RecordViolation(string pluginName, object? expectation = null)
+    public void RecordViolation(string pluginName, string finding, string? url, object? expectation = null)
     {
         if (expectation is not null)
         {
@@ -214,7 +250,35 @@ public sealed class RunRecorder : IRunRecorder
             // A violation is a check the client failed
             counters.Checks++;
             counters.Violations++;
+            RecordFinding(RunFindingType.Violation, pluginName, finding, url);
         }
+    }
+
+    // Call while holding _countersLock
+    private void RecordFinding(string type, string pluginName, string finding, string? url)
+    {
+        var key = (type, pluginName, finding);
+        if (!_findings.TryGetValue(key, out var counter))
+        {
+            counter = new() { Order = _findings.Count, ExampleUrl = StripQuery(url) };
+            _findings[key] = counter;
+        }
+        counter.Count++;
+    }
+
+    /// <summary>
+    /// Removes the query string and fragment, which can contain secrets or
+    /// request-specific values.
+    /// </summary>
+    internal static string? StripQuery(string? url)
+    {
+        if (string.IsNullOrEmpty(url))
+        {
+            return null;
+        }
+
+        var end = url.IndexOfAny(['?', '#']);
+        return end < 0 ? url : url[..end];
     }
 
     public RunSummary GetSummary()
@@ -225,6 +289,7 @@ public sealed class RunRecorder : IRunRecorder
         }
 
         Dictionary<string, PluginRunSummary> plugins;
+        RunFinding[] findings;
         long watchedRequests;
         lock (_countersLock)
         {
@@ -239,6 +304,16 @@ public sealed class RunRecorder : IRunRecorder
                         Violations = p.Value.Violations
                     },
                     StringComparer.Ordinal);
+            findings = [.. _findings
+                .OrderBy(f => f.Value.Order)
+                .Select(f => new RunFinding
+                {
+                    Type = f.Key.Type,
+                    Plugin = f.Key.Plugin,
+                    Finding = f.Key.Finding,
+                    Count = f.Value.Count,
+                    ExampleUrl = f.Value.ExampleUrl
+                })];
             watchedRequests = _watchedRequests;
         }
         var checks = plugins.Values.Sum(p => p.Checks);
@@ -253,6 +328,7 @@ public sealed class RunRecorder : IRunRecorder
             Checks = checks,
             Violations = violations,
             Plugins = plugins,
+            Findings = findings,
             ExitCode = GetExitCode(verdict, FailOn)
         };
     }
@@ -331,6 +407,13 @@ public sealed class RunRecorder : IRunRecorder
             _plugins[pluginName] = counters;
         }
         return counters;
+    }
+
+    private sealed class FindingCounter
+    {
+        public int Order;
+        public long Count;
+        public string? ExampleUrl;
     }
 
     private sealed class PluginCounters

@@ -6,6 +6,7 @@ using DevProxy;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Utils;
 using DevProxy.Commands;
+using DevProxy.Logging;
 using DevProxy.Proxy;
 using DevProxy.State;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -472,9 +473,16 @@ if (DevProxyCommand.IsRootCommand && runRecorder.Started)
         // were still in flight when it asked the instance to stop
         await StoreRunSummaryAsync(summary);
     }
-    await Console.Out.WriteLineAsync(runRecorder.Output == OutputFormat.Json
+    var summaryText = runRecorder.Output == OutputFormat.Json
         ? FormatJsonEntry("summary", summary)
-        : RunSummaryFormatter.FormatText(summary));
+        : RunSummaryFormatter.FormatText(summary);
+    var summaryOutput = SummaryOutput.Shared;
+    if (summaryOutput.Enabled)
+    {
+        await Console.Out.WriteAsync(summaryOutput.FormatSummaryPreamble(summary));
+        summaryOutput.WriteToLogFile(summaryText + Environment.NewLine);
+    }
+    await Console.Out.WriteLineAsync(summaryText);
     if (exitCode == 0)
     {
         exitCode = summary.ExitCode;
@@ -495,5 +503,6 @@ if (_detachedLogWriter is not null)
 {
     await _detachedLogWriter.DisposeAsync();
 }
+SummaryOutput.Shared.Dispose();
 
 Environment.Exit(exitCode);

@@ -343,7 +343,7 @@ public sealed class GraphRandomErrorPlugin(
             ProxyUtils.JsonSerializerOptions
         );
         Logger.LogRequest($"{(int)errorStatus} {errorStatus}", MessageType.Chaos, new LoggingContext(e.ProxySession));
-        runRecorder?.RecordFault(Name);
+        runRecorder?.RecordFault(Name, $"{(int)errorStatus} {errorStatus}", request.OriginalUrl);
         e.ProxySession.Respond(body ?? string.Empty, errorStatus, headers.Select(h => new HttpHeader(h.Name, h.Value)));
     }
 
@@ -359,7 +359,7 @@ public sealed class GraphRandomErrorPlugin(
 
         var body = JsonSerializer.Serialize(response, ProxyUtils.JsonSerializerOptions);
         Logger.LogRequest($"{(int)errorStatus} {errorStatus}", MessageType.Chaos, new LoggingContext(ev.ProxySession));
-        runRecorder?.RecordFault(Name);
+        runRecorder?.RecordFault(Name, "failed batch requests", request.OriginalUrl);
         ev.ProxySession.Respond(body, errorStatus, headers.Select(h => new HttpHeader(h.Name, h.Value)));
     }
 

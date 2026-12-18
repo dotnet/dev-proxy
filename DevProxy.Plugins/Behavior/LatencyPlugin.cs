@@ -117,7 +117,7 @@ public sealed class LatencyPlugin(
     {
         var delay = GetDelay(_random, Configuration.MinMs, Configuration.MaxMs);
         Logger.LogRequest($"Delaying {context} for {delay}ms", MessageType.Chaos, loggingContext);
-        runRecorder?.RecordFault(Name);
+        runRecorder?.RecordFault(Name, $"delayed {context}", loggingContext.Session.Request.OriginalUrl);
         await Task.Delay(delay, cancellationToken);
     }
 
@@ -125,7 +125,7 @@ public sealed class LatencyPlugin(
     {
         var delay = GetDelay(_random, Configuration.MinMs, Configuration.MaxMs);
         Logger.LogRequest($"Delaying {context} for {delay}ms", MessageType.Chaos, loggingContext);
-        runRecorder?.RecordFault(Name);
+        runRecorder?.RecordFault(Name, $"delayed {context}", null);
         await Task.Delay(delay, cancellationToken);
     }
 
