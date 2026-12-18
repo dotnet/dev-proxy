@@ -25,7 +25,9 @@ static class ILoggingBuilderExtensions
         this ILoggingBuilder builder,
         ConfigurationManager configuration,
         DevProxyConfigOptions options) =>
-        builder.ConfigureDevProxyLogging(configuration, options, DevProxyCommand.IsStdioCommand, DevProxyCommand.IsJwtCommand, DevProxyCommand.IsRootCommand, DevProxyCommand.IsCertExportCommand);
+        builder.ConfigureDevProxyLogging(configuration, options, DevProxyCommand.IsStdioCommand, DevProxyCommand.IsJwtCommand, DevProxyCommand.IsProxyCommand,
+            // devproxy run leaves stdout to the command it runs
+            allToStandardError: DevProxyCommand.IsCertExportCommand || DevProxyCommand.IsRunCommand);
 
     internal static ILoggingBuilder ConfigureDevProxyLogging(
         this ILoggingBuilder builder,
@@ -34,12 +36,12 @@ static class ILoggingBuilderExtensions
         bool isStdioCommand,
         bool isJwtCommand,
         bool isRootCommand,
-        bool isCertExportCommand = false)
+        bool allToStandardError = false)
     {
         // Registered for every command so that commands can depend on it. cert export is detected
         // early when possible, so that diagnostics logged before it runs also go to stderr.
 #pragma warning disable CA2000 // Lives for the whole process
-        var logRouting = new ConsoleLogRouting(allToStandardError: isCertExportCommand);
+        var logRouting = new ConsoleLogRouting(allToStandardError: allToStandardError);
 #pragma warning restore CA2000
         _ = builder.Services
             .AddSingleton(logRouting)
@@ -105,7 +107,8 @@ static class ILoggingBuilderExtensions
                 (options.Summary ?? configuration.GetValue("summary", false));
             if (summary)
             {
-                builder.AddSummaryOutput(SummaryOutput.Shared, options.LogFile, configuredOutput, showSkipMessages);
+                builder.AddSummaryOutput(SummaryOutput.Shared, options.LogFile, configuredOutput, showSkipMessages,
+                    logRouting.AllToStandardError ? System.Console.Error : System.Console.Out);
                 _ = builder
                     .AddRequestLogger()
                     .SetMinimumLevel(configuredLogLevel);
@@ -198,9 +201,10 @@ static class ILoggingBuilderExtensions
         SummaryOutput summaryOutput,
         string? logFile,
         OutputFormat output,
-        bool showSkipMessages)
+        bool showSkipMessages,
+        TextWriter startupWriter)
     {
-        summaryOutput.Enable(logFile, output, System.Console.Out);
+        summaryOutput.Enable(logFile, output, startupWriter);
 
         // The host registers the console logger by default; summary mode replaces it.
         foreach (var descriptor in builder.Services

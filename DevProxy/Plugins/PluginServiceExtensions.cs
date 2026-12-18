@@ -165,7 +165,7 @@ static class PluginServiceExtensions
             }
         }
 
-        if (!options.Discover && DevProxyCommand.IsRootCommand)
+        if (!options.Discover && DevProxyCommand.IsProxyCommand)
         {
             PluginOrderLint.LogWarnings(logger, enabledPlugins);
         }
@@ -255,7 +255,7 @@ static class PluginServiceExtensions
             // stage is synchronous, but if the implementation changes
             // in the future then we won't need to change the interface
 #pragma warning disable VSTHRD002
-            plugin.InitializeAsync(new() { ServiceProvider = serviceProvider, IsProxyCommand = DevProxyCommand.IsRootCommand }, CancellationToken.None).Wait();
+            plugin.InitializeAsync(new() { ServiceProvider = serviceProvider, IsProxyCommand = DevProxyCommand.IsProxyCommand }, CancellationToken.None).Wait();
 #pragma warning restore VSTHRD002
         }
         catch (Exception ex)

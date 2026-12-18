@@ -974,6 +974,32 @@ public class OrphanedSystemProxyStateTests
     }
 
     [Fact]
+    public async Task FindUnrestoredOrphanedSystemProxyPids_ReportsOrphanWithoutRetiringIt()
+    {
+        if (await SystemProxyManager.FindLiveSystemProxyOwnerAsync() is not null)
+        {
+            // A live owner means nothing needs restoring; don't touch a real setup.
+            return;
+        }
+        var pid = Random.Shared.Next(int.MaxValue / 2, int.MaxValue);
+        var statePath = StateManager.GetInstanceStateFilePath(pid);
+        Assert.False(File.Exists(statePath));
+        try
+        {
+            await StateManager.SaveStateAsync(new() { Pid = pid, ProcessStartTime = DateTimeOffset.UnixEpoch, AsSystemProxy = true });
+
+            var orphanedPids = await SystemProxyManager.FindUnrestoredOrphanedSystemProxyPidsAsync();
+
+            Assert.Contains(pid, orphanedPids);
+            Assert.True(File.Exists(statePath));
+        }
+        finally
+        {
+            File.Delete(statePath);
+        }
+    }
+
+    [Fact]
     public async Task RetiringRegistrations_LockedRecord_Throws()
     {
         var pid = Random.Shared.Next(int.MaxValue / 2, int.MaxValue);
