@@ -101,6 +101,97 @@ static class VersionRequirement
         return true;
     }
 
+    /// <summary>
+    /// Checks if the version or any of its prereleases satisfies the range, for
+    /// example for a schema version, because prereleases like 4.2.0-beta.1 use
+    /// the schemas of their stable version 4.2.0. Returns false if the range is invalid.
+    /// </summary>
+    internal static bool TryIsSatisfiedByAnyBuildOf(string range, string version, out bool isSatisfied)
+    {
+        isSatisfied = false;
+        if (string.IsNullOrWhiteSpace(range))
+        {
+            return false;
+        }
+
+        SemVersion? stable = null;
+        if (SemVersion.TryParse(version, out var parsedVersion))
+        {
+            stable = new(parsedVersion.Major, parsedVersion.Minor, parsedVersion.Patch);
+        }
+
+        var anySetSatisfied = false;
+        foreach (var comparatorSet in range.Split("||"))
+        {
+            var comparators = GetComparators(comparatorSet);
+            if (comparators.Count == 0)
+            {
+                return false;
+            }
+
+            if (stable is null)
+            {
+                foreach (var comparator in comparators)
+                {
+                    if (!TryParseComparator(comparator, out _, out _))
+                    {
+                        return false;
+                    }
+                }
+                continue;
+            }
+
+            // the builds of a version range from its lowest prerelease to the version itself
+            var lower = (Version: new SemVersion(stable.Major, stable.Minor, stable.Patch, _lowestPrerelease), IsExclusive: false);
+            var upper = (Version: stable, IsExclusive: false);
+            foreach (var comparator in comparators)
+            {
+                if (!TryParseComparator(comparator, out var op, out var required))
+                {
+                    return false;
+                }
+
+                foreach (var bound in GetBounds(op, required))
+                {
+                    if (bound.IsLower)
+                    {
+                        var compare = bound.Version.CompareTo(lower.Version);
+                        if (compare > 0 || (compare == 0 && bound.IsExclusive))
+                        {
+                            lower = (bound.Version, bound.IsExclusive);
+                        }
+                    }
+                    else
+                    {
+                        var compare = bound.Version.CompareTo(upper.Version);
+                        if (compare < 0 || (compare == 0 && bound.IsExclusive))
+                        {
+                            upper = (bound.Version, bound.IsExclusive);
+                        }
+                    }
+                }
+            }
+
+            var lowerToUpper = lower.Version.CompareTo(upper.Version);
+            anySetSatisfied |= lowerToUpper < 0 || (lowerToUpper == 0 && !lower.IsExclusive && !upper.IsExclusive);
+        }
+
+        isSatisfied = anySetSatisfied;
+        return true;
+    }
+
+    private static IEnumerable<(SemVersion Version, bool IsLower, bool IsExclusive)> GetBounds(string op, SemVersion required) =>
+        op switch
+        {
+            ">=" => [(required, true, false)],
+            ">" => [(required, true, true)],
+            "<=" => [(required, false, false)],
+            "<" => [(required, false, true)],
+            "^" => [(required, true, false), (GetCaretUpperBound(required), false, true)],
+            "~" => [(required, true, false), (new(required.Major, required.Minor + 1, 0, _lowestPrerelease), false, true)],
+            _ => [(required, true, false), (required, false, false)]
+        };
+
     // Splits a space-separated comparator set, joining operators followed
     // by a space with their version, for example ">= 4.1.0".
     private static List<string> GetComparators(string comparatorSet)

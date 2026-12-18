@@ -4,6 +4,7 @@
 
 using DevProxy.Abstractions.Utils;
 using DevProxy.Commands;
+using DevProxy.Proxy;
 using Microsoft.Extensions.Logging;
 using System.Net;
 using System.Text;
@@ -865,6 +866,38 @@ public sealed class ConfigValidateTests : IDisposable
         var messages = GetMessages(result, portable ? "errors" : "warnings");
         Assert.Contains(messages, m => m.Path == "$schema" && m.Message.Contains("doesn't satisfy", StringComparison.Ordinal));
         Assert.Contains(messages, m => m.Path == "mySection.$schema" && m.Message.Contains("doesn't satisfy", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("4.2.0-beta.1")]
+    [InlineData("^4.2.0-beta.1")]
+    [InlineData("<4.2.0")]
+    public async Task AcceptsStableSchemaForPrereleaseRequiredVersion(string requiredVersion)
+    {
+        var (_, result) = await ValidateWithExitCodeAsync($$"""
+            {
+              "$schema": "https://example.com/schemas/v4.2.0/rc.schema.json",
+              "requiredVersion": "{{requiredVersion}}",
+              "urlsToWatch": []
+            }
+            """, portable: true);
+
+        Assert.DoesNotContain(GetMessages(result, "errors").Concat(GetMessages(result, "warnings")),
+            m => m.Path == "$schema" && m.Message.Contains("doesn't satisfy", StringComparison.Ordinal));
+        Assert.DoesNotContain("$schema", GetPaths(result, "errors"));
+    }
+
+    [Theory]
+    [InlineData("4.2.0", "^4.2.0")]
+    [InlineData("4.2.0-beta.1", "^4.2.0-beta.1")]
+    [InlineData("4.2.0-beta.1+abc123", "^4.2.0-beta.1")]
+    public void SuggestsRequiredVersionThatTheRunningVersionSatisfies(string productVersion, string expected)
+    {
+        var suggestion = ConfigPortabilityChecker.GetSuggestedRequiredVersion(productVersion);
+
+        Assert.Equal(expected, suggestion);
+        Assert.True(VersionRequirement.TryIsSatisfiedBy(suggestion, productVersion, out var isSatisfied));
+        Assert.True(isSatisfied);
     }
 
     [Theory]

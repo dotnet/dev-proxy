@@ -463,7 +463,7 @@ static partial class ConfigPortabilityChecker
             if (context.Portable)
             {
                 context.Warnings.Add(new(VersionRequirement.ConfigKey,
-                    $"The configuration doesn't specify which Dev Proxy version it needs. Set '{VersionRequirement.ConfigKey}', for example to ^{ProxyUtils.NormalizeVersion(ProxyUtils.ProductVersion)}, so that everyone uses a compatible version"));
+                    $"The configuration doesn't specify which Dev Proxy version it needs. Set '{VersionRequirement.ConfigKey}', for example to {GetSuggestedRequiredVersion(ProxyUtils.ProductVersion)}, so that everyone uses a compatible version"));
             }
             return;
         }
@@ -476,7 +476,7 @@ static partial class ConfigPortabilityChecker
             var schemaVersion = GetSchemaVersion(url);
             // an invalid requiredVersion is already reported as an error
             if (schemaVersion is not null &&
-                VersionRequirement.TryIsSatisfiedBy(requiredVersion, schemaVersion, out var isSatisfied) &&
+                VersionRequirement.TryIsSatisfiedByAnyBuildOf(requiredVersion, schemaVersion, out var isSatisfied) &&
                 !isSatisfied)
             {
                 context.AddMachineDependent(settingPath,
@@ -539,6 +539,14 @@ static partial class ConfigPortabilityChecker
             context.Errors.Add(new("package.json",
                 $"The project uses {NpmPackageName} {versionRange.Trim()}, but Dev Proxy {installedVersion} is running. To use the project's version, run from '{context.ProjectRoot}': npm install, then npx devproxy config validate -c \"{relativeConfigFile}\". Without npm install, npx can download the unrelated devproxy package"));
         }
+    }
+
+    // A prerelease doesn't satisfy a range for its stable version, like ^4.2.0
+    // for 4.2.0-beta.1, so suggest a range that includes the running version.
+    internal static string GetSuggestedRequiredVersion(string productVersion)
+    {
+        var buildIndex = productVersion.IndexOf('+', StringComparison.Ordinal);
+        return $"^{(buildIndex >= 0 ? productVersion[..buildIndex] : productVersion)}";
     }
 
     // Returns the version from a schema URL like .../schemas/v4.2.0/rc.schema.json
