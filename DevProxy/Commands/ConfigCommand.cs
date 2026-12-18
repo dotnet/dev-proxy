@@ -1320,6 +1320,14 @@ sealed class ConfigCommand : Command
                 rootElement, configuration, pluginEntries, urlPatterns.Count > 0, validateSchemas, httpClient, logger, errors, warnings, cancellationToken);
         }
 
+        if (configuration is not null)
+        {
+            foreach (var name in ConfigComposition.GetUnresolvedEnvironmentVariables(configuration))
+            {
+                warnings.Add(new("env", $"Environment variable {name} isn't set. Leaving the placeholder as-is"));
+            }
+        }
+
         allErrors.AddRange(errors.Select(e => e with { Source = source }));
         allWarnings.AddRange(warnings.Select(w => w with { Source = source }));
         allPluginNames.AddRange(pluginNames);

@@ -86,7 +86,7 @@ Reference environment variables in config files and plugin data files (mocks, CR
 
 - In the config file, variables resolve from `--env` values first, then the config `env` section, then the OS environment. Values in the `env` section can themselves reference OS environment variables or `--env` values.
 - Plugin data files resolve from the process environment, which includes the `env` section and `--env` values.
-- If a variable isn't set, Dev Proxy leaves the placeholder as-is and logs a warning.
+- If a variable isn't set, Dev Proxy leaves the placeholder as-is and logs a warning, naming the config file (including included config files). `devproxy config validate` reports the same warnings.
 - Use `$${VAR_NAME}` for a literal `${VAR_NAME}`.
 - Placeholders resolve in string values only (not property names). Config values like ports can use a string placeholder (`"port": "${PORT}"`); data files need the value's expected type.
 - `${...}` placeholders resolve once at load; `@`-tokens such as `@dynamic` and `@request.body.*` resolve per request.

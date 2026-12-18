@@ -371,6 +371,28 @@ public sealed class ConfigCompositionTests : IDisposable
         Assert.Equal("${DEVPROXY_TEST_OTHER_INCLUDE_PORT}", configuration["port"]);
     }
 
+    [Fact]
+    public void ReportsUnresolvedPlaceholdersInIncludesWithTheIncludedFile()
+    {
+        var includedConfigFile = WriteFile("a/devproxyrc.json", """
+            {
+              "plugins": [],
+              "urlsToWatch": ["https://${DEVPROXY_TEST_UNSET_INCLUDE_HOST}/*", "https://${DEVPROXY_TEST_ROOT_HOST}/*"],
+              "port": "${DEVPROXY_TEST_UNSET_INCLUDE_HOST}"
+            }
+            """);
+        var rootConfigFile = WriteFile("devproxyrc.json", """
+            { "include": ["a/devproxyrc.json"], "env": { "DEVPROXY_TEST_ROOT_HOST": "api.contoso.com" } }
+            """);
+
+        var configuration = BuildConfiguration(rootConfigFile);
+
+        var provider = Assert.Single(
+            ((IConfigurationRoot)configuration).Providers.OfType<IEnvironmentVariablePlaceholderProvider>(),
+            p => p.Path == includedConfigFile);
+        Assert.Equal(["DEVPROXY_TEST_UNSET_INCLUDE_HOST"], provider.UnresolvedEnvironmentVariables);
+    }
+
     [Theory]
     [InlineData("b")]
     [InlineData("a")]

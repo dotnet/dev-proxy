@@ -231,6 +231,18 @@ static class ConfigComposition
         }
 
         var includes = LoadIncludes(configuration, rootConfigFile, environmentVariables);
+        // Report unresolved placeholders in included config files the same way
+        // as those in the root config file. Added before checking for conflicts,
+        // so that they're also reported when startup fails.
+        foreach (var include in includes)
+        {
+            var unresolved = GetUnresolvedEnvironmentVariables(include.Configuration);
+            if (unresolved.Count > 0)
+            {
+                configuration.Sources.Add(new UnresolvedPlaceholdersSource(include.FilePath, unresolved));
+            }
+        }
+
         var settings = MergeGlobalSettings(configuration, includes, out var conflicts);
         if (conflicts.Count > 0)
         {
@@ -242,6 +254,17 @@ static class ConfigComposition
             configuration.Sources.Insert(0, new MemoryConfigurationSource { InitialData = settings });
         }
     }
+
+    /// <summary>
+    /// Returns the names of environment variables referenced in the configuration
+    /// that couldn't be resolved, without duplicates.
+    /// </summary>
+    internal static List<string> GetUnresolvedEnvironmentVariables(IConfiguration configuration) =>
+        configuration is IConfigurationRoot root
+            ? [.. root.Providers.OfType<IEnvironmentVariablePlaceholderProvider>()
+                .SelectMany(p => p.UnresolvedEnvironmentVariables)
+                .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)]
+            : [];
 
     internal static HashSet<string> GetPluginConfigSections(IConfiguration configuration) =>
         configuration.GetSection("plugins").GetChildren()
@@ -295,4 +318,22 @@ static class ConfigComposition
     private static bool AreEqual(string? first, string? second) =>
         string.Equals(first, second, StringComparison.Ordinal) ||
         (bool.TryParse(first, out var firstBool) && bool.TryParse(second, out var secondBool) && firstBool == secondBool);
+}
+
+/// <summary>
+/// A configuration source without values that reports the unresolved environment
+/// variable placeholders of an included config file, so that they're logged with
+/// those of the root config file.
+/// </summary>
+sealed class UnresolvedPlaceholdersSource(string path, IReadOnlyCollection<string> unresolvedEnvironmentVariables) : IConfigurationSource
+{
+    public IConfigurationProvider Build(IConfigurationBuilder builder) =>
+        new UnresolvedPlaceholdersProvider(path, unresolvedEnvironmentVariables);
+}
+
+sealed class UnresolvedPlaceholdersProvider(string path, IReadOnlyCollection<string> unresolvedEnvironmentVariables) :
+    ConfigurationProvider, IEnvironmentVariablePlaceholderProvider
+{
+    public string? Path => path;
+    public IReadOnlyCollection<string> UnresolvedEnvironmentVariables => unresolvedEnvironmentVariables;
 }

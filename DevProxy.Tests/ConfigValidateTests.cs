@@ -585,6 +585,34 @@ public sealed class ConfigValidateTests : IDisposable
         Assert.NotEmpty(result.GetProperty("errors").EnumerateArray());
     }
 
+    [Fact]
+    public async Task WarnsAboutUnresolvedPlaceholdersInRootAndIncludedConfigs()
+    {
+        var includedConfigFile = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://${DEVPROXY_TEST_UNSET_INCLUDE_HOST}/*", "https://${DEVPROXY_TEST_ROOT_HOST}/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""
+            {
+              "include": ["a/devproxyrc.json"],
+              "env": { "DEVPROXY_TEST_ROOT_HOST": "api.contoso.com" },
+              "urlsToWatch": ["https://${DEVPROXY_TEST_UNSET_ROOT_HOST}/*"]
+            }
+            """);
+
+        Assert.Equal(0, exitCode);
+        var warnings = result.GetProperty("warnings").EnumerateArray()
+            .Where(w => w.GetProperty("path").GetString() == "env")
+            .Select(w => (Source: w.TryGetProperty("source", out var source) ? source.GetString() : null, Message: w.GetProperty("message").GetString()!))
+            .ToList();
+        Assert.Equal(2, warnings.Count);
+        Assert.Contains(warnings, w => w.Source is null && w.Message.Contains("DEVPROXY_TEST_UNSET_ROOT_HOST", StringComparison.Ordinal));
+        Assert.Contains(warnings, w => w.Source == includedConfigFile && w.Message.Contains("DEVPROXY_TEST_UNSET_INCLUDE_HOST", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData("http://b.example/*")]
     [InlineData("http://b.example/items/*")]
