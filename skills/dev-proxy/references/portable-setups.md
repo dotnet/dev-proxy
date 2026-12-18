@@ -17,7 +17,7 @@ Commit Dev Proxy files with the project so that teammates, CI runners and coding
 
 Rules:
 
-- Reference files with paths relative to the config file, for example `mocks/mocks.json`, or `../openapi.json` for a spec the app also uses. Use `/` as the separator; Dev Proxy accepts it on every operating system.
+- Reference files with paths relative to the config file, for example `mocks/mocks.json`, or `../openapi.json` for a spec the app also uses. Use `/` as the separator. Dev Proxy accepts it on every operating system, but treats `\` as a separator only on Windows.
 - Keep every referenced file in the project. Don't reference absolute paths, paths in the home folder (`~/`) or the Dev Proxy data folder (`~dataFolder`).
 - Use `~appFolder` only for files that ship with Dev Proxy, such as `~appFolder/plugins/DevProxy.Plugins.dll`.
 - Set `requiredVersion` (for example `"^4.2.0"`) and use the `$schema` URLs of a version it allows, so that everyone uses a compatible Dev Proxy version.
@@ -38,7 +38,7 @@ devproxy config validate -c .devproxy/devproxyrc.json --portable
 
 | Setting | Reported when |
 |---------|---------------|
-| Plugin file and folder settings (`mocksFile`, `specFile`, `specFiles`, `apiFile`, `errorsFile`, ...), `reportsFolder`, `plugins[].pluginPath` | The path is absolute, in the home or Dev Proxy data folder, outside the project, or the file or folder doesn't exist |
+| Plugin file and folder settings (`mocksFile`, `specFile`, `specFiles`, `apiFile`, `errorsFile`, ...), `reportsFolder`, `plugins[].pluginPath` | The path is absolute, in the home or Dev Proxy data folder, outside the project, uses `\` as a separator, or the file or folder doesn't exist |
 | `watchPids` | Set |
 | `preferredBrowserPath` | Set |
 | `$schema` (root and plugin sections) | The schema version doesn't satisfy `requiredVersion` |

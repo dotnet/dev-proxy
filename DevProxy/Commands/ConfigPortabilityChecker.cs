@@ -195,7 +195,14 @@ static partial class ConfigPortabilityChecker
             return;
         }
 
-        var fullPath = Path.GetFullPath(path.Replace('\\', '/'), context.ConfigFolder);
+        // Plugins load relative paths as-is, and only Windows treats a backslash as a separator
+        if (path.Contains('\\', StringComparison.Ordinal))
+        {
+            context.AddMachineDependent(settingPath,
+                $"'{value}' uses backslashes, which work only on Windows. Use forward slashes instead");
+        }
+
+        var fullPath = Path.GetFullPath(path, context.ConfigFolder);
         if (!IsInFolder(fullPath, context.ProjectRoot))
         {
             context.AddMachineDependent(settingPath,

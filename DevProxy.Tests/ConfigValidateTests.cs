@@ -596,6 +596,25 @@ public sealed class ConfigValidateTests : IDisposable
         Assert.Equal(["mySection.specFiles[1]"], GetPaths(result, "errors"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReportsRelativePathWithBackslashes(bool portable)
+    {
+        await WriteFileAsync(Path.Combine(_tempDir, "mocks", "mocks.json"), "{}");
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync(GetPluginConfig("""{ "mocksFile": "mocks\\mocks.json" }"""), portable: portable);
+
+        var messages = GetMessages(result, portable ? "errors" : "warnings")
+            .Where(m => m.Path == "mySection.mocksFile")
+            .Select(m => m.Message)
+            .ToList();
+        Assert.Equal(portable ? 2 : 0, exitCode);
+        Assert.Contains(messages, m => m.Contains("forward slashes", StringComparison.Ordinal));
+        // Plugins don't treat a backslash as a separator outside Windows, so the file isn't found there
+        Assert.Equal(!OperatingSystem.IsWindows(), messages.Any(m => m.Contains("not found", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public async Task AcceptsPortablePaths()
     {
