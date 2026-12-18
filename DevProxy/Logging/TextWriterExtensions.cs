@@ -16,7 +16,7 @@ static class TextWriterExtensions
 
     public static void ResetColor(this TextWriter writer)
     {
-        if (Console.IsOutputRedirected || DevProxyCommand.NoColor)
+        if (writer is PlainTextWriter || Console.IsOutputRedirected || DevProxyCommand.NoColor)
         {
             return;
         }
@@ -27,7 +27,7 @@ static class TextWriterExtensions
 
     public static void WriteColoredMessage(this TextWriter textWriter, string message, ConsoleColor? background, ConsoleColor? foreground)
     {
-        if (Console.IsOutputRedirected || DevProxyCommand.NoColor)
+        if (textWriter is PlainTextWriter || Console.IsOutputRedirected || DevProxyCommand.NoColor)
         {
             textWriter.Write(message);
             return;

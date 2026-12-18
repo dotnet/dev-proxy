@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
 namespace DevProxy.Plugins;
@@ -12,20 +13,35 @@ namespace DevProxy.Plugins;
 /// </summary>
 static class PluginOrderLint
 {
-    internal readonly record struct PluginInfo(int Index, string Name, Type? Type);
+    /// <param name="Configuration">The plugin's configuration section, or null when it's unknown.</param>
+    internal readonly record struct PluginInfo(int Index, string Name, Type? Type, IConfiguration? Configuration = null);
 
     // Returns a warning when the plugin at the given position of the enabled
     // plugins is out of order, otherwise null
     private delegate string? Rule(IReadOnlyList<PluginInfo> plugins, int position);
 
     private const string RetryAfterPluginName = "RetryAfterPlugin";
+    private const string OpenApiValidationPluginName = "OpenApiValidationPlugin";
     private const string BaseReporterTypeName = "DevProxy.Plugins.Reporters.BaseReporter";
     private const string BaseReportingPluginTypeName = "DevProxy.Abstractions.Plugins.BaseReportingPlugin";
+
+    // plugins that answer requests instead of forwarding them to the API
+    private static readonly HashSet<string> _mockingPlugins = new(StringComparer.Ordinal)
+    {
+        "CrudApiPlugin",
+        "EntraMockResponsePlugin",
+        "GraphMockResponsePlugin",
+        "MockResponsePlugin",
+        "OAuthProviderMockPlugin",
+        "OpenAIMockResponsePlugin",
+        "OpenApiMockResponsePlugin"
+    };
 
     private static readonly Rule[] _rules =
     [
         RetryAfterPluginFirst,
-        ReportersAfterReportingPlugins
+        ReportersAfterReportingPlugins,
+        RejectingOpenApiValidationBeforeMocks
     ];
 
     /// <summary>
@@ -66,6 +82,26 @@ static class PluginOrderLint
         position > 0 && plugins[position].Name == RetryAfterPluginName
             ? $"{RetryAfterPluginName} comes after {plugins[0].Name}. Plugins before {RetryAfterPluginName} can delay, answer or fail requests before it checks them, so an early retry can go unnoticed and the run verdict can report a false pass. Move {RetryAfterPluginName} to the top of the plugins list."
             : null;
+
+    // OpenApiValidationPlugin can only reject invalid requests that no plugin
+    // before it answered
+    private static string? RejectingOpenApiValidationBeforeMocks(IReadOnlyList<PluginInfo> plugins, int position)
+    {
+        var plugin = plugins[position];
+        if (plugin.Name != OpenApiValidationPluginName || !RejectsInvalidRequests(plugin.Configuration))
+        {
+            return null;
+        }
+        var mock = plugins.Take(position).FirstOrDefault(p => _mockingPlugins.Contains(p.Name));
+        return mock.Name is not null
+            ? $"{OpenApiValidationPluginName} comes after {mock.Name}. {OpenApiValidationPluginName} can't reject invalid requests that a plugin before it already answered, so they get mocked responses. Move {OpenApiValidationPluginName} before mocking plugins."
+            : null;
+    }
+
+    private static bool RejectsInvalidRequests(IConfiguration? configuration) =>
+        configuration is not null &&
+        bool.TryParse(configuration["validateRequests"], out var validateRequests) && validateRequests &&
+        string.Equals(configuration["onInvalidRequest"], "reject", StringComparison.OrdinalIgnoreCase);
 
     private static string? ReportersAfterReportingPlugins(IReadOnlyList<PluginInfo> plugins, int position)
     {

@@ -11,6 +11,7 @@ using DevProxy.Plugins.Behavior;
 using DevProxy.Plugins.Reporters;
 using DevProxy.Plugins.Reporting;
 using DevProxy.Proxy;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Globalization;
@@ -31,12 +32,49 @@ public sealed class RunRecorderTests
         {
             recorder.RecordWatchedRequest();
             recorder.RecordWatchedRequest();
-            recorder.RecordFault("GenericRandomErrorPlugin");
+            recorder.RecordFault("GenericRandomErrorPlugin", "500 InternalServerError", "https://api.contoso.com/items");
         }
         verified.RecordCheck("RetryAfterPlugin");
 
         Assert.Equal("passed", verified.GetSummary().Verdict);
         Assert.Equal("not-verified", unverified.GetSummary().Verdict);
+    }
+
+    [Fact]
+    public void RunFinding_OmitsNullExampleUrlWithDefaultSerializerOptions()
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(new RunFinding
+        {
+            Type = "fault",
+            Plugin = "P",
+            Finding = "F",
+            Count = 1
+        });
+
+        Assert.DoesNotContain("ExampleUrl", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void GetSummary_GroupsFindingsByPluginAndFinding_WithFirstUrlWithoutQuery()
+    {
+        var recorder = new RunRecorder();
+        recorder.RecordFault("GenericRandomErrorPlugin", "429 TooManyRequests", "https://api.contoso.com/items?id=1&key=secret#top");
+        recorder.RecordViolation("RetryAfterPlugin", "retried early", "https://api.contoso.com/orders");
+        recorder.RecordFault("GenericRandomErrorPlugin", "429 TooManyRequests", "https://api.contoso.com/other");
+        recorder.RecordFault("GenericRandomErrorPlugin", "500 InternalServerError", "https://api.contoso.com/items");
+        recorder.RecordFault("LatencyPlugin", "delayed request", null);
+
+        var findings = recorder.GetSummary().Findings;
+
+        Assert.Collection(findings,
+            f =>
+            {
+                Assert.Equal(("fault", "GenericRandomErrorPlugin", "429 TooManyRequests", 2L), (f.Type, f.Plugin, f.Finding, f.Count));
+                Assert.Equal("https://api.contoso.com/items", f.ExampleUrl);
+            },
+            f => Assert.Equal(("violation", "RetryAfterPlugin", "retried early", 1L, "https://api.contoso.com/orders"), (f.Type, f.Plugin, f.Finding, f.Count, f.ExampleUrl)),
+            f => Assert.Equal(("GenericRandomErrorPlugin", "500 InternalServerError"), (f.Plugin, f.Finding)),
+            f => Assert.Equal(("LatencyPlugin", (string?)null), (f.Plugin, f.ExampleUrl)));
     }
 
     [Fact]
@@ -53,8 +91,8 @@ public sealed class RunRecorderTests
     {
         var recorder = new RunRecorder();
         recorder.RecordWatchedRequest();
-        recorder.RecordFault("RateLimitingPlugin");
-        recorder.RecordViolation("RetryAfterPlugin");
+        recorder.RecordFault("RateLimitingPlugin", "rate limit exceeded", "https://api.contoso.com/items");
+        recorder.RecordViolation("RetryAfterPlugin", "retried early", "https://api.contoso.com/items");
 
         var summary = recorder.GetSummary();
 
@@ -97,7 +135,7 @@ public sealed class RunRecorderTests
         var expectation = new object();
         var deadline = DateTime.UtcNow.AddMinutes(1);
         recorder.ExpectCheck("RetryAfterPlugin", expectation, DateTime.MinValue, () => deadline);
-        recorder.RecordViolation("RetryAfterPlugin", expectation);
+        recorder.RecordViolation("RetryAfterPlugin", "retried early", "https://api.contoso.com/items", expectation);
         deadline = DateTime.UtcNow.AddSeconds(-1);
         recorder.ExpectCheck("RetryAfterPlugin", expectation, DateTime.MinValue, () => deadline);
 
@@ -117,7 +155,7 @@ public sealed class RunRecorderTests
         recorder.ExpectCheck("RetryAfterPlugin", expectation, DateTime.MinValue, () => DateTime.UtcNow.AddSeconds(-1));
         Assert.Equal(1, recorder.GetSummary().Checks);
 
-        recorder.RecordViolation("RetryAfterPlugin", expectation);
+        recorder.RecordViolation("RetryAfterPlugin", "retried early", "https://api.contoso.com/items", expectation);
         var summary = recorder.GetSummary();
 
         Assert.Equal(1, summary.Checks);
@@ -162,7 +200,7 @@ public sealed class RunRecorderTests
         recorder.ExpectCheck("RetryAfterPlugin", expectation, DateTime.MinValue, () => DateTime.UtcNow.AddMinutes(1));
 
         recorder.StopMonitoring();
-        recorder.RecordViolation("RetryAfterPlugin", expectation);
+        recorder.RecordViolation("RetryAfterPlugin", "retried early", "https://api.contoso.com/items", expectation);
 
         Assert.Equal(1, recorder.GetSummary().Violations);
     }
@@ -276,7 +314,8 @@ public sealed class RunRecorderTests
 
         await plugin.BeforeRequestAsync(new(throttledSession, new ResponseState()) { GlobalData = globalData, SessionData = throttledSessionData }, CancellationToken.None);
         throttledRequests.Add(throttler);
-        var inFlightRequest = new ProxyRequestArgs(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] };
+        // A preceding RewritePlugin routed the request to a local server
+        var inFlightRequest = new ProxyRequestArgs(CreateSession("https://api.contoso.com/items", rewrittenUrl: "http://localhost:3000/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] };
         await plugin.AfterResponseAsync(new(throttledSession, new ResponseState()) { GlobalData = globalData, SessionData = throttledSessionData }, CancellationToken.None);
         await plugin.BeforeRequestAsync(inFlightRequest, CancellationToken.None);
         await Task.Delay(_retryAfterOneSecondElapsed);
@@ -288,6 +327,8 @@ public sealed class RunRecorderTests
         Assert.Equal(1, summary.Faults);
         Assert.Equal(1, summary.Checks);
         Assert.Equal(0, summary.Violations);
+        // Findings report the URL the client called, not the rewritten one
+        Assert.Equal("https://api.contoso.com/items", Assert.Single(summary.Findings).ExampleUrl);
     }
 
     [Fact]
@@ -577,7 +618,7 @@ public sealed class RunRecorderTests
     // Long enough for a Retry-After period of 1 second to end
     private static readonly TimeSpan _retryAfterOneSecondElapsed = TimeSpan.FromMilliseconds(1100);
 
-    private static IProxySession CreateSession(string url, string? retryAfter = null)
+    private static IProxySession CreateSession(string url, string? retryAfter = null, string? rewrittenUrl = null)
     {
         var responseHeaders = new HeaderCollection();
         if (retryAfter is not null)
@@ -590,8 +631,8 @@ public sealed class RunRecorderTests
         });
         var request = FakeInterface<IHttpRequest>.Create(new()
         {
-            [nameof(IHttpRequest.RequestUri)] = new Uri(url),
-            [nameof(IHttpRequest.Url)] = url,
+            [nameof(IHttpRequest.RequestUri)] = new Uri(rewrittenUrl ?? url),
+            [nameof(IHttpRequest.Url)] = rewrittenUrl ?? url,
             [nameof(IHttpRequest.OriginalUrl)] = url,
             [nameof(IHttpRequest.Method)] = "GET",
             [nameof(IHttpRequest.Headers)] = new HeaderCollection(),
@@ -723,6 +764,42 @@ public sealed class RunRecorderTests
             new(1, "RetryAfterPlugin", typeof(RetryAfterPlugin)),
             new(2, "GenericRandomErrorPlugin", null)
         ]));
+
+    private static IConfiguration ValidationConfig(string onInvalidRequest) =>
+        new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["validateRequests"] = "true",
+                ["onInvalidRequest"] = onInvalidRequest,
+            })
+            .Build();
+
+    [Theory]
+    [InlineData("MockResponsePlugin")]
+    [InlineData("EntraMockResponsePlugin")]
+    [InlineData("OpenAIMockResponsePlugin")]
+    public void PluginOrderLint_RejectingOpenApiValidationAfterMock_Warns(string mockPlugin)
+    {
+        var warning = Assert.Single(PluginOrderLint.GetWarnings(
+        [
+            new(0, mockPlugin, null),
+            new(1, "OpenApiValidationPlugin", typeof(OpenApiValidationPlugin), ValidationConfig("Reject"))
+        ]));
+
+        Assert.Equal(1, warning.Index);
+        Assert.Contains(mockPlugin, warning.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("report", true)]
+    [InlineData("reject", false)]
+    public void PluginOrderLint_OpenApiValidationThatCannotRejectOrComesFirst_DoesNotWarn(string onInvalidRequest, bool mockFirst)
+    {
+        PluginOrderLint.PluginInfo mock = new(mockFirst ? 0 : 1, "MockResponsePlugin", null);
+        PluginOrderLint.PluginInfo validation = new(mockFirst ? 1 : 0, "OpenApiValidationPlugin", typeof(OpenApiValidationPlugin), ValidationConfig(onInvalidRequest));
+
+        Assert.Empty(PluginOrderLint.GetWarnings(mockFirst ? [mock, validation] : [validation, mock]));
+    }
 
     private sealed class CapturingLogger : ILogger
     {

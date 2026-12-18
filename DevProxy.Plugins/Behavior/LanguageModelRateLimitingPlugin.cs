@@ -113,7 +113,7 @@ public sealed class LanguageModelRateLimitingPlugin(
         if (window.PromptTokensRemaining <= 0 || window.CompletionTokensRemaining <= 0)
         {
             Logger.LogRequest($"Exceeded token limit when calling {request.Url}. Request will be throttled", MessageType.Chaos, new LoggingContext(e.ProxySession));
-            runRecorder?.RecordFault(Name);
+            runRecorder?.RecordFault(Name, "token limit exceeded", request.OriginalUrl);
 
             if (Configuration.WhenLimitExceeded == TokenLimitResponseWhenExceeded.Throttle)
             {

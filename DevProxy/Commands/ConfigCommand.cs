@@ -1010,7 +1010,7 @@ sealed class ConfigCommand : Command
             else if (pluginsElement.ValueKind == JsonValueKind.Array)
             {
                 pluginEntries = GetPluginEntries(pluginsElement, configuration);
-                ValidatePlugins(pluginEntries, configFileDirectory, errors, warnings, pluginNames);
+                ValidatePlugins(pluginEntries, configuration, configFileDirectory, errors, warnings, pluginNames);
             }
             else
             {
@@ -1117,6 +1117,7 @@ sealed class ConfigCommand : Command
 
     private static void ValidatePlugins(
         List<PluginEntry> pluginEntries,
+        IConfiguration? configuration,
         string configFileDirectory,
         List<ValidationMessage> errors,
         List<ValidationMessage> warnings,
@@ -1125,7 +1126,7 @@ sealed class ConfigCommand : Command
         var hasEnabledPlugins = false;
         var enabledPlugins = new List<PluginOrderLint.PluginInfo>();
 
-        foreach (var (i, _, name, enabled, pluginPath, _, error) in pluginEntries)
+        foreach (var (i, _, name, enabled, pluginPath, configSection, error) in pluginEntries)
         {
             if (error is not null)
             {
@@ -1148,7 +1149,8 @@ sealed class ConfigCommand : Command
             pluginNames.Add(name);
             // Name-only checks still apply when the plugin assembly can't be loaded
             var lintIndex = enabledPlugins.Count;
-            enabledPlugins.Add(new(i, name, null));
+            enabledPlugins.Add(new(i, name, null,
+                configSection is null ? null : configuration?.GetSection(configSection)));
 
             if (string.IsNullOrEmpty(pluginPath))
             {

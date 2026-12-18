@@ -172,13 +172,35 @@ static class ApiEndpointSchemas
                     }
                 }
             },
+            ["findings"] = new JsonObject
+            {
+                ["type"] = "array",
+                ["description"] = "Faults and violations grouped by plugin and finding, in the order they first occurred",
+                ["items"] = new JsonObject
+                {
+                    ["type"] = "object",
+                    ["properties"] = new JsonObject
+                    {
+                        ["type"] = new JsonObject
+                        {
+                            ["type"] = "string",
+                            ["enum"] = new JsonArray("fault", "violation")
+                        },
+                        ["plugin"] = StringProperty("Name of the plugin that injected the fault or found the violation"),
+                        ["finding"] = StringProperty("Short description of the fault or violation, like 429 TooManyRequests"),
+                        ["count"] = CountSchema("How many times it happened"),
+                        ["exampleUrl"] = StringProperty("URL of the first affected request, without its query string. Missing when the finding isn't about an HTTP request")
+                    },
+                    ["required"] = new JsonArray("type", "plugin", "finding", "count")
+                }
+            },
             ["exitCode"] = new JsonObject
             {
                 ["type"] = "integer",
                 ["description"] = "Exit code Dev Proxy exits with for this verdict, given --fail-on. 0 when --fail-on isn't set or doesn't match the verdict"
             }
         },
-        ["required"] = new JsonArray("verdict", "watchedRequests", "faults", "checks", "violations", "plugins", "exitCode")
+        ["required"] = new JsonArray("verdict", "watchedRequests", "faults", "checks", "violations", "plugins", "findings", "exitCode")
     };
 
     private static JsonObject ProxyInfoSchema() => new()
