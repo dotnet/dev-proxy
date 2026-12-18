@@ -24,6 +24,21 @@ public sealed class OpenApiValidationIssue
     /// whole request or response.
     /// </summary>
     public string? Path { get; init; }
+    /// <summary>
+    /// Part of the request that violates the spec: <c>path</c>, <c>method</c>,
+    /// <c>query</c>, <c>header</c> or <c>body</c>. Set for request issues only.
+    /// </summary>
+    public string? Part { get; init; }
+    /// <summary>
+    /// JSON pointer to the invalid value in the body or parameter, e.g.
+    /// <c>/items/0/name</c>. Empty when the issue applies to the whole value.
+    /// </summary>
+    public string? JsonPointer { get; init; }
+    /// <summary>
+    /// The spec rule that the request violates, e.g. <c>parameter.required</c>
+    /// or <c>requestBody.schema</c>. Set for request issues only.
+    /// </summary>
+    public string? Rule { get; init; }
 
     public override string ToString() =>
         string.IsNullOrEmpty(Path) ? Message : $"{Path}: {Message}";
@@ -38,6 +53,7 @@ public sealed class OpenApiValidationResult
     /// isn't documented in the spec.
     /// </summary>
     public string? Operation { get; init; }
+    public string? OperationId { get; init; }
     public string? SpecFile { get; init; }
     public required IEnumerable<OpenApiValidationIssue> Issues { get; init; }
 }
