@@ -4,6 +4,7 @@
 
 using DevProxy.Abstractions.Utils;
 using DevProxy.Commands;
+using DevProxy.Proxy;
 
 #pragma warning disable IDE0130
 namespace Microsoft.Extensions.Configuration;
@@ -21,6 +22,10 @@ static class ConfigurationManagerExtensions
             if (!string.IsNullOrEmpty(configFile) && File.Exists(configFile))
             {
                 _ = configuration.AddConfigFile(configFile, optional: false, reloadOnChange: true, environmentVariables: options.Env);
+                if (!options.Discover)
+                {
+                    ConfigComposition.AddIncludedGlobalSettings(configuration, Path.GetFullPath(configFile), options.Env);
+                }
                 return configuration;
             }
         }
