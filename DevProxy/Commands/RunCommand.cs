@@ -271,7 +271,7 @@ sealed class RunCommand : Command
             using (process)
             {
                 _logger.LogInformation("Running '{Command}' (PID {Pid}) through Dev Proxy at {ProxyUrl}", ChildArgs[0], process.Id, proxyUrl);
-                return await WaitForChildAsync(process, stoppingToken);
+                return await WaitForChildAsync(process, ChildArgs[0], _logger, stoppingToken);
             }
         }
         finally
@@ -280,20 +280,20 @@ sealed class RunCommand : Command
         }
     }
 
-    private async Task<int> WaitForChildAsync(Process process, CancellationToken stoppingToken)
+    internal static async Task<int> WaitForChildAsync(Process process, string command, ILogger logger, CancellationToken stoppingToken)
     {
         var exited = process.WaitForExitAsync(CancellationToken.None);
         var stopping = Task.Delay(Timeout.Infinite, stoppingToken);
         if (await Task.WhenAny(exited, stopping) != exited)
         {
-            _logger.LogWarning("Dev Proxy is stopping. Stopping '{Command}' (PID {Pid}) and its child processes", ChildArgs[0], process.Id);
+            logger.LogWarning("Dev Proxy is stopping. Stopping '{Command}' (PID {Pid}) and its child processes", command, process.Id);
             try
             {
                 process.Kill(entireProcessTree: true);
             }
             catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
             {
-                _logger.LogWarning("Couldn't stop '{Command}' (PID {Pid}): {Error}", ChildArgs[0], process.Id, ex.Message);
+                logger.LogWarning("Couldn't stop '{Command}' (PID {Pid}): {Error}", command, process.Id, ex.Message);
             }
         }
 

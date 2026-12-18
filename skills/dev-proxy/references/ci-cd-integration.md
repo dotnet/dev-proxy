@@ -35,7 +35,7 @@ Exit codes: when the command exits with a non-zero exit code, `devproxy run` exi
 
 On Windows, `devproxy run` resolves the command through `PATH` and `PATHEXT`, so `devproxy run -- npm test` runs `npm.cmd`. Batch files (`.cmd`, `.bat`) run through `cmd.exe`. Their arguments can't contain `^ & | < > % !` or `"`, because `cmd.exe` would interpret them; `devproxy run` exits with `2` instead. To use `cmd.exe` syntax, run it explicitly: `devproxy run -- cmd /d /c "npm test > out.txt"`.
 
-Clients that ignore proxy environment variables, or that don't read these certificate variables (for example Java or .NET on Linux without trusting the certificate), need their own configuration.
+Clients that ignore proxy environment variables, or that don't read these certificate variables, need their own configuration. For example, Java uses its own trust store, and .NET on macOS and Windows validates certificates against the native certificate store, so `HttpClient` fails TLS validation unless you trust the Dev Proxy certificate there or configure the client to trust it.
 
 ## GitHub Actions (Recommended)
 

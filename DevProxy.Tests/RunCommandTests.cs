@@ -129,6 +129,50 @@ public class RunCommandTests
     }
 
     [Fact]
+    public async Task WaitForChildAsync_WhenStopping_StopsCommandAndItsChildProcesses()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var startInfo = new System.Diagnostics.ProcessStartInfo("/bin/sh", ["-c", "sleep 60 & echo $!; wait"])
+        {
+            RedirectStandardOutput = true,
+            UseShellExecute = false,
+        };
+        using var process = System.Diagnostics.Process.Start(startInfo)!;
+        var grandchildPid = int.Parse((await process.StandardOutput.ReadLineAsync())!, System.Globalization.CultureInfo.InvariantCulture);
+        using var stopping = new CancellationTokenSource();
+
+        var wait = RunCommand.WaitForChildAsync(process, "sh", NullLogger.Instance, stopping.Token);
+        Assert.False(wait.IsCompleted);
+        await stopping.CancelAsync();
+        _ = await wait.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(process.HasExited);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (IsRunning(grandchildPid) && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(100);
+        }
+        Assert.False(IsRunning(grandchildPid));
+
+        static bool IsRunning(int pid)
+        {
+            using var ps = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ps", ["-o", "stat=", "-p", pid.ToString(System.Globalization.CultureInfo.InvariantCulture)])
+            {
+                RedirectStandardOutput = true,
+                UseShellExecute = false,
+            })!;
+            var state = ps.StandardOutput.ReadToEnd().Trim();
+            ps.WaitForExit();
+            // A killed process that hasn't been reaped yet shows as a zombie.
+            return state.Length > 0 && !state.StartsWith('Z');
+        }
+    }
+
+    [Fact]
     public void RunCommand_AcceptsSummaryOptions()
     {
         var rootOptions = DevProxyCommand.CreateRootOptions(new ProxyConfiguration(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(), isUnattended: false));
