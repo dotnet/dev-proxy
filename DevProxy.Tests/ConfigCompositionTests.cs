@@ -246,6 +246,53 @@ public sealed class ConfigCompositionTests : IDisposable
         Assert.Contains("watchPids", ex.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("json")]
+    [InlineData("yaml")]
+    public void IgnoresIncludedPluginsAndUrlsThatAreNull(string extension)
+    {
+        if (extension == "yaml")
+        {
+            _ = WriteFile("a/devproxyrc.yaml", "plugins:\nurlsToWatch:\n  - https://a.example/*\n");
+            _ = WriteFile("b/devproxyrc.yaml", $"plugins:\n  - name: LatencyPlugin\n    enabled: true\n    pluginPath: {PluginPath}\nurlsToWatch:\n");
+        }
+        else
+        {
+            _ = WriteFile("a/devproxyrc.json", """{ "plugins": null, "urlsToWatch": ["https://a.example/*"] }""");
+            _ = WriteFile("b/devproxyrc.json", $$"""{ "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{PluginPath}} }], "urlsToWatch": null }""");
+        }
+        var rootConfigFile = WriteFile("devproxyrc.json", $$"""
+            {
+              "include": ["a/devproxyrc.{{extension}}", "b/devproxyrc.{{extension}}"],
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{PluginPath}} }],
+              "urlsToWatch": ["https://root.example/*"]
+            }
+            """);
+
+        using var provider = BuildPlugins(rootConfigFile);
+
+        // the plugin from b has no URLs to watch, so it isn't loaded
+        var plugin = Assert.Single(provider.GetServices<IPlugin>());
+        Assert.True(Watches(plugin, "https://root.example/items"));
+        var globalUrls = provider.GetRequiredService<ISet<UrlToWatch>>();
+        Assert.Equal(2, globalUrls.Count);
+        Assert.Contains(globalUrls, u => u.Url.IsMatch("https://a.example/items"));
+    }
+
+    [Theory]
+    [InlineData("a/devproxyrc.json", """{ "plugins": [], "logLevel": null }""")]
+    [InlineData("a/devproxyrc.yaml", "plugins: []\nlogLevel:\n")]
+    public void FailsWhenIncludedConfigsSetANullAndANonNullValue(string firstPath, string firstConfig)
+    {
+        _ = WriteFile(firstPath, firstConfig);
+        _ = WriteFile("b/devproxyrc.json", """{ "plugins": [], "logLevel": "debug" }""");
+        var rootConfigFile = WriteFile("devproxyrc.json", $$"""{ "include": ["{{firstPath}}", "b/devproxyrc.json"] }""");
+
+        var ex = Assert.Throws<InvalidOperationException>(() => BuildConfiguration(rootConfigFile));
+
+        Assert.Contains("logLevel", ex.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TreatsEmptyJsonAndYamlArraysAsEqual()
     {
@@ -261,6 +308,8 @@ public sealed class ConfigCompositionTests : IDisposable
     [Theory]
     [InlineData("devproxyrc.json", """{ "include": [] }""")]
     [InlineData("devproxyrc.yaml", "include: []\n")]
+    [InlineData("devproxyrc.json", """{ "include": null }""")]
+    [InlineData("devproxyrc.yaml", "include:\n")]
     public void AcceptsEmptyIncludeList(string rootFileName, string rootConfig)
     {
         var rootConfigFile = WriteFile(rootFileName, rootConfig);
