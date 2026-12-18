@@ -299,7 +299,7 @@ public sealed class GenericRandomErrorPlugin(
         }
         e.ResponseState.HasBeenSet = true;
         Logger.LogRequest($"{error.StatusCode} {statusCode}", MessageType.Chaos, new LoggingContext(e.ProxySession));
-        runRecorder?.RecordFault(Name);
+        runRecorder?.RecordFault(Name, $"{error.StatusCode} {statusCode}", e.ProxySession.Request.OriginalUrl);
     }
 
     private void ValidateErrors()

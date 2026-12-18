@@ -22,6 +22,20 @@
       "type": "boolean",
       "default": false,
       "description": "Set to true to list requests that don't match any of the OpenAPI specs in the report."
+    },
+    "validateRequests": {
+      "type": "boolean",
+      "default": false,
+      "description": "Set to true to validate requests before they're forwarded or mocked, and report invalid requests as violations that count toward the run verdict."
+    },
+    "onInvalidRequest": {
+      "type": "string",
+      "enum": [
+        "report",
+        "reject"
+      ],
+      "default": "report",
+      "description": "What to do with requests that don't match the OpenAPI spec when validateRequests is true. report: report a violation and send the request as is. reject: also respond with the error that the spec documents (or 404, 405 or 400 when the spec documents none) instead of forwarding or mocking the request. In reject mode, put the plugin before mocking plugins."
     }
   },
   "anyOf": [

@@ -162,6 +162,8 @@ Plugin-specific override:
 | `installCert` | `true` (`false` when `CI` is set or started without a terminal) | `--install-cert` | Install and trust the root certificate |
 | — | off | `--detach` | Run in detached (background) mode |
 | — | `text` | `--output` | Output format: `text` or `json` |
+| `summary` | `false` | `--summary` | Summary mode: compact console output, full log in a file. See [Summary Mode](#summary-mode) |
+| — | new file in the Dev Proxy `logs` folder | `--log-file` | File for the full log in summary mode |
 | — | — | `--fail-on` | Exit with a non-zero code for these run verdicts: `violations`, `no-traffic`, `not-verified`. Repeat or comma-separate values |
 
 ## Run Verdict
@@ -187,8 +189,10 @@ Without `--fail-on`, the verdict doesn't change the exit code. In a pipeline, us
 With `--output json`, the summary is a JSONL record:
 
 ```json
-{"type":"summary","data":{"verdict":"violations","watchedRequests":4,"faults":1,"checks":2,"violations":2,"plugins":{"RateLimitingPlugin":{"faults":1,"checks":0,"violations":0},"RetryAfterPlugin":{"faults":0,"checks":2,"violations":2}},"exitCode":3},"timestamp":"2026-03-05T14:22:42.0000000Z"}
+{"type":"summary","data":{"verdict":"violations","watchedRequests":4,"faults":1,"checks":2,"violations":2,"plugins":{"RateLimitingPlugin":{"faults":1,"checks":0,"violations":0},"RetryAfterPlugin":{"faults":0,"checks":2,"violations":2}},"findings":[{"type":"fault","plugin":"RateLimitingPlugin","finding":"rate limit exceeded","count":1,"exampleUrl":"https://api.contoso.com/items"},{"type":"violation","plugin":"RetryAfterPlugin","finding":"retried before the Retry-After period","count":2,"exampleUrl":"https://api.contoso.com/items"}],"exitCode":3},"timestamp":"2026-03-05T14:22:42.0000000Z"}
 ```
+
+`findings` lists each distinct fault and violation, in the order they first occurred, with how many times it happened and the first URL (without its query string) as an example. `exampleUrl` is missing for findings that aren't about an HTTP request.
 
 `devproxy stop` includes the summary of each instance it stops in its output and exits with the summary's exit code. `GET /proxy/summary` returns the summary while Dev Proxy runs.
 
@@ -201,6 +205,31 @@ The same applies to an early retry whose request body takes more than 5 minutes 
 Dev Proxy starts tracking a `Retry-After` period only after it has written the whole throttled response. If your app reads `Retry-After` from the headers of a large injected `429` response, stops the download and retries right away, Dev Proxy counts the retry as another fault, not a violation, so the verdict can report a pass.
 
 `devproxy config validate` and startup warn about plugin orders that keep plugins from checking or reporting: `RetryAfterPlugin` that isn't the first enabled plugin, or a reporter before a plugin that produces a report.
+
+## Summary Mode
+
+By default, Dev Proxy logs every request to the console. For long runs, CI logs and coding agents, use `--summary` (or `"summary": true` in the config file) to keep the console short:
+
+- One startup line on stdout with the PID, proxy URL, API URL, config file and log file
+- Warnings and errors on stderr, except those about a single request. Each kind of message is shown once: messages that differ only in values like the URL count as repeats, and the first one is shown in full
+- When Dev Proxy stops, one line per distinct fault and violation, then the run summary
+
+```text
+Dev Proxy started (PID 4242). Proxy: http://127.0.0.1:8000, API: http://127.0.0.1:8897, config: /work/.devproxy/devproxyrc.json, full log: /home/me/.config/dev-proxy/logs/devproxy-4242-20260305-142201.log
+fault GenericRandomErrorPlugin: 429 TooManyRequests (12x), e.g. https://api.contoso.com/items
+violation RetryAfterPlugin: retried before the Retry-After period (2x), e.g. https://api.contoso.com/items
+3 repeated warning(s) and error(s) not shown. See the full log in /home/me/.config/dev-proxy/logs/devproxy-4242-20260305-142201.log
+```
+
+The run summary follows these lines. The full log, with every request, is written to a new file in the Dev Proxy `logs` folder, in the same format as the console in normal mode and with full timestamps. Dev Proxy keeps the 10 newest log files from the last 7 days. Use `--log-file <path>` to write it to a file of your choice; `--log-file` works only in summary mode. `devproxy status` shows the log file and `devproxy logs` reads it.
+
+Summary mode works with both output formats. With `--output json`, every line is a JSONL record in the same envelope as normal JSON output, and the log file contains the full JSONL log. Summary mode adds a `startup` record:
+
+```json
+{"type":"startup","data":{"pid":4242,"proxyUrl":"http://127.0.0.1:8000","apiUrl":"http://127.0.0.1:8897","configFile":"/work/.devproxy/devproxyrc.json","logFile":"/home/me/.config/dev-proxy/logs/devproxy-4242-20260305-142201.log"},"timestamp":"2026-03-05T14:22:01.0000000Z"}
+```
+
+Findings are in the `findings` array of the `summary` record. Summary mode doesn't apply to `--detach`, which already writes the log to a file and prints only the startup details.
 
 ## API Authentication and Binding
 

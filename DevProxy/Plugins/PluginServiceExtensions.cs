@@ -148,7 +148,8 @@ static class PluginServiceExtensions
                     services,
                     logger,
                     options.IsStdioMode);
-                enabledPlugins.Add(new(pluginIndex, pluginRef.Name, FindPluginType(assembly, pluginRef.Name)));
+                var pluginConfiguration = pluginRef.ConfigSection is null ? null : configuration.GetSection(pluginRef.ConfigSection);
+                enabledPlugins.Add(new(pluginIndex, pluginRef.Name, FindPluginType(assembly, pluginRef.Name), pluginConfiguration));
             }
             catch (Exception ex)
             {

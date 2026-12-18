@@ -60,6 +60,8 @@ sealed class DevProxyCommand : RootCommand
     internal const string DiscoverOptionName = "--discover";
     internal const string EnvOptionName = "--env";
     internal const string OutputOptionName = "--output";
+    internal const string SummaryOptionName = "--summary";
+    internal const string LogFileOptionName = "--log-file";
     internal const string DetachedOptionName = "--detach";
     internal const string InternalDaemonOptionName = "--_internal-daemon";
     internal const string InternalUnattendedOptionName = "--_internal-unattended";
@@ -810,6 +812,20 @@ sealed class DevProxyCommand : RootCommand
 
         ConfigureFromOptions(parseResult);
 
+        if (parseResult.GetValueOrDefault<string?>(LogFileOptionName) is not null &&
+            !SummaryOutput.Shared.Enabled)
+        {
+            _logger.LogError("{LogFileError}", IsInternalDaemon
+                ? $"{LogFileOptionName} can't be used with {DetachedOptionName}. Dev Proxy running in the background always writes its log to a file. To see it, use 'devproxy logs'."
+                : $"{LogFileOptionName} works only in summary mode. Add {SummaryOptionName} or set summary to true in the configuration file.");
+            return 2;
+        }
+        if (SummaryOutput.Shared.LogFileError is { } logFileError)
+        {
+            _logger.LogError("{LogFileError}", logFileError);
+            return 1;
+        }
+
         var invalidPort = GetInvalidConfigPortMessage(_proxyConfiguration.Port, _proxyConfiguration.ApiPort);
         if (invalidPort is not null)
         {
@@ -899,6 +915,7 @@ sealed class DevProxyCommand : RootCommand
 
             _runRecorder.MarkStarted(_proxyConfiguration.Output);
             await WriteInstanceStateAsync(address);
+            LogSummaryStartup(address);
             // Hotkeys write directly to the console, so release them after startup logging is complete.
             _app.Services.GetRequiredService<InteractiveConsoleService>().CompleteStartupMessages();
 
@@ -1221,6 +1238,30 @@ sealed class DevProxyCommand : RootCommand
             }
         });
 
+        var summaryOption = new Option<bool?>(SummaryOptionName)
+        {
+            Description = "Show only a startup line, warnings and errors (each distinct message once), and a summary of the run with one line per fault and violation. Writes the full log to a file"
+        };
+
+        var logFileOption = new Option<string?>(LogFileOptionName)
+        {
+            Description = $"Path of the file to write the full log to in summary mode. Default: a new file in {State.StateManager.GetLogsFolder()}",
+            HelpName = "path"
+        };
+        logFileOption.Validators.Add(input =>
+        {
+            if (input.Tokens.Count == 0 || string.IsNullOrWhiteSpace(input.Tokens[0].Value))
+            {
+                input.AddError("The log file path is missing. Specify a file.");
+                return;
+            }
+
+            if (Directory.Exists(Path.GetFullPath(input.Tokens[0].Value)))
+            {
+                input.AddError($"The log file path '{input.Tokens[0].Value}' points to a folder. Specify a file.");
+            }
+        });
+
         var detachedOption = new Option<bool?>(DetachedOptionName, "-d")
         {
             Description = "Run Dev Proxy in the background"
@@ -1258,6 +1299,7 @@ sealed class DevProxyCommand : RootCommand
             internalDaemonOption,
             internalUnattendedOption,
             ipAddressOption,
+            logFileOption,
             logLevelOption,
             noColorOption,
             noFirstRunOption,
@@ -1266,6 +1308,7 @@ sealed class DevProxyCommand : RootCommand
             portOption,
             recordOption,
             reportDirOption,
+            summaryOption,
             timeoutOption,
             urlsToWatchOption,
             watchPidsOption,
@@ -1572,6 +1615,24 @@ sealed class DevProxyCommand : RootCommand
         session?.YieldedToOtherOwner != true &&
         (_proxyConfiguration.AsSystemProxy || session?.HasRegistration == true);
 
+    // In summary mode, this is the only line on the console when the proxy starts.
+    private void LogSummaryStartup(string apiUrl)
+    {
+        if (!SummaryOutput.Shared.Enabled || SummaryOutput.Shared.LogFilePath is not { } logFile)
+        {
+            return;
+        }
+
+        var startupInfo = new SummaryStartupInfo(
+            Environment.ProcessId,
+            SystemProxyAddress.ToHttpAuthority(_proxyConfiguration.IPAddress, _proxyConfiguration.Port),
+            apiUrl,
+            _proxyConfiguration.ConfigFile,
+            logFile);
+        SummaryOutput.Shared.WriteStartup(startupInfo);
+        _logger.Log(LogLevel.Information, LogEvents.SummaryStartup, startupInfo, null, static (info, _) => info.ToString());
+    }
+
     private async Task WriteInstanceStateAsync(string apiUrl)
     {
         // The proxy engine publishes its actually-bound port back to the shared
@@ -1588,7 +1649,7 @@ sealed class DevProxyCommand : RootCommand
             Pid = Environment.ProcessId,
             ApiUrl = apiUrl,
             ProxyUrl = SystemProxyAddress.ToHttpAuthority(_proxyConfiguration.IPAddress, _proxyConfiguration.Port),
-            LogFile = IsInternalDaemon ? DetachedLogFilePath : string.Empty,
+            LogFile = IsInternalDaemon ? DetachedLogFilePath : SummaryOutput.Shared.LogFilePath ?? string.Empty,
             StartedAt = DateTimeOffset.UtcNow,
             ProcessStartTime = StateManager.GetCurrentProcessStartTime(),
             ConfigFile = _proxyConfiguration.ConfigFile,

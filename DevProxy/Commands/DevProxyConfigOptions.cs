@@ -20,6 +20,8 @@ sealed class DevProxyConfigOptions : RootCommand
     public bool IsStdioMode => _parseResult?.CommandResult.Command.Name == "stdio";
     public bool IsRunMode { get; private set; }
     public OutputFormat? Output => _parseResult?.GetValueOrDefault<OutputFormat?>(DevProxyCommand.OutputOptionName);
+    public bool? Summary => _parseResult?.GetValueOrDefault<bool?>(DevProxyCommand.SummaryOptionName);
+    public string? LogFile => _parseResult?.GetValueOrDefault<string?>(DevProxyCommand.LogFileOptionName);
     public LogLevel? LogLevel => _parseResult?.GetValueOrDefault<LogLevel?>(DevProxyCommand.LogLevelOptionName);
 
     public Dictionary<string, string>? Env => ParseEnv(_parseResult?.GetValueOrDefault<string[]?>(DevProxyCommand.EnvOptionName));
@@ -193,6 +195,9 @@ sealed class DevProxyConfigOptions : RootCommand
             Arity = ArgumentArity.Zero
         };
 
+        var summaryOption = new Option<bool?>(DevProxyCommand.SummaryOptionName);
+        var logFileOption = new Option<string?>(DevProxyCommand.LogFileOptionName);
+
         var envOption = new Option<string[]?>(DevProxyCommand.EnvOptionName, "-e")
         {
             AllowMultipleArgumentsPerToken = true,
@@ -212,7 +217,9 @@ sealed class DevProxyConfigOptions : RootCommand
             outputOption,
             discoverOption,
             envOption,
-            noColorOption
+            noColorOption,
+            summaryOption,
+            logFileOption
         };
         this.AddOptions(options.OrderByName());
 
