@@ -96,7 +96,24 @@ static class ILoggingBuilderExtensions
                 // Only show plugin messages when no global options are set
                 .AddFilter("DevProxy.Plugins.*", level =>
                     level >= configuredLogLevel &&
-                    !DevProxyCommand.HasGlobalOptions)
+                    !DevProxyCommand.HasGlobalOptions);
+
+            // Dev Proxy running in the background already writes its log to a file
+            // and its launcher prints only a few lines, so summary mode doesn't apply.
+            var summary = !DevProxyCommand.IsInternalDaemon &&
+                !DevProxyCommand.HasGlobalOptions &&
+                (options.Summary ?? configuration.GetValue("summary", false));
+            if (summary)
+            {
+                builder.AddSummaryOutput(SummaryOutput.Shared, options.LogFile, configuredOutput, showSkipMessages);
+                _ = builder
+                    .AddRequestLogger()
+                    .SetMinimumLevel(configuredLogLevel);
+                return builder;
+            }
+
+            SummaryOutput.Shared.Disable();
+            _ = builder
                 .AddConsole(consoleOptions =>
                     {
                         consoleOptions.FormatterName = formatterName;
@@ -170,5 +187,57 @@ static class ILoggingBuilderExtensions
             .SetMinimumLevel(pipelineLogLevel);
 
         return builder;
+    }
+
+    /// <summary>
+    /// Replaces the console log with summary-mode output: the full log goes to a file
+    /// and the console shows only the startup line and distinct warnings and errors.
+    /// </summary>
+    internal static void AddSummaryOutput(
+        this ILoggingBuilder builder,
+        SummaryOutput summaryOutput,
+        string? logFile,
+        OutputFormat output,
+        bool showSkipMessages)
+    {
+        summaryOutput.Enable(logFile, output, System.Console.Out);
+
+        // The host registers the console logger by default; summary mode replaces it.
+        foreach (var descriptor in builder.Services
+            .Where(d => d.ServiceType == typeof(ILoggerProvider) && d.ImplementationType == typeof(ConsoleLoggerProvider))
+            .ToArray())
+        {
+            _ = builder.Services.Remove(descriptor);
+        }
+
+        var json = output == OutputFormat.Json;
+        // Same format as the console in normal mode, with full timestamps like the log
+        // of Dev Proxy running in the background.
+        var fileFormatterOptions = Options.Options.Create(new ProxyConsoleFormatterOptions
+        {
+            IncludeScopes = true,
+            ShowSkipMessages = showSkipMessages,
+            ShowTimestamps = true,
+            IncludeFullTimestamps = true
+        });
+        var consoleFormatterOptions = Options.Options.Create(new ProxyConsoleFormatterOptions
+        {
+            IncludeScopes = true,
+            ShowSkipMessages = showSkipMessages,
+            ShowTimestamps = false,
+            PlainOutput = true
+        });
+        ConsoleFormatter fileFormatter = json
+            ? new JsonConsoleFormatter(fileFormatterOptions)
+            : new ProxyConsoleFormatter(fileFormatterOptions);
+        ConsoleFormatter consoleFormatter = json
+            ? new JsonConsoleFormatter(consoleFormatterOptions)
+            : new ProxyConsoleFormatter(consoleFormatterOptions);
+
+#pragma warning disable CA2000 // Dispose objects before losing scope - DI container manages lifetime
+        _ = builder.Services
+            .AddSingleton<ILoggerProvider>(new SummaryFileLoggerProvider(summaryOutput, fileFormatter))
+            .AddSingleton<ILoggerProvider>(new SummaryConsoleLoggerProvider(summaryOutput, consoleFormatter, System.Console.Error));
+#pragma warning restore CA2000
     }
 }

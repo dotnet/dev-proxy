@@ -87,9 +87,9 @@ public abstract class MutableHttpMessage : IHttpMessage
                 {
                     return Encoding.GetEncoding(charset);
                 }
-                catch (ArgumentException)
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
                 {
-                    // Unknown charset: fall back to UTF-8.
+                    // Unknown or unsupported charset (e.g. utf-7): fall back to UTF-8.
                 }
             }
         }

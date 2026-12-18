@@ -142,6 +142,11 @@
       ],
       "description": "Output format. Use 'text' for readable console output (default), or 'json' for structured JSON Lines output suitable for LLMs and agents."
     },
+    "summary": {
+      "type": "boolean",
+      "default": false,
+      "description": "Summary mode. When true, the console shows only a startup line, distinct warnings and errors, and a summary of the run with one line per fault and violation. The full log goes to a file. Works with both text and json output."
+    },
     "newVersionNotification": {
       "type": "string",
       "enum": [
