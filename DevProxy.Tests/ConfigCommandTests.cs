@@ -224,6 +224,7 @@ public sealed class ConfigCommandTests : IDisposable
     [InlineData("quote\"folder/devproxyrc.json", "'quote\"folder/devproxyrc.json'")]
     [InlineData("it's/devproxyrc.json", "'it'\\''s/devproxyrc.json'")]
     [InlineData("~/devproxyrc.json", "'~/devproxyrc.json'")]
+    [InlineData(@"back\slash/devproxyrc.json", @"'back\slash/devproxyrc.json'")]
     public void ToDisplayPath_NonWindows_UsesPosixSingleQuotes(string path, string expected) =>
         Assert.Equal(expected, ConfigCommand.ToDisplayPath(path, isWindows: false));
 

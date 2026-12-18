@@ -683,7 +683,8 @@ sealed class ConfigCommand : Command
     // so that commands that include them can be copied and run as-is
     internal static string ToDisplayPath(string path, bool isWindows)
     {
-        var displayPath = path.Replace('\\', '/');
+        // Backslashes separate folders only on Windows; elsewhere they're part of a name
+        var displayPath = isWindows ? path.Replace('\\', '/') : path;
         if (displayPath.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' or '/' or ':' or '+' or '@' or ',' or '='))
         {
             return displayPath;
