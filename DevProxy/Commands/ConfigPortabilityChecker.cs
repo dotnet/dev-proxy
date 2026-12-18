@@ -338,12 +338,21 @@ static partial class ConfigPortabilityChecker
     /// </summary>
     private static bool CheckLinkTarget(CheckContext context, string settingPath, string value, string fullPath, PathKind kind)
     {
-        var (resolvedProjectRoot, _, _) = ResolveLinks(context.ProjectRoot, null);
-        var (resolvedPath, isBroken, absoluteLink) = ResolveLinks(fullPath, resolvedProjectRoot);
+        var resolvedProjectRoot = ResolveLinks(context.ProjectRoot, null).Path;
+        var (resolvedPath, isBroken, absoluteLink, escapingLink, _) = ResolveLinks(fullPath, resolvedProjectRoot);
         if (isBroken)
         {
             context.AddMachineDependent(settingPath,
                 $"'{value}' goes through a symbolic link to '{resolvedPath}', which doesn't exist. Add the {(kind == PathKind.Folder ? "folder" : "file")} to the project or update the path");
+            return false;
+        }
+
+        // a copied project breaks even when the chain comes back into the project,
+        // because the target outside the project isn't copied
+        if (escapingLink is { } escape)
+        {
+            context.AddMachineDependent(settingPath,
+                $"'{value}' goes through symbolic link '{escape.Link}' to '{escape.Target}', outside the project folder '{context.ProjectRoot}'. Move the target into the project");
             return false;
         }
 
@@ -372,18 +381,24 @@ static partial class ConfigPortabilityChecker
     /// <summary>
     /// Resolves symbolic links in every segment of the path. Segments after
     /// the first one that doesn't exist are appended as-is. Also returns the
-    /// first link in <paramref name="projectRoot"/> that has an absolute target.
+    /// first link in <paramref name="projectRoot"/> that has an absolute target,
+    /// the first link in <paramref name="projectRoot"/> whose target is outside
+    /// it, and the location of the last entry in the path before following it.
+    /// Links outside <paramref name="projectRoot"/>, like system links, aren't evaluated.
     /// </summary>
-    private static (string Path, bool IsBroken, string? AbsoluteLink) ResolveLinks(string fullPath, string? projectRoot, int depth = 0)
+    private static (string Path, bool IsBroken, string? AbsoluteLink, (string Link, string Target)? EscapingLink, string Location) ResolveLinks(
+        string fullPath, string? projectRoot, int depth = 0)
     {
         var root = Path.GetPathRoot(fullPath);
         // the limit stops link cycles, like the OS does
         if (string.IsNullOrEmpty(root) || depth > MaxSymbolicLinkDepth)
         {
-            return (fullPath, depth > MaxSymbolicLinkDepth, null);
+            return (fullPath, depth > MaxSymbolicLinkDepth, null, null, fullPath);
         }
 
         string? absoluteLink = null;
+        (string Link, string Target)? escapingLink = null;
+        var location = root;
 
         var segments = fullPath[root.Length..].Split(
             [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
@@ -402,12 +417,14 @@ static partial class ConfigPortabilityChecker
             }
 
             var candidate = Path.Combine(current, segments[i]);
+            location = candidate;
             var info = new FileInfo(candidate);
             if (info.LinkTarget is null)
             {
                 if (!info.Exists && !Directory.Exists(candidate))
                 {
-                    return (Path.Combine([candidate, .. segments[(i + 1)..]]), false, absoluteLink);
+                    var missingPath = Path.Combine([candidate, .. segments[(i + 1)..]]);
+                    return (missingPath, false, absoluteLink, escapingLink, missingPath);
                 }
 
                 current = candidate;
@@ -425,17 +442,24 @@ static partial class ConfigPortabilityChecker
             var linkTarget = OperatingSystem.IsWindows()
                 ? Path.GetFullPath(info.LinkTarget, current)
                 : Path.Combine(current, info.LinkTarget);
-            var (targetPath, isBroken, nestedAbsoluteLink) = ResolveLinks(linkTarget, projectRoot, depth + 1);
+            var (targetPath, isBroken, nestedAbsoluteLink, nestedEscapingLink, targetLocation) = ResolveLinks(linkTarget, projectRoot, depth + 1);
             absoluteLink ??= nestedAbsoluteLink;
+            if (escapingLink is null && projectRoot is not null &&
+                IsInFolder(candidate, projectRoot) && !IsInFolder(targetLocation, projectRoot))
+            {
+                escapingLink = (candidate, targetLocation);
+            }
+            escapingLink ??= nestedEscapingLink;
             if (isBroken || (!File.Exists(targetPath) && !Directory.Exists(targetPath)))
             {
-                return (Path.Combine([targetPath, .. segments[(i + 1)..]]), true, absoluteLink);
+                var brokenPath = Path.Combine([targetPath, .. segments[(i + 1)..]]);
+                return (brokenPath, true, absoluteLink, escapingLink, brokenPath);
             }
 
             current = targetPath;
         }
 
-        return (current, false, absoluteLink);
+        return (current, false, absoluteLink, escapingLink, location);
     }
 
     private static (string Name, string Reason)? GetInvalidWindowsName(string relativePath)
