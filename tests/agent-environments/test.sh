@@ -79,6 +79,15 @@ docker cp "$recipes/.devproxy" "$container:$workdir/"
 docker cp "$recipes/verify.sh" "$container:$workdir/"
 docker exec "$container" bash -c "chown -R $user $workdir"
 
+if [[ "$recipe" == devcontainer ]]; then
+  # The Feature trusts its certificate when the container is created, before
+  # the baseline below, so check that trustCertificate: false prevented it
+  if docker exec "$container" test -e /usr/local/share/ca-certificates/devproxy-ca.crt; then
+    echo "The Feature trusted the Dev Proxy certificate" >&2
+    exit 1
+  fi
+fi
+
 machine_state='sha256sum /etc/ssl/certs/ca-certificates.crt; ls /usr/local/share/ca-certificates; cat /etc/environment 2>/dev/null; ls /etc/profile.d'
 baseline=$(docker exec "$container" bash -c "$machine_state")
 
@@ -121,7 +130,13 @@ if [[ "$(docker exec "$container" bash -c "$machine_state")" != "$baseline" ]]; 
   exit 1
 fi
 
-if docker exec "$container" bash -c 'for p in /proc/[0-9]*; do readlink "$p/exe"; done 2>/dev/null' | grep -q devproxy; then
+# Unreadable or vanished /proc entries are skipped, so they can't end the scan
+processes=$(docker exec "$container" bash -c 'for p in /proc/[0-9]*; do readlink "$p/exe" 2>/dev/null || true; done')
+if [[ -z "$processes" ]]; then
+  echo "Couldn't list the container's processes" >&2
+  exit 1
+fi
+if [[ "$processes" == *devproxy* ]]; then
   echo "Dev Proxy is still running" >&2
   exit 1
 fi

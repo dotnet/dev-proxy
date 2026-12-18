@@ -166,19 +166,28 @@ The setup script adds `~/devproxy` to `PATH` in your shell profile. Installation
 
 ## Dev Proxy Versions Before v4.2.0
 
-`devproxy run` is available from Dev Proxy v4.2.0. With v4.1, start Dev Proxy in the background, export its certificate without trusting it and set the variables for the command yourself:
+`devproxy run` is available from Dev Proxy v4.2.0. With v4.1, use a script that starts Dev Proxy in the background on a free port, exports its certificate without trusting it, sets the variables for the command and stops only the instance it started:
 
 ```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
 devproxy cert export --file /tmp/dev-proxy-ca.pem
-devproxy -c .devproxy/agent-check/devproxyrc.json --detach --as-system-proxy false --install-cert false --port 8000
-HTTPS_PROXY=http://127.0.0.1:8000 CURL_CA_BUNDLE=/tmp/dev-proxy-ca.pem \
+started=$(devproxy -c .devproxy/agent-check/devproxyrc.json --detach --output json \
+  --as-system-proxy false --install-cert false --port 0 --api-port 0 | grep '"type":"result"')
+pid=$(sed -E 's/.*"pid":([0-9]+).*/\1/' <<<"$started")
+proxy_url=$(sed -E 's/.*"proxyUrl":"([^"]+)".*/\1/' <<<"$started")
+trap 'devproxy stop --pid "$pid"' EXIT
+
+HTTPS_PROXY=$proxy_url CURL_CA_BUNDLE=/tmp/dev-proxy-ca.pem \
   curl -sS https://api.contoso.com/dev-proxy-check | grep -q '"devProxy": "mocked"' && echo "Dev Proxy is ready"
-devproxy stop
 ```
+
+If Dev Proxy doesn't start, the script exits before it sets the trap.
 
 For Node.js apps, set `NODE_EXTRA_CA_CERTS` to the exported certificate and `NODE_USE_ENV_PROXY=1` (Node.js 24 or later) instead of `CURL_CA_BUNDLE`.
 
 ## Limitations
 
-- **Unmocked requests:** Dev Proxy connects to upstream hosts directly and doesn't use the sandbox's `HTTPS_PROXY`. In sandboxes that send all outbound traffic through their own proxy, requests that Dev Proxy doesn't mock fail under `devproxy run`. Mock every API the command calls, or add the hosts that must reach the network to `NO_PROXY` before `devproxy run`. `devproxy run` keeps the existing `NO_PROXY` entries. Support for chaining to an upstream proxy is tracked in [#2268](https://github.com/dotnet/dev-proxy/issues/2268).
+- **Unmocked requests:** Dev Proxy connects to upstream hosts directly and doesn't use the sandbox's `HTTPS_PROXY`. In sandboxes that send all outbound traffic through their own proxy, requests that Dev Proxy doesn't mock fail under `devproxy run`. Mock every API the command calls, or run commands that need the network outside `devproxy run`, so they keep the sandbox's proxy settings. Adding a host to `NO_PROXY` before `devproxy run` only helps when the sandbox allows direct connections to it, because the command then bypasses both Dev Proxy and the sandbox's proxy. Support for chaining to an upstream proxy is tracked in [#2268](https://github.com/dotnet/dev-proxy/issues/2268).
 - **Clients that ignore proxy variables:** see [`devproxy run`](ci-cd-integration.md#run-a-command-through-dev-proxy-devproxy-run) for the variables it sets and the clients that need their own configuration.
