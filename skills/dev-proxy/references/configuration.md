@@ -369,6 +369,7 @@ You can run multiple detached instances simultaneously when using `--as-system-p
 | `devproxy config new` | Create new config file |
 | `devproxy config new myconfig` | Create named config file |
 | `devproxy config get <id>` | Download preset from gallery |
+| `devproxy config get <id> --dir .devproxy` | Download preset from gallery into the project (versions later than v4.2.0) |
 | `devproxy cert ensure` | Ensure SSL cert exists and is trusted |
 | `devproxy cert export` | Write the root certificate to a file (PEM, CRT, or DER; versions later than v4.0.0) |
 | `devproxy jwt create` | Create a JWT for testing |
