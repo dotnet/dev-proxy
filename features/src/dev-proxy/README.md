@@ -65,6 +65,10 @@ devproxy --config-file .devproxy/devproxyrc.json
 HTTPS_PROXY=http://127.0.0.1:8000 npm start
 ```
 
+## Using Dev Proxy with coding agents
+
+When a coding agent works in the container, set `trustCertificate` to `false` and route the agent's commands with `devproxy run -- <command>`, which trusts the certificate only for that command. For recipes for dev containers, GitHub Copilot cloud agent, OpenAI Codex and Claude Code, see [Set Up Dev Proxy in Coding-Agent Environments](https://github.com/dotnet/dev-proxy/blob/main/skills/dev-proxy/references/agent-environments.md).
+
 ## Not installing the Dev Proxy Toolkit
 
 The Feature adds the [Dev Proxy Toolkit](https://marketplace.visualstudio.com/items?itemName=garrytrinder.dev-proxy-toolkit) VS Code extension. To skip it, exclude it in your `devcontainer.json`:
