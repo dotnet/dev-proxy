@@ -64,12 +64,45 @@ static partial class ConfigPortabilityChecker
             "preferredBrowserPath"
         };
 
+    /// <summary>
+    /// Input files that plugins read from a default path, relative to the
+    /// configuration file, when the setting is omitted. <c>IsUsed</c> returns
+    /// whether the plugin reads the file with its configuration section,
+    /// which is null when the plugin has no configSection.
+    /// </summary>
+    internal static readonly IReadOnlyDictionary<string, PluginDefaultInputFile> PluginDefaultInputFiles =
+        new Dictionary<string, PluginDefaultInputFile>(StringComparer.Ordinal)
+        {
+            ["CrudApiPlugin"] = new("apiFile", "api.json", AlwaysUsed),
+            ["EntraMockResponsePlugin"] = new("mocksFile", "mocks.json", AreMocksEnabled),
+            ["GenericRandomErrorPlugin"] = new("errorsFile", "errors.json", AlwaysUsed),
+            ["GraphMockResponsePlugin"] = new("mocksFile", "mocks.json", AreMocksEnabled),
+            ["LanguageModelRateLimitingPlugin"] = new("customResponseFile", "token-limit-response.json", IsCustomResponseEnabled),
+            ["MockRequestPlugin"] = new("mockFile", "mock-request.json", AlwaysUsed),
+            ["MockResponsePlugin"] = new("mocksFile", "mocks.json", AreMocksEnabled),
+            ["MockStdioResponsePlugin"] = new("mocksFile", "stdio-mocks.json", AreMocksEnabled),
+            ["RateLimitingPlugin"] = new("customResponseFile", "rate-limit-response.json", IsCustomResponseEnabled),
+            ["RewritePlugin"] = new("rewritesFile", "rewrites.json", AlwaysUsed),
+            ["WebSocketMockResponsePlugin"] = new("mocksFile", "websocket-mocks.json", AreMocksEnabled)
+        };
+
+    internal sealed record PluginDefaultInputFile(string Setting, string DefaultValue, Func<IConfigurationSection?, bool> IsUsed);
+
+    private static bool AlwaysUsed(IConfigurationSection? section) => true;
+
+    // --no-mocks and similar options can also disable mocks, but only when starting Dev Proxy
+    private static bool AreMocksEnabled(IConfigurationSection? section) =>
+        !bool.TryParse(section?["noMocks"], out var noMocks) || !noMocks;
+
+    private static bool IsCustomResponseEnabled(IConfigurationSection? section) =>
+        string.Equals(section?["whenLimitExceeded"], "Custom", StringComparison.OrdinalIgnoreCase);
+
     private static readonly string[] npmDependencySections = ["dependencies", "devDependencies", "optionalDependencies"];
 
     internal static void Check(
         string configFile,
         IConfiguration configuration,
-        IEnumerable<(int Index, string? PluginPath, string? ConfigSection)> enabledPlugins,
+        IEnumerable<(int Index, string? Name, string? PluginPath, string? ConfigSection)> enabledPlugins,
         bool portable,
         List<ConfigCommand.ValidationMessage> errors,
         List<ConfigCommand.ValidationMessage> warnings)
@@ -85,10 +118,11 @@ static partial class ConfigPortabilityChecker
         CheckMachineSettings(context, configuration);
 
         var configSections = new List<string>();
-        foreach (var (index, pluginPath, configSectionName) in enabledPlugins)
+        foreach (var (index, name, pluginPath, configSectionName) in enabledPlugins)
         {
             // a missing plugin assembly is already reported as an error
             CheckPath(context, $"plugins[{index}].pluginPath", pluginPath, PathKind.Output);
+            CheckDefaultInputFile(context, index, name, configSectionName, configuration);
 
             if (string.IsNullOrWhiteSpace(configSectionName) ||
                 configSections.Contains(configSectionName, StringComparer.OrdinalIgnoreCase))
@@ -130,6 +164,29 @@ static partial class ConfigPortabilityChecker
         }
 
         return configFolder;
+    }
+
+    private static void CheckDefaultInputFile(CheckContext context, int index, string? pluginName, string? configSectionName, IConfiguration configuration)
+    {
+        if (pluginName is null || !PluginDefaultInputFiles.TryGetValue(pluginName, out var input))
+        {
+            return;
+        }
+
+        var section = string.IsNullOrWhiteSpace(configSectionName) ? null : configuration.GetSection(configSectionName);
+        // a configured path is checked with the other plugin settings
+        if (section?[input.Setting] is not null || !input.IsUsed(section))
+        {
+            return;
+        }
+
+        var fullPath = Path.GetFullPath(input.DefaultValue, context.ConfigFolder);
+        if (!File.Exists(fullPath))
+        {
+            var settingPath = section is null ? $"plugins[{index}]" : $"{configSectionName!.Replace(':', '.')}.{input.Setting}";
+            context.AddMachineDependent(settingPath,
+                $"{pluginName} reads '{input.DefaultValue}' by default, but file '{fullPath}' not found. Add it to the project or set '{input.Setting}' in the plugin's configuration section");
+        }
     }
 
     private static void CheckPluginSection(CheckContext context, string configSectionName, IConfigurationSection section)

@@ -615,6 +615,37 @@ public sealed class ConfigValidateTests : IDisposable
         Assert.Equal(!OperatingSystem.IsWindows(), messages.Any(m => m.Contains("not found", StringComparison.Ordinal)));
     }
 
+    [Theory]
+    [InlineData("MockResponsePlugin", null, "plugins[0]")]
+    [InlineData("MockResponsePlugin", """{ "noMocks": false }""", "mySection.mocksFile")]
+    [InlineData("RateLimitingPlugin", """{ "whenLimitExceeded": "Custom" }""", "mySection.customResponseFile")]
+    public async Task ReportsMissingDefaultInputFile(string pluginName, string? section, string expectedPath)
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync(GetDefaultInputConfig(pluginName, section), portable: true);
+
+        Assert.Equal(2, exitCode);
+        Assert.Equal([expectedPath], GetPaths(result, "errors"));
+    }
+
+    [Theory]
+    [InlineData("MockResponsePlugin", """{ "noMocks": true }""", null)]
+    [InlineData("RateLimitingPlugin", """{ "whenLimitExceeded": "Throttle" }""", null)]
+    [InlineData("RateLimitingPlugin", null, null)]
+    [InlineData("MockResponsePlugin", null, "mocks.json")]
+    [InlineData("MockResponsePlugin", """{ "mocksFile": "my-mocks.json" }""", "my-mocks.json")]
+    public async Task AcceptsUnusedOrExistingDefaultInputFile(string pluginName, string? section, string? existingFile)
+    {
+        if (existingFile is not null)
+        {
+            await WriteFileAsync(Path.Combine(_tempDir, existingFile), """{ "mocks": [] }""");
+        }
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync(GetDefaultInputConfig(pluginName, section), portable: true);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+    }
+
     [Fact]
     public async Task AcceptsPortablePaths()
     {
@@ -817,6 +848,24 @@ public sealed class ConfigValidateTests : IDisposable
         }
         _ = Directory.CreateDirectory(Path.Combine(target, ".git"));
     }
+
+    private static string GetDefaultInputConfig(string pluginName, string? section) =>
+        section is null
+            ? $$"""
+                {
+                  "requiredVersion": ">=0.0.1",
+                  "plugins": [{ "name": "{{pluginName}}", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+                  "urlsToWatch": ["https://api.example.com/*"]
+                }
+                """
+            : $$"""
+                {
+                  "requiredVersion": ">=0.0.1",
+                  "plugins": [{ "name": "{{pluginName}}", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "mySection" }],
+                  "urlsToWatch": ["https://api.example.com/*"],
+                  "mySection": {{section}}
+                }
+                """;
 
     private static Task WriteFileAsync(string path, string contents) =>
         File.WriteAllTextAsync(path.EnsureFolder(), contents);

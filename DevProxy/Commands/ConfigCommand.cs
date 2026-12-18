@@ -792,7 +792,7 @@ sealed class ConfigCommand : Command
             {
                 var enabledPlugins = (pluginEntries ?? [])
                     .Where(p => p.Enabled && p.Error is null)
-                    .Select(p => (p.Index, p.PluginPath, p.ConfigSection));
+                    .Select(p => (p.Index, p.Name, p.PluginPath, p.ConfigSection));
                 ConfigPortabilityChecker.Check(resolvedConfigFile, configuration, enabledPlugins, portable, errors, warnings);
             }
         }

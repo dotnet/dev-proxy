@@ -4,6 +4,7 @@
 
 using DevProxy.Abstractions.Plugins;
 using DevProxy.Plugins.Behavior;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using Xunit;
@@ -121,6 +122,37 @@ public class PluginSchemaConsistencyTests(ITestOutputHelper output)
     }
 
     private static readonly string[] PathSettingSuffixes = ["File", "Files", "Path", "Folder"];
+
+    [Fact]
+    public void PortabilityChecker_KnowsAllPluginDefaultInputFiles()
+    {
+        var expected = new Dictionary<string, (string Setting, string DefaultValue)>(StringComparer.Ordinal);
+        foreach (var plugin in typeof(LatencyPlugin).Assembly.GetTypes()
+            .Where(t => t.IsPublic && t.IsClass && !t.IsAbstract && typeof(IPlugin).IsAssignableFrom(t)))
+        {
+            var configurationType = GetConfigurationType(plugin);
+            if (configurationType?.GetConstructor(Type.EmptyTypes) is null)
+            {
+                continue;
+            }
+
+            var configuration = Activator.CreateInstance(configurationType);
+            foreach (var property in configurationType.GetProperties()
+                .Where(p => p.PropertyType == typeof(string) && p.CanWrite && p.Name.EndsWith("File", StringComparison.Ordinal)))
+            {
+                if (property.GetValue(configuration) is string { Length: > 0 } defaultValue)
+                {
+                    expected.Add(plugin.Name, (JsonNamingPolicy.CamelCase.ConvertName(property.Name), defaultValue));
+                }
+            }
+        }
+
+        var actual = DevProxy.Commands.ConfigPortabilityChecker.PluginDefaultInputFiles
+            .ToDictionary(i => i.Key, i => (i.Value.Setting, i.Value.DefaultValue), StringComparer.Ordinal);
+
+        Assert.NotEmpty(expected);
+        Assert.Equal(expected.OrderBy(i => i.Key, StringComparer.Ordinal), actual.OrderBy(i => i.Key, StringComparer.Ordinal));
+    }
 
     [Fact]
     public void PluginSchemas_MatchConfigurationClasses()
