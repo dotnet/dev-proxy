@@ -647,6 +647,79 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
+    public async Task ReportsPathWithSurroundingSpacesAsMissing()
+    {
+        await WriteFileAsync(Path.Combine(_tempDir, "mocks.json"), """{ "mocks": [] }""");
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync(
+            GetDefaultInputConfig("MockResponsePlugin", """{ "mocksFile": " mocks.json " }"""), portable: true);
+
+        Assert.Equal(2, exitCode);
+        Assert.Equal(["mySection.mocksFile"], GetPaths(result, "errors"));
+    }
+
+    [Fact]
+    public async Task ReportsInvalidPathWithoutFailing()
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync(
+            GetDefaultInputConfig("MockResponsePlugin", """{ "mocksFile": "mocks\u0000.json" }"""), portable: true);
+
+        Assert.Equal(2, exitCode);
+        Assert.Equal(["mySection.mocksFile"], GetPaths(result, "errors"));
+        Assert.Contains(GetMessages(result, "errors"), m => m.Message.Contains("isn't a valid path", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false, false, """{ "mocksFile": "mocks.json" }""", "mySection.mocksFile")]
+    [InlineData(false, false, null, "plugins[0]")]
+    [InlineData(true, false, """{ "mocksFile": "shared/mocks.json" }""", "mySection.mocksFile")]
+    [InlineData(false, true, """{ "mocksFile": "mocks.json" }""", "mySection.mocksFile")]
+    [InlineData(false, true, null, "plugins[0]")]
+    public async Task ReportsSymbolicLinkToOutsideOrMissingTarget(bool linkFolder, bool broken, string? section, string expectedPath)
+    {
+        var outsideDir = Directory.CreateTempSubdirectory("devproxy-validate-outside").FullName;
+        try
+        {
+            var target = Path.Combine(outsideDir, "mocks.json");
+            if (!broken)
+            {
+                await WriteFileAsync(target, """{ "mocks": [] }""");
+            }
+
+            if (linkFolder)
+            {
+                _ = Directory.CreateSymbolicLink(Path.Combine(_tempDir, "shared"), outsideDir);
+            }
+            else
+            {
+                _ = File.CreateSymbolicLink(Path.Combine(_tempDir, "mocks.json"), target);
+            }
+
+            var (exitCode, result) = await ValidateWithExitCodeAsync(GetDefaultInputConfig("MockResponsePlugin", section), portable: true);
+
+            Assert.Equal(2, exitCode);
+            Assert.Equal([expectedPath], GetPaths(result, "errors"));
+            Assert.Contains(GetMessages(result, "errors"), m => m.Message.Contains(broken ? "doesn't exist" : "outside the project", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(outsideDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AcceptsSymbolicLinkInsideProject()
+    {
+        await WriteFileAsync(Path.Combine(_tempDir, "data", "mocks.json"), """{ "mocks": [] }""");
+        _ = File.CreateSymbolicLink(Path.Combine(_tempDir, "mocks.json"), Path.Combine(_tempDir, "data", "mocks.json"));
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync(GetDefaultInputConfig("MockResponsePlugin", null), portable: true);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+    }
+
+    [Fact]
     public async Task AcceptsPortablePaths()
     {
         var (exitCode, result) = await ValidateWithExitCodeAsync($$"""

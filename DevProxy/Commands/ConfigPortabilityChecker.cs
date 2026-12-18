@@ -180,10 +180,15 @@ static partial class ConfigPortabilityChecker
             return;
         }
 
+        var settingPath = section is null ? $"plugins[{index}]" : $"{configSectionName!.Replace(':', '.')}.{input.Setting}";
         var fullPath = Path.GetFullPath(input.DefaultValue, context.ConfigFolder);
+        if (!CheckLinkTarget(context, settingPath, input.DefaultValue, fullPath, PathKind.File))
+        {
+            return;
+        }
+
         if (!File.Exists(fullPath))
         {
-            var settingPath = section is null ? $"plugins[{index}]" : $"{configSectionName!.Replace(':', '.')}.{input.Setting}";
             context.AddMachineDependent(settingPath,
                 $"{pluginName} reads '{input.DefaultValue}' by default, but file '{fullPath}' not found. Add it to the project or set '{input.Setting}' in the plugin's configuration section");
         }
@@ -224,7 +229,15 @@ static partial class ConfigPortabilityChecker
             return;
         }
 
-        var path = value.Trim();
+        // Plugins use the value as-is, so surrounding spaces are part of the path
+        var path = value;
+        if (path.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
+        {
+            context.AddMachineDependent(settingPath,
+                $"'{EscapeControlCharacters(value)}' isn't a valid path because it contains invalid characters. Remove them");
+            return;
+        }
+
         // ~appFolder resolves to the Dev Proxy installation on every machine
         if (path.StartsWith("~appFolder", StringComparison.OrdinalIgnoreCase))
         {
@@ -259,11 +272,26 @@ static partial class ConfigPortabilityChecker
                 $"'{value}' uses backslashes, which work only on Windows. Use forward slashes instead");
         }
 
-        var fullPath = Path.GetFullPath(path, context.ConfigFolder);
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(path, context.ConfigFolder);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            context.AddMachineDependent(settingPath, $"'{EscapeControlCharacters(value)}' isn't a valid path: {ex.Message}");
+            return;
+        }
+
         if (!IsInFolder(fullPath, context.ProjectRoot))
         {
             context.AddMachineDependent(settingPath,
                 $"'{value}' resolves to '{fullPath}', outside the project folder '{context.ProjectRoot}'. Move it into the project");
+            return;
+        }
+
+        if (!CheckLinkTarget(context, settingPath, value, fullPath, kind))
+        {
             return;
         }
 
@@ -279,6 +307,83 @@ static partial class ConfigPortabilityChecker
                 $"{(kind == PathKind.Folder ? "Folder" : "File")} '{fullPath}' not found. Add it to the project or update the path");
         }
     }
+
+    /// <summary>
+    /// Reports a path that goes through a symbolic link to a target outside
+    /// the project, or to a target that doesn't exist. Returns false when it
+    /// reported a finding.
+    /// </summary>
+    private static bool CheckLinkTarget(CheckContext context, string settingPath, string value, string fullPath, PathKind kind)
+    {
+        var (resolvedPath, isBroken) = ResolveLinks(fullPath);
+        if (isBroken)
+        {
+            context.AddMachineDependent(settingPath,
+                $"'{value}' goes through a symbolic link to '{resolvedPath}', which doesn't exist. Add the {(kind == PathKind.Folder ? "folder" : "file")} to the project or update the path");
+            return false;
+        }
+
+        if (string.Equals(resolvedPath, fullPath, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var (resolvedProjectRoot, _) = ResolveLinks(context.ProjectRoot);
+        if (!IsInFolder(resolvedPath, resolvedProjectRoot))
+        {
+            context.AddMachineDependent(settingPath,
+                $"'{value}' goes through a symbolic link to '{resolvedPath}', outside the project folder '{context.ProjectRoot}'. Move the target into the project");
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Resolves symbolic links in every segment of the path. Segments after
+    /// the first one that doesn't exist are appended as-is.
+    /// </summary>
+    private static (string Path, bool IsBroken) ResolveLinks(string fullPath, int depth = 0)
+    {
+        var root = Path.GetPathRoot(fullPath);
+        // the limit stops link cycles, like the OS does
+        if (string.IsNullOrEmpty(root) || depth > MaxSymbolicLinkDepth)
+        {
+            return (fullPath, depth > MaxSymbolicLinkDepth);
+        }
+
+        var segments = fullPath[root.Length..].Split(
+            [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        var current = root;
+        for (var i = 0; i < segments.Length; i++)
+        {
+            var candidate = Path.Combine(current, segments[i]);
+            var info = new FileInfo(candidate);
+            if (info.LinkTarget is null)
+            {
+                if (!info.Exists && !Directory.Exists(candidate))
+                {
+                    return (Path.Combine([candidate, .. segments[(i + 1)..]]), false);
+                }
+
+                current = candidate;
+                continue;
+            }
+
+            var (targetPath, isBroken) = ResolveLinks(Path.GetFullPath(info.LinkTarget, current), depth + 1);
+            if (isBroken || (!File.Exists(targetPath) && !Directory.Exists(targetPath)))
+            {
+                return (Path.Combine([targetPath, .. segments[(i + 1)..]]), true);
+            }
+
+            current = targetPath;
+        }
+
+        return (current, false);
+    }
+
+    private static string EscapeControlCharacters(string value) =>
+        string.Concat(value.Select(c => char.IsControl(c) ? $"\\u{(int)c:x4}" : c.ToString()));
 
     private static void CheckMachineSettings(CheckContext context, IConfiguration configuration)
     {
@@ -443,6 +548,8 @@ static partial class ConfigPortabilityChecker
 
     [GeneratedRegex(@"^[A-Za-z]:[\\/]")]
     private static partial Regex WindowsDrivePathRegex();
+
+    private const int MaxSymbolicLinkDepth = 40;
 
     private sealed record CheckContext(
         string ConfigFolder,
