@@ -569,6 +569,7 @@ public sealed class ConfigValidateTests : IDisposable
     [Theory]
     [InlineData("http://b.example/*")]
     [InlineData("http://b.example/items/*")]
+    [InlineData("ws://b.example/*")]
     public async Task DoesNotWarnAboutExcludedUrlsThatAnEarlierEntryWatches(string rootUrl)
     {
         _ = WriteIncludedConfig("a/devproxyrc.json", $$"""
@@ -590,6 +591,34 @@ public sealed class ConfigValidateTests : IDisposable
 
         Assert.Equal(0, exitCode);
         Assert.DoesNotContain(result.GetProperty("warnings").EnumerateArray(), w => w.GetProperty("path").GetString() == "urlsToWatch");
+    }
+
+    [Theory]
+    [InlineData("!ws://b.example/*", "http://b.example/*")]
+    [InlineData("!https://b.example/*", "wss://b.example/*")]
+    public async Task WarnsAboutUrlsShadowedByAnExclusionWithAnotherWebSocketScheme(string exclusion, string url)
+    {
+        _ = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["{{exclusion}}", "http://a.example/*"]
+            }
+            """);
+        var second = WriteIncludedConfig("b/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["{{url}}"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""
+            { "include": ["a/devproxyrc.json", "b/devproxyrc.json"] }
+            """);
+
+        Assert.Equal(0, exitCode);
+        var warning = Assert.Single(result.GetProperty("warnings").EnumerateArray(), w => w.GetProperty("path").GetString() == "urlsToWatch");
+        Assert.Equal(second, warning.GetProperty("source").GetString());
+        Assert.Contains(exclusion, warning.GetProperty("message").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]

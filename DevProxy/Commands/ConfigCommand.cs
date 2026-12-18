@@ -732,13 +732,16 @@ sealed class ConfigCommand : Command
     /// because an exclusion from another config file earlier in the stacked
     /// list of URLs to watch matches all of them. Like the proxy, the first
     /// matching entry wins, so an earlier entry that watches the URLs takes
-    /// precedence over a later exclusion.
+    /// precedence over a later exclusion. Like the proxy, compares WebSocket
+    /// URLs as their HTTP equivalents.
     /// </summary>
     private static void WarnAboutShadowedUrls(List<(string Pattern, string? Source)> stackedUrls, List<ValidationMessage> warnings)
     {
         static bool IsExclusion(string pattern) => pattern.StartsWith('!', StringComparison.Ordinal);
+        static string Normalize(string pattern) =>
+            ProxyUtils.NormalizeWebSocketScheme(IsExclusion(pattern) ? pattern[1..] : pattern);
         static Regex ToRegex(string pattern) =>
-            new(ProxyUtils.PatternToRegex(IsExclusion(pattern) ? pattern[1..] : pattern), RegexOptions.IgnoreCase);
+            new(ProxyUtils.PatternToRegex(Normalize(pattern)), RegexOptions.IgnoreCase);
 
         for (var i = 0; i < stackedUrls.Count; i++)
         {
@@ -751,7 +754,7 @@ sealed class ConfigCommand : Command
             var patternRegex = ToRegex(pattern);
             foreach (var (earlierPattern, earlierSource) in stackedUrls.Take(i))
             {
-                if (ToRegex(earlierPattern).IsMatch(pattern))
+                if (ToRegex(earlierPattern).IsMatch(Normalize(pattern)))
                 {
                     // the earlier entry decides for all URLs of this pattern
                     if (IsExclusion(earlierPattern) && earlierSource != source)
@@ -764,7 +767,7 @@ sealed class ConfigCommand : Command
                     break;
                 }
 
-                if (!IsExclusion(earlierPattern) && patternRegex.IsMatch(earlierPattern))
+                if (!IsExclusion(earlierPattern) && patternRegex.IsMatch(Normalize(earlierPattern)))
                 {
                     // an earlier entry watches some of the URLs of this pattern
                     break;
