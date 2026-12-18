@@ -707,11 +707,33 @@ public sealed class ConfigValidateTests : IDisposable
         }
     }
 
-    [Fact]
-    public async Task AcceptsSymbolicLinkInsideProject()
+    [Theory]
+    [InlineData(false, null, "plugins[0]")]
+    [InlineData(true, """{ "mocksFile": "shared/mocks.json" }""", "mySection.mocksFile")]
+    public async Task ReportsSymbolicLinkWithAbsoluteTargetInsideProject(bool linkFolder, string? section, string expectedPath)
     {
         await WriteFileAsync(Path.Combine(_tempDir, "data", "mocks.json"), """{ "mocks": [] }""");
-        _ = File.CreateSymbolicLink(Path.Combine(_tempDir, "mocks.json"), Path.Combine(_tempDir, "data", "mocks.json"));
+        if (linkFolder)
+        {
+            _ = Directory.CreateSymbolicLink(Path.Combine(_tempDir, "shared"), Path.Combine(_tempDir, "data"));
+        }
+        else
+        {
+            _ = File.CreateSymbolicLink(Path.Combine(_tempDir, "mocks.json"), Path.Combine(_tempDir, "data", "mocks.json"));
+        }
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync(GetDefaultInputConfig("MockResponsePlugin", section), portable: true);
+
+        Assert.Equal(2, exitCode);
+        Assert.Equal([expectedPath], GetPaths(result, "errors"));
+        Assert.Contains(GetMessages(result, "errors"), m => m.Message.Contains("absolute target", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AcceptsRelativeSymbolicLinkInsideProject()
+    {
+        await WriteFileAsync(Path.Combine(_tempDir, "data", "mocks.json"), """{ "mocks": [] }""");
+        _ = File.CreateSymbolicLink(Path.Combine(_tempDir, "mocks.json"), Path.Combine("data", "mocks.json"));
 
         var (exitCode, result) = await ValidateWithExitCodeAsync(GetDefaultInputConfig("MockResponsePlugin", null), portable: true);
 

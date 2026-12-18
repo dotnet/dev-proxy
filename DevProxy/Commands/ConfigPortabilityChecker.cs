@@ -315,7 +315,8 @@ static partial class ConfigPortabilityChecker
     /// </summary>
     private static bool CheckLinkTarget(CheckContext context, string settingPath, string value, string fullPath, PathKind kind)
     {
-        var (resolvedPath, isBroken) = ResolveLinks(fullPath);
+        var (resolvedProjectRoot, _, _) = ResolveLinks(context.ProjectRoot, null);
+        var (resolvedPath, isBroken, absoluteLink) = ResolveLinks(fullPath, resolvedProjectRoot);
         if (isBroken)
         {
             context.AddMachineDependent(settingPath,
@@ -328,11 +329,17 @@ static partial class ConfigPortabilityChecker
             return true;
         }
 
-        var (resolvedProjectRoot, _) = ResolveLinks(context.ProjectRoot);
         if (!IsInFolder(resolvedPath, resolvedProjectRoot))
         {
             context.AddMachineDependent(settingPath,
                 $"'{value}' goes through a symbolic link to '{resolvedPath}', outside the project folder '{context.ProjectRoot}'. Move the target into the project");
+            return false;
+        }
+
+        if (absoluteLink is not null)
+        {
+            context.AddMachineDependent(settingPath,
+                $"'{value}' goes through symbolic link '{absoluteLink}', which has an absolute target that breaks when the project is in another folder. Recreate the link with a relative target");
             return false;
         }
 
@@ -341,16 +348,19 @@ static partial class ConfigPortabilityChecker
 
     /// <summary>
     /// Resolves symbolic links in every segment of the path. Segments after
-    /// the first one that doesn't exist are appended as-is.
+    /// the first one that doesn't exist are appended as-is. Also returns the
+    /// first link in <paramref name="projectRoot"/> that has an absolute target.
     /// </summary>
-    private static (string Path, bool IsBroken) ResolveLinks(string fullPath, int depth = 0)
+    private static (string Path, bool IsBroken, string? AbsoluteLink) ResolveLinks(string fullPath, string? projectRoot, int depth = 0)
     {
         var root = Path.GetPathRoot(fullPath);
         // the limit stops link cycles, like the OS does
         if (string.IsNullOrEmpty(root) || depth > MaxSymbolicLinkDepth)
         {
-            return (fullPath, depth > MaxSymbolicLinkDepth);
+            return (fullPath, depth > MaxSymbolicLinkDepth, null);
         }
+
+        string? absoluteLink = null;
 
         var segments = fullPath[root.Length..].Split(
             [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
@@ -363,23 +373,30 @@ static partial class ConfigPortabilityChecker
             {
                 if (!info.Exists && !Directory.Exists(candidate))
                 {
-                    return (Path.Combine([candidate, .. segments[(i + 1)..]]), false);
+                    return (Path.Combine([candidate, .. segments[(i + 1)..]]), false, absoluteLink);
                 }
 
                 current = candidate;
                 continue;
             }
 
-            var (targetPath, isBroken) = ResolveLinks(Path.GetFullPath(info.LinkTarget, current), depth + 1);
+            if (absoluteLink is null && projectRoot is not null &&
+                Path.IsPathRooted(info.LinkTarget) && IsInFolder(candidate, projectRoot))
+            {
+                absoluteLink = candidate;
+            }
+
+            var (targetPath, isBroken, nestedAbsoluteLink) = ResolveLinks(Path.GetFullPath(info.LinkTarget, current), projectRoot, depth + 1);
+            absoluteLink ??= nestedAbsoluteLink;
             if (isBroken || (!File.Exists(targetPath) && !Directory.Exists(targetPath)))
             {
-                return (Path.Combine([targetPath, .. segments[(i + 1)..]]), true);
+                return (Path.Combine([targetPath, .. segments[(i + 1)..]]), true, absoluteLink);
             }
 
             current = targetPath;
         }
 
-        return (current, false);
+        return (current, false, absoluteLink);
     }
 
     private static string EscapeControlCharacters(string value) =>

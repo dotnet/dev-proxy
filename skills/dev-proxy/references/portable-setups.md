@@ -38,7 +38,7 @@ devproxy config validate -c .devproxy/devproxyrc.json --portable
 
 | Setting | Reported when |
 |---------|---------------|
-| Plugin file and folder settings (`mocksFile`, `specFile`, `specFiles`, `apiFile`, `errorsFile`, ...), `reportsFolder`, `plugins[].pluginPath` | The path is absolute, in the home or Dev Proxy data folder, outside the project, uses `\` as a separator, contains invalid characters, goes through a symbolic link to a target outside the project or to a missing target, or the file or folder doesn't exist. Values are used as-is, so surrounding spaces are part of the path |
+| Plugin file and folder settings (`mocksFile`, `specFile`, `specFiles`, `apiFile`, `errorsFile`, ...), `reportsFolder`, `plugins[].pluginPath` | The path is absolute, in the home or Dev Proxy data folder, outside the project, uses `\` as a separator, contains invalid characters, goes through a symbolic link to a target outside the project or to a missing target, or through a symbolic link in the project with an absolute target, or the file or folder doesn't exist. Values are used as-is, so surrounding spaces are part of the path |
 | Default plugin input files (`mocks.json`, `stdio-mocks.json`, `websocket-mocks.json`, `mock-request.json`, `api.json`, `errors.json`, `rewrites.json`, `rate-limit-response.json`, `token-limit-response.json`) | The plugin is enabled, reads the file (for example, mocks aren't turned off, or `whenLimitExceeded` is `Custom`), the setting is omitted, and the default file doesn't exist next to the config file |
 | `watchPids` | Set |
 | `preferredBrowserPath` | Set |
