@@ -749,18 +749,42 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ReportsSymbolicLinkChainThatLeavesTheProjectAndReturns(bool explicitMocksFile)
+    [InlineData("file link", true)]
+    [InlineData("file link", false)]
+    [InlineData("folder link", true)]
+    [InlineData("folder link", false)]
+    [InlineData("parent segments", true)]
+    [InlineData("parent segments", false)]
+    public async Task ReportsSymbolicLinkChainThatLeavesTheProjectAndReturns(string form, bool explicitMocksFile)
     {
+        // Windows applies .. in link targets to the target text, so it doesn't visit the folder outside the project
+        if (form == "parent segments" && OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         var projectDir = Path.Combine(_tempDir, "project");
         var devProxyDir = Path.Combine(projectDir, ".devproxy");
         var outsideDir = Path.Combine(_tempDir, "outside");
         await WriteFileAsync(Path.Combine(projectDir, ".git", "HEAD"), "ref: refs/heads/main");
         await WriteFileAsync(Path.Combine(devProxyDir, "data", "mocks.json"), """{ "mocks": [] }""");
         _ = Directory.CreateDirectory(outsideDir);
-        _ = File.CreateSymbolicLink(Path.Combine(devProxyDir, "mocks.json"), Path.Combine("..", "..", "outside", "return.json"));
-        _ = File.CreateSymbolicLink(Path.Combine(outsideDir, "return.json"), Path.Combine("..", "project", ".devproxy", "data", "mocks.json"));
+        var mocksLink = Path.Combine(devProxyDir, "mocks.json");
+        switch (form)
+        {
+            case "file link":
+                _ = File.CreateSymbolicLink(mocksLink, Path.Combine("..", "..", "outside", "return.json"));
+                _ = File.CreateSymbolicLink(Path.Combine(outsideDir, "return.json"), Path.Combine("..", "project", ".devproxy", "data", "mocks.json"));
+                break;
+            case "folder link":
+                _ = File.CreateSymbolicLink(mocksLink, Path.Combine("..", "..", "outside", "back", "mocks.json"));
+                _ = Directory.CreateSymbolicLink(Path.Combine(outsideDir, "back"), Path.Combine("..", "project", ".devproxy", "data"));
+                break;
+            default:
+                _ = Directory.CreateDirectory(Path.Combine(outsideDir, "needed"));
+                _ = File.CreateSymbolicLink(mocksLink, Path.Combine("..", "..", "outside", "needed", "..", "..", "project", ".devproxy", "data", "mocks.json"));
+                break;
+        }
         var configFile = Path.Combine(devProxyDir, "devproxyrc.json");
         await WriteFileAsync(configFile,
             GetDefaultInputConfig("MockResponsePlugin", explicitMocksFile ? """{ "mocksFile": "mocks.json" }""" : null));
