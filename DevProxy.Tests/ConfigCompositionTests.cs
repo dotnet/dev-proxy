@@ -372,6 +372,7 @@ public sealed class ConfigCompositionTests : IDisposable
     [InlineData("devproxyrc.json", """{ "include": ["a/devproxyrc.json"], "watchPids": [] }""")]
     [InlineData("devproxyrc.json", """{ "include": ["a/devproxyrc.json"], "watchPids": null }""")]
     [InlineData("devproxyrc.yaml", "include:\n  - a/devproxyrc.json\nwatchPids: []\n")]
+    [InlineData("devproxyrc.yaml", "defaults: &defaults\n  watchPids: []\n<<: *defaults\ninclude:\n  - a/devproxyrc.json\n")]
     public void LetsRootClearIncludedSettings(string rootFileName, string rootConfig)
     {
         _ = WriteFile("a/devproxyrc.json", """{ "plugins": [], "watchPids": [1234] }""");

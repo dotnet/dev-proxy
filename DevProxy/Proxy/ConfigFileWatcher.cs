@@ -3,15 +3,18 @@
 // See the LICENSE file in the project root for more information.
 
 using DevProxy.Abstractions.Proxy;
+using DevProxy.Commands;
 
 namespace DevProxy.Proxy;
 
 sealed class ConfigFileWatcher(
+    DevProxyConfigOptions options,
     IProxyConfiguration proxyConfiguration,
     IConfigurationRoot configuration,
     IHostApplicationLifetime hostApplicationLifetime,
     ILogger<ConfigFileWatcher> logger) : IHostedService, IDisposable
 {
+    private readonly DevProxyConfigOptions _options = options;
     private readonly IProxyConfiguration _proxyConfiguration = proxyConfiguration;
     private readonly IConfigurationRoot _configuration = configuration;
     private readonly IHostApplicationLifetime _hostApplicationLifetime = hostApplicationLifetime;
@@ -47,8 +50,9 @@ sealed class ConfigFileWatcher(
 
         WatchFile(configFilePath);
 
-        // Changes to included config files also require a restart
-        if (ConfigComposition.HasIncludes(_configuration))
+        // Changes to included config files also require a restart, except in
+        // discovery mode, which ignores them
+        if (!_options.Discover && ConfigComposition.HasIncludes(_configuration))
         {
             try
             {

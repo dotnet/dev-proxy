@@ -229,6 +229,12 @@ public sealed class YamlConfigurationProvider : FileConfigurationProvider, IEnvi
                 CollectMergedValues(mappingNode, prefix, values);
                 break;
             case YamlSequenceNode sequenceNode:
+                if (sequenceNode.Children.Count == 0)
+                {
+                    values[prefix] = string.Empty;
+                    break;
+                }
+
                 for (int i = 0; i < sequenceNode.Children.Count; i++)
                 {
                     var newPrefix = $"{prefix}{ConfigurationPath.KeyDelimiter}{i}";
