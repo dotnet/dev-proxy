@@ -179,7 +179,7 @@ pid=$(sed -E 's/.*"pid":([0-9]+).*/\1/' <<<"$started")
 proxy_url=$(sed -E 's/.*"proxyUrl":"([^"]+)".*/\1/' <<<"$started")
 trap 'devproxy stop --pid "$pid"' EXIT
 
-HTTPS_PROXY=$proxy_url CURL_CA_BUNDLE=/tmp/dev-proxy-ca.pem \
+HTTPS_PROXY=$proxy_url https_proxy=$proxy_url CURL_CA_BUNDLE=/tmp/dev-proxy-ca.pem \
   curl -sS https://api.contoso.com/dev-proxy-check | grep -q '"devProxy": "mocked"' && echo "Dev Proxy is ready"
 ```
 
