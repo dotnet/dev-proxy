@@ -266,7 +266,7 @@ public sealed class ConfigCommandTests : IDisposable
         Assert.Equal("conflict", result.GetProperty("status").GetString());
         Assert.Equal([Path.Combine(".devproxy", "devproxyrc.json")], result.GetProperty("conflicts").EnumerateArray().Select(c => c.GetString()));
         Assert.Contains("--dir", result.GetProperty("hint").GetString(), StringComparison.Ordinal);
-        Assert.Equal(string.Empty, File.ReadAllText(Path.Combine(_folder, ".devproxy", "devproxyrc.json")));
+        Assert.Equal(string.Empty, await File.ReadAllTextAsync(Path.Combine(_folder, ".devproxy", "devproxyrc.json")));
         Assert.False(File.Exists(Path.Combine(_folder, ".devproxy", "mocks.json")));
     }
 
