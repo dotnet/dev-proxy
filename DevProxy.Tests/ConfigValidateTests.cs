@@ -656,7 +656,8 @@ public sealed class ConfigValidateTests : IDisposable
             GetDefaultInputConfig("MockResponsePlugin", """{ "mocksFile": " mocks.json " }"""), portable: true);
 
         Assert.Equal(2, exitCode);
-        Assert.Equal(["mySection.mocksFile"], GetPaths(result, "errors"));
+        Assert.All(GetPaths(result, "errors"), p => Assert.Equal("mySection.mocksFile", p));
+        Assert.Contains(GetMessages(result, "errors"), m => m.Message.Contains("not found", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -701,6 +702,76 @@ public sealed class ConfigValidateTests : IDisposable
             Assert.Equal(2, exitCode);
             Assert.Equal([expectedPath], GetPaths(result, "errors"));
             Assert.Contains(GetMessages(result, "errors"), m => m.Message.Contains(broken ? "doesn't exist" : "outside the project", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(outsideDir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("mocks:latest.json", false)]
+    [InlineData("reports?/mocks.json", false)]
+    [InlineData("mocks\u0001.json", false)]
+    [InlineData("nul.json", false)]
+    [InlineData("data/Com1/mocks.json", false)]
+    [InlineData("mocks.json.", false)]
+    [InlineData("data /mocks.json", false)]
+    [InlineData("mocks:latest.json", true)]
+    public async Task ReportsNamesThatWindowsDoesNotAllow(string mocksFile, bool portable)
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync(
+            GetDefaultInputConfig("MockResponsePlugin", JsonSerializer.Serialize(new { mocksFile })), portable: portable);
+
+        Assert.Equal(portable ? 2 : 0, exitCode);
+        Assert.Contains(GetMessages(result, portable ? "errors" : "warnings"),
+            m => m.Path == "mySection.mocksFile" &&
+                // Windows already rejects control characters as invalid path characters
+                (m.Message.Contains("Windows doesn't allow", StringComparison.Ordinal) || m.Message.Contains("isn't a valid path", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData("console.json")]
+    [InlineData("data/nul-mocks.json")]
+    [InlineData("../project/mocks.json")]
+    public async Task AcceptsNamesThatOnlyResembleReservedWindowsNames(string mocksFile)
+    {
+        var projectDir = Path.Combine(_tempDir, "project");
+        await WriteFileAsync(Path.Combine(projectDir, ".git", "HEAD"), "ref: refs/heads/main");
+        await WriteFileAsync(Path.GetFullPath(mocksFile, projectDir), """{ "mocks": [] }""");
+        var configFile = Path.Combine(projectDir, "devproxyrc.json");
+        await WriteFileAsync(configFile, GetDefaultInputConfig("MockResponsePlugin", JsonSerializer.Serialize(new { mocksFile })));
+
+        var (exitCode, result) = await ValidateFileAsync(configFile, portable: true);
+
+        Assert.Equal(0, exitCode);
+        Assert.DoesNotContain(GetMessages(result, "warnings"), m => m.Message.Contains("Windows doesn't allow", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ResolvesParentFolderInSymbolicLinkTargetAfterPrecedingLinks()
+    {
+        // Windows applies .. in link targets to the target text, so the link resolves inside the project
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var outsideDir = Directory.CreateTempSubdirectory("devproxy-validate-outside").FullName;
+        try
+        {
+            await WriteFileAsync(Path.Combine(outsideDir, "mocks.json"), """{ "mocks": [] }""");
+            _ = Directory.CreateDirectory(Path.Combine(outsideDir, "subdir"));
+            await WriteFileAsync(Path.Combine(_tempDir, "mocks.json"), """{ "mocks": [] }""");
+            _ = Directory.CreateSymbolicLink(Path.Combine(_tempDir, "dir"), Path.GetRelativePath(_tempDir, Path.Combine(outsideDir, "subdir")));
+            _ = File.CreateSymbolicLink(Path.Combine(_tempDir, "entry.json"), Path.Combine("dir", "..", "mocks.json"));
+
+            var (exitCode, result) = await ValidateWithExitCodeAsync(
+                GetDefaultInputConfig("MockResponsePlugin", """{ "mocksFile": "entry.json" }"""), portable: true);
+
+            Assert.Equal(2, exitCode);
+            Assert.Equal(["mySection.mocksFile"], GetPaths(result, "errors"));
+            Assert.Contains(GetMessages(result, "errors"), m => m.Message.Contains("outside the project", StringComparison.Ordinal));
         }
         finally
         {

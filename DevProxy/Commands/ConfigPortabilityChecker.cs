@@ -4,6 +4,8 @@
 
 using DevProxy.Abstractions.Utils;
 using DevProxy.Proxy;
+using System.Buffers;
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Net;
 using System.Text.Json;
@@ -286,6 +288,13 @@ static partial class ConfigPortabilityChecker
                 $"'{value}' uses backslashes, which work only on Windows. Use forward slashes instead");
         }
 
+        // A name that's valid on this machine can still break the setup on Windows
+        if (GetInvalidWindowsName(path) is { } invalidName)
+        {
+            context.AddMachineDependent(settingPath,
+                $"'{EscapeControlCharacters(value)}' contains '{EscapeControlCharacters(invalidName.Name)}', which Windows doesn't allow as a file or folder name because {invalidName.Reason}. Rename it");
+        }
+
         string fullPath;
         try
         {
@@ -381,6 +390,17 @@ static partial class ConfigPortabilityChecker
         var current = root;
         for (var i = 0; i < segments.Length; i++)
         {
+            // link targets can contain . and .., which apply to the resolved path
+            if (segments[i] == ".")
+            {
+                continue;
+            }
+            if (segments[i] == "..")
+            {
+                current = Path.GetDirectoryName(current) ?? current;
+                continue;
+            }
+
             var candidate = Path.Combine(current, segments[i]);
             var info = new FileInfo(candidate);
             if (info.LinkTarget is null)
@@ -400,7 +420,12 @@ static partial class ConfigPortabilityChecker
                 absoluteLink = candidate;
             }
 
-            var (targetPath, isBroken, nestedAbsoluteLink) = ResolveLinks(Path.GetFullPath(info.LinkTarget, current), projectRoot, depth + 1);
+            // Windows applies .. in a link target to the target text, while macOS and
+            // Linux apply it after resolving the links that precede it
+            var linkTarget = OperatingSystem.IsWindows()
+                ? Path.GetFullPath(info.LinkTarget, current)
+                : Path.Combine(current, info.LinkTarget);
+            var (targetPath, isBroken, nestedAbsoluteLink) = ResolveLinks(linkTarget, projectRoot, depth + 1);
             absoluteLink ??= nestedAbsoluteLink;
             if (isBroken || (!File.Exists(targetPath) && !Directory.Exists(targetPath)))
             {
@@ -411,6 +436,35 @@ static partial class ConfigPortabilityChecker
         }
 
         return (current, false, absoluteLink);
+    }
+
+    private static (string Name, string Reason)? GetInvalidWindowsName(string relativePath)
+    {
+        foreach (var name in relativePath.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (name is "." or "..")
+            {
+                continue;
+            }
+
+            if (name.Any(c => char.IsControl(c) || WindowsInvalidNameCharacters.Contains(c)))
+            {
+                return (name, "it contains one of the characters < > : \" | ? * or a control character");
+            }
+
+            if (name[^1] is '.' or ' ')
+            {
+                return (name, "it ends with a dot or a space");
+            }
+
+            // reserved device names stay reserved with an extension, like nul.json
+            if (WindowsReservedNames.Contains(name.Split('.')[0].TrimEnd(' ')))
+            {
+                return (name, "it's a reserved device name");
+            }
+        }
+
+        return null;
     }
 
     private static string EscapeControlCharacters(string value) =>
@@ -584,6 +638,15 @@ static partial class ConfigPortabilityChecker
 
     [GeneratedRegex(@"^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$")]
     private static partial Regex SchemaVersionSegmentRegex();
+
+    private static readonly SearchValues<char> WindowsInvalidNameCharacters = SearchValues.Create("<>:\"|?*");
+
+    private static readonly FrozenSet<string> WindowsReservedNames = new[]
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     [GeneratedRegex(@"^[A-Za-z]:[\\/]")]
     private static partial Regex WindowsDrivePathRegex();
