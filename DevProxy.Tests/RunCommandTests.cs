@@ -128,6 +128,20 @@ public class RunCommandTests
         }
     }
 
+    [Fact]
+    public void RunCommand_AcceptsSummaryOptions()
+    {
+        var rootOptions = DevProxyCommand.CreateRootOptions(new ProxyConfiguration(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(), isUnattended: false));
+        var command = new RunCommand(NullLogger<RunCommand>.Instance, DevProxyCommand.SelectRunCommandOptions(rootOptions)) { ChildArgs = ["node"] };
+        var root = new RootCommand { command };
+
+        var result = root.Parse(["run", DevProxyCommand.SummaryOptionName, DevProxyCommand.LogFileOptionName, "run.log"]);
+
+        Assert.Empty(result.Errors);
+        Assert.True(result.GetValue<bool?>(DevProxyCommand.SummaryOptionName));
+        Assert.Equal("run.log", result.GetValue<string?>(DevProxyCommand.LogFileOptionName));
+    }
+
     [Theory]
     [InlineData(new string[] { }, new[] { "node" }, null)]
     [InlineData(new[] { "node" }, new string[] { }, "Put the command after '--'")]

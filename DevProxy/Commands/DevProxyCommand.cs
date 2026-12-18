@@ -961,10 +961,15 @@ sealed class DevProxyCommand : RootCommand
         ConfigFileOptionName,
         EnvOptionName,
         FailOnOptionName,
+        LogFileOptionName,
         RecordOptionName,
         ReportDirOptionName,
+        SummaryOptionName,
         UrlsToWatchOptionName
     ];
+
+    internal static IEnumerable<Option> SelectRunCommandOptions(IEnumerable<Option> options) =>
+        options.Where(o => _runCommandOptionNames.Contains(o.Name));
 
     // devproxy run shares the root options that make sense for an owned instance and
     // the plugin options. Recursive root options, such as --log-level, apply already.
@@ -1005,7 +1010,7 @@ sealed class DevProxyCommand : RootCommand
             ActivatorUtilities.CreateInstance<LogsCommand>(_serviceProvider),
             ActivatorUtilities.CreateInstance<ValidateCommand>(_serviceProvider),
             ActivatorUtilities.CreateInstance<PluginCommand>(_serviceProvider),
-            CreateRunCommand([.. options.Where(o => _runCommandOptionNames.Contains(o.Name)), .. pluginOptions])
+            CreateRunCommand([.. SelectRunCommandOptions(options), .. pluginOptions])
         };
         var pluginCommands = _plugins.SelectMany(p => p.GetCommands().Select(c => (Plugin: p, Command: c)));
         foreach (var group in pluginCommands.GroupBy(pc => pc.Command.Name))
@@ -1039,7 +1044,7 @@ sealed class DevProxyCommand : RootCommand
 
     // Root options except --config-file, whose validator depends on the parsed config options.
     // Shared with IsCertExportInvocation so it consumes option values exactly like the real parser.
-    private static List<Option> CreateRootOptions(IProxyConfiguration proxyConfiguration)
+    internal static List<Option> CreateRootOptions(IProxyConfiguration proxyConfiguration)
     {
         var ipAddressOption = new Option<string?>(IpAddressOptionName)
         {

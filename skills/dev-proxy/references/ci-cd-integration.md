@@ -18,7 +18,7 @@ devproxy run -c .devproxy/devproxyrc.json -- npm test
 
 - Put the command after `--`. Dev Proxy passes everything after `--` to the command unchanged
 - Dev Proxy doesn't register itself as the system proxy or install its root certificate, and doesn't restart when the config file changes. `--port` and `--api-port` aren't available; Dev Proxy picks free ports
-- Dev Proxy logs and the run summary go to stderr. stdout belongs to the command
+- Dev Proxy logs and the run summary go to stderr. stdout belongs to the command. For compact output, add `--summary` (and optionally `--log-file <path>`); see [Summary Mode](configuration.md#summary-mode)
 - When Dev Proxy stops first, for example after Ctrl+C, a configured `timeoutSeconds` or `devproxy stop`, it kills the command and its child processes
 
 Environment variables set for the command:
