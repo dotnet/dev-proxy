@@ -2,7 +2,9 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
+using DevProxy.Abstractions.Utils;
 using DevProxy.Commands;
+using DevProxy.Proxy;
 using Microsoft.Extensions.Logging;
 using System.Net;
 using System.Text;
@@ -26,7 +28,8 @@ public sealed class ConfigValidateTests : IDisposable
     // JSON string with the path to a plugin assembly copied without its
     // deps.json so that, like in Dev Proxy, shared assemblies resolve from the
     // default context. Kept outside the per-test directory because loading
-    // the plugin locks the file on Windows.
+    // the plugin locks the file on Windows. Uses ~appFolder, which is portable,
+    // so that tests don't report the plugin path as machine-specific.
     private static readonly string RealPluginPath = JsonSerializer.Serialize(CopyPluginAssembly());
 
     private readonly string _tempDir = Directory.CreateTempSubdirectory("devproxy-validate-tests").FullName;
@@ -480,7 +483,7 @@ public sealed class ConfigValidateTests : IDisposable
     [InlineData(new[] { "config", "--output", "json", "validate", "-c", "my.json" }, "my.json")]
     public void ParsesValidateArgs(string[] args, string expectedConfigFile)
     {
-        var parseResult = ConfigCommand.ParseValidateArgs(args, out var configFileOptions, out _);
+        var parseResult = ConfigCommand.ParseValidateArgs(args, out var configFileOptions, out _, out _);
 
         Assert.Empty(parseResult.Errors);
         Assert.Contains(expectedConfigFile, configFileOptions.Select(o => parseResult.GetValue(o)));
@@ -489,27 +492,723 @@ public sealed class ConfigValidateTests : IDisposable
     [Fact]
     public void ReportsParseErrorForMissingConfigFileValue()
     {
-        var parseResult = ConfigCommand.ParseValidateArgs(["validate", "-c"], out _, out _);
+        var parseResult = ConfigCommand.ParseValidateArgs(["validate", "-c"], out _, out _, out _);
 
         Assert.NotEmpty(parseResult.Errors);
+    }
+
+    [Theory]
+    [InlineData(new[] { "validate" }, false)]
+    [InlineData(new[] { "validate", "--portable" }, true)]
+    [InlineData(new[] { "config", "validate", "--portable", "-c", "my.json" }, true)]
+    public void ParsesValidatePortableOption(string[] args, bool expected)
+    {
+        var parseResult = ConfigCommand.ParseValidateArgs(args, out _, out var portableOptions, out _);
+
+        Assert.Empty(parseResult.Errors);
+        Assert.Equal(expected, portableOptions.Any(parseResult.GetValue));
+    }
+
+    [Fact]
+    public async Task AcceptsPortableProjectCopiedToAnotherFolder()
+    {
+        var project = CreatePortableProject(Path.Combine(_tempDir, "original"), "../specs/api.json");
+        var copy = Path.Combine(_tempDir, "elsewhere", "copy");
+        CopyDirectory(project, copy);
+
+        var (exitCode, result) = await ValidateFileAsync(Path.Combine(copy, ".devproxy", "devproxyrc.json"), portable: true);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+        Assert.DoesNotContain(GetPaths(result, "warnings"), p => p.StartsWith("mySection", StringComparison.Ordinal));
+        Assert.DoesNotContain(VersionRequirementKey, GetPaths(result, "warnings"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReportsFileOutsideProject(bool portable)
+    {
+        var project = CreatePortableProject(Path.Combine(_tempDir, "project"), "../../outside/api.json");
+        await WriteFileAsync(Path.Combine(_tempDir, "outside", "api.json"), "{}");
+
+        var (exitCode, result) = await ValidateFileAsync(Path.Combine(project, ".devproxy", "devproxyrc.json"), portable);
+
+        Assert.Equal(portable ? 2 : 0, exitCode);
+        Assert.Contains("mySection.specFile", GetPaths(result, portable ? "errors" : "warnings"));
+        Assert.DoesNotContain("mySection.specFile", GetPaths(result, portable ? "warnings" : "errors"));
+    }
+
+    [Fact]
+    public async Task UsesFolderThatContainsDevProxyFolderAsProjectRoot()
+    {
+        var project = Path.Combine(_tempDir, "nogit");
+        await WriteFileAsync(Path.Combine(project, "specs", "api.json"), "{}");
+        await WriteFileAsync(Path.Combine(project, ".devproxy", "devproxyrc.json"), $$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "mySection" }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"],
+              "mySection": { "specFile": "../specs/api.json" }
+            }
+            """);
+
+        var (_, result) = await ValidateFileAsync(Path.Combine(project, ".devproxy", "devproxyrc.json"), portable: true);
+
+        Assert.DoesNotContain("mySection.specFile", GetPaths(result, "errors"));
+    }
+
+    [Theory]
+    [InlineData("~/mocks.json")]
+    [InlineData("~dataFolder/mocks.json")]
+    [InlineData("C:\\mocks\\mocks.json")]
+    [InlineData("\\\\server\\share\\mocks.json")]
+    [InlineData("missing.json")]
+    public async Task ReportsMachineSpecificPath(string path)
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync(GetPluginConfig($$"""{ "mocksFile": {{JsonSerializer.Serialize(path)}} }"""), portable: true);
+
+        Assert.Equal(2, exitCode);
+        Assert.Contains("mySection.mocksFile", GetPaths(result, "errors"));
+    }
+
+    [Fact]
+    public async Task ReportsAbsolutePath()
+    {
+        var mocksFile = Path.Combine(_tempDir, "mocks.json");
+        await WriteFileAsync(mocksFile, "{}");
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync(GetPluginConfig($$"""{ "mocksFile": {{JsonSerializer.Serialize(mocksFile)}} }"""), portable: true);
+
+        Assert.Equal(2, exitCode);
+        var error = Assert.Single(result.GetProperty("errors").EnumerateArray());
+        Assert.Equal("mySection.mocksFile", error.GetProperty("path").GetString());
+        Assert.Contains("absolute path", error.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ReportsMissingFileInList()
+    {
+        await WriteFileAsync(Path.Combine(_tempDir, "api.json"), "{}");
+
+        var (_, result) = await ValidateWithExitCodeAsync(GetPluginConfig("""{ "specFiles": ["api.json", "missing.json"] }"""), portable: true);
+
+        Assert.Equal(["mySection.specFiles[1]"], GetPaths(result, "errors"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReportsRelativePathWithBackslashes(bool portable)
+    {
+        await WriteFileAsync(Path.Combine(_tempDir, "mocks", "mocks.json"), "{}");
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync(GetPluginConfig("""{ "mocksFile": "mocks\\mocks.json" }"""), portable: portable);
+
+        var messages = GetMessages(result, portable ? "errors" : "warnings")
+            .Where(m => m.Path == "mySection.mocksFile")
+            .Select(m => m.Message)
+            .ToList();
+        Assert.Equal(portable ? 2 : 0, exitCode);
+        Assert.Contains(messages, m => m.Contains("forward slashes", StringComparison.Ordinal));
+        // Plugins don't treat a backslash as a separator outside Windows, so the file isn't found there
+        Assert.Equal(!OperatingSystem.IsWindows(), messages.Any(m => m.Contains("not found", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData("MockResponsePlugin", null, "plugins[0]")]
+    [InlineData("MockResponsePlugin", """{ "noMocks": false }""", "mySection.mocksFile")]
+    [InlineData("RateLimitingPlugin", """{ "whenLimitExceeded": "Custom" }""", "mySection.customResponseFile")]
+    public async Task ReportsMissingDefaultInputFile(string pluginName, string? section, string expectedPath)
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync(GetDefaultInputConfig(pluginName, section), portable: true);
+
+        Assert.Equal(2, exitCode);
+        Assert.Equal([expectedPath], GetPaths(result, "errors"));
+    }
+
+    [Theory]
+    [InlineData("MockResponsePlugin", """{ "noMocks": true }""", null)]
+    [InlineData("RateLimitingPlugin", """{ "whenLimitExceeded": "Throttle" }""", null)]
+    [InlineData("RateLimitingPlugin", null, null)]
+    [InlineData("MockResponsePlugin", null, "mocks.json")]
+    [InlineData("MockResponsePlugin", """{ "mocksFile": "my-mocks.json" }""", "my-mocks.json")]
+    public async Task AcceptsUnusedOrExistingDefaultInputFile(string pluginName, string? section, string? existingFile)
+    {
+        if (existingFile is not null)
+        {
+            await WriteFileAsync(Path.Combine(_tempDir, existingFile), """{ "mocks": [] }""");
+        }
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync(GetDefaultInputConfig(pluginName, section), portable: true);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+    }
+
+    [Fact]
+    public async Task ReportsPathWithSurroundingSpacesAsMissing()
+    {
+        await WriteFileAsync(Path.Combine(_tempDir, "mocks.json"), """{ "mocks": [] }""");
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync(
+            GetDefaultInputConfig("MockResponsePlugin", """{ "mocksFile": " mocks.json " }"""), portable: true);
+
+        Assert.Equal(2, exitCode);
+        Assert.All(GetPaths(result, "errors"), p => Assert.Equal("mySection.mocksFile", p));
+        Assert.Contains(GetMessages(result, "errors"), m => m.Message.Contains("not found", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ReportsInvalidPathWithoutFailing()
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync(
+            GetDefaultInputConfig("MockResponsePlugin", """{ "mocksFile": "mocks\u0000.json" }"""), portable: true);
+
+        Assert.Equal(2, exitCode);
+        Assert.Equal(["mySection.mocksFile"], GetPaths(result, "errors"));
+        Assert.Contains(GetMessages(result, "errors"), m => m.Message.Contains("isn't a valid path", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false, false, """{ "mocksFile": "mocks.json" }""", "mySection.mocksFile")]
+    [InlineData(false, false, null, "plugins[0]")]
+    [InlineData(true, false, """{ "mocksFile": "shared/mocks.json" }""", "mySection.mocksFile")]
+    [InlineData(false, true, """{ "mocksFile": "mocks.json" }""", "mySection.mocksFile")]
+    [InlineData(false, true, null, "plugins[0]")]
+    public async Task ReportsSymbolicLinkToOutsideOrMissingTarget(bool linkFolder, bool broken, string? section, string expectedPath)
+    {
+        var outsideDir = Directory.CreateTempSubdirectory("devproxy-validate-outside").FullName;
+        try
+        {
+            var target = Path.Combine(outsideDir, "mocks.json");
+            if (!broken)
+            {
+                await WriteFileAsync(target, """{ "mocks": [] }""");
+            }
+
+            if (linkFolder)
+            {
+                _ = Directory.CreateSymbolicLink(Path.Combine(_tempDir, "shared"), outsideDir);
+            }
+            else
+            {
+                _ = File.CreateSymbolicLink(Path.Combine(_tempDir, "mocks.json"), target);
+            }
+
+            var (exitCode, result) = await ValidateWithExitCodeAsync(GetDefaultInputConfig("MockResponsePlugin", section), portable: true);
+
+            Assert.Equal(2, exitCode);
+            Assert.Equal([expectedPath], GetPaths(result, "errors"));
+            Assert.Contains(GetMessages(result, "errors"), m => m.Message.Contains(broken ? "doesn't exist" : "outside the project", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(outsideDir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("mocks:latest.json", false)]
+    [InlineData("reports?/mocks.json", false)]
+    [InlineData("mocks\u0001.json", false)]
+    [InlineData("nul.json", false)]
+    [InlineData("data/Com1/mocks.json", false)]
+    [InlineData("mocks.json.", false)]
+    [InlineData("data /mocks.json", false)]
+    [InlineData("mocks:latest.json", true)]
+    public async Task ReportsNamesThatWindowsDoesNotAllow(string mocksFile, bool portable)
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync(
+            GetDefaultInputConfig("MockResponsePlugin", JsonSerializer.Serialize(new { mocksFile })), portable: portable);
+
+        Assert.Equal(portable ? 2 : 0, exitCode);
+        Assert.Contains(GetMessages(result, portable ? "errors" : "warnings"),
+            m => m.Path == "mySection.mocksFile" &&
+                // Windows already rejects control characters as invalid path characters
+                (m.Message.Contains("Windows doesn't allow", StringComparison.Ordinal) || m.Message.Contains("isn't a valid path", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData("console.json")]
+    [InlineData("data/nul-mocks.json")]
+    [InlineData("../project/mocks.json")]
+    public async Task AcceptsNamesThatOnlyResembleReservedWindowsNames(string mocksFile)
+    {
+        var projectDir = Path.Combine(_tempDir, "project");
+        await WriteFileAsync(Path.Combine(projectDir, ".git", "HEAD"), "ref: refs/heads/main");
+        await WriteFileAsync(Path.GetFullPath(mocksFile, projectDir), """{ "mocks": [] }""");
+        var configFile = Path.Combine(projectDir, "devproxyrc.json");
+        await WriteFileAsync(configFile, GetDefaultInputConfig("MockResponsePlugin", JsonSerializer.Serialize(new { mocksFile })));
+
+        var (exitCode, result) = await ValidateFileAsync(configFile, portable: true);
+
+        Assert.Equal(0, exitCode);
+        Assert.DoesNotContain(GetMessages(result, "warnings"), m => m.Message.Contains("Windows doesn't allow", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("file link", true)]
+    [InlineData("file link", false)]
+    [InlineData("folder link", true)]
+    [InlineData("folder link", false)]
+    [InlineData("parent segments", true)]
+    [InlineData("parent segments", false)]
+    public async Task ReportsSymbolicLinkChainThatLeavesTheProjectAndReturns(string form, bool explicitMocksFile)
+    {
+        var projectDir = Path.Combine(_tempDir, "project");
+        var devProxyDir = Path.Combine(projectDir, ".devproxy");
+        var outsideDir = Path.Combine(_tempDir, "outside");
+        await WriteFileAsync(Path.Combine(projectDir, ".git", "HEAD"), "ref: refs/heads/main");
+        await WriteFileAsync(Path.Combine(devProxyDir, "data", "mocks.json"), """{ "mocks": [] }""");
+        _ = Directory.CreateDirectory(outsideDir);
+        var mocksLink = Path.Combine(devProxyDir, "mocks.json");
+        switch (form)
+        {
+            case "file link":
+                _ = File.CreateSymbolicLink(mocksLink, Path.Combine("..", "..", "outside", "return.json"));
+                _ = File.CreateSymbolicLink(Path.Combine(outsideDir, "return.json"), Path.Combine("..", "project", ".devproxy", "data", "mocks.json"));
+                break;
+            case "folder link":
+                _ = File.CreateSymbolicLink(mocksLink, Path.Combine("..", "..", "outside", "back", "mocks.json"));
+                _ = Directory.CreateSymbolicLink(Path.Combine(outsideDir, "back"), Path.Combine("..", "project", ".devproxy", "data"));
+                break;
+            default:
+                _ = Directory.CreateDirectory(Path.Combine(outsideDir, "needed"));
+                _ = File.CreateSymbolicLink(mocksLink, Path.Combine("..", "..", "outside", "needed", "..", "..", "project", ".devproxy", "data", "mocks.json"));
+                break;
+        }
+        var configFile = Path.Combine(devProxyDir, "devproxyrc.json");
+        await WriteFileAsync(configFile,
+            GetDefaultInputConfig("MockResponsePlugin", explicitMocksFile ? """{ "mocksFile": "mocks.json" }""" : null));
+
+        var (exitCode, result) = await ValidateFileAsync(configFile, portable: true);
+
+        Assert.Equal(2, exitCode);
+        Assert.Contains(GetMessages(result, "errors"), m => m.Message.Contains("outside the project", StringComparison.Ordinal));
+
+        var (_, warningsResult) = await ValidateFileAsync(configFile, portable: false);
+        Assert.Contains(GetMessages(warningsResult, "warnings"), m => m.Message.Contains("outside the project", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ResolvesParentFolderInSymbolicLinkTargetAfterPrecedingLinks()
+    {
+        // Windows applies .. in link targets to the target text, so the link resolves inside the project
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var outsideDir = Directory.CreateTempSubdirectory("devproxy-validate-outside").FullName;
+        try
+        {
+            await WriteFileAsync(Path.Combine(outsideDir, "mocks.json"), """{ "mocks": [] }""");
+            _ = Directory.CreateDirectory(Path.Combine(outsideDir, "subdir"));
+            await WriteFileAsync(Path.Combine(_tempDir, "mocks.json"), """{ "mocks": [] }""");
+            _ = Directory.CreateSymbolicLink(Path.Combine(_tempDir, "dir"), Path.GetRelativePath(_tempDir, Path.Combine(outsideDir, "subdir")));
+            _ = File.CreateSymbolicLink(Path.Combine(_tempDir, "entry.json"), Path.Combine("dir", "..", "mocks.json"));
+
+            var (exitCode, result) = await ValidateWithExitCodeAsync(
+                GetDefaultInputConfig("MockResponsePlugin", """{ "mocksFile": "entry.json" }"""), portable: true);
+
+            Assert.Equal(2, exitCode);
+            Assert.Equal(["mySection.mocksFile"], GetPaths(result, "errors"));
+            Assert.Contains(GetMessages(result, "errors"), m => m.Message.Contains("outside the project", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(outsideDir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, null, "plugins[0]")]
+    [InlineData(true, """{ "mocksFile": "shared/mocks.json" }""", "mySection.mocksFile")]
+    public async Task ReportsSymbolicLinkWithAbsoluteTargetInsideProject(bool linkFolder, string? section, string expectedPath)
+    {
+        await WriteFileAsync(Path.Combine(_tempDir, "data", "mocks.json"), """{ "mocks": [] }""");
+        if (linkFolder)
+        {
+            _ = Directory.CreateSymbolicLink(Path.Combine(_tempDir, "shared"), Path.Combine(_tempDir, "data"));
+        }
+        else
+        {
+            _ = File.CreateSymbolicLink(Path.Combine(_tempDir, "mocks.json"), Path.Combine(_tempDir, "data", "mocks.json"));
+        }
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync(GetDefaultInputConfig("MockResponsePlugin", section), portable: true);
+
+        Assert.Equal(2, exitCode);
+        Assert.Equal([expectedPath], GetPaths(result, "errors"));
+        Assert.Contains(GetMessages(result, "errors"), m => m.Message.Contains("absolute target", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("MockResponsePlugin", """{ "mocksFile": "" }""", "mySection.mocksFile")]
+    [InlineData("CrudApiPlugin", """{ "apiFile": "  " }""", "mySection.apiFile")]
+    [InlineData("RateLimitingPlugin", """{ "whenLimitExceeded": "Custom", "customResponseFile": "" }""", "mySection.customResponseFile")]
+    public async Task ReportsBlankDefaultInputFileAsMissing(string plugin, string section, string expectedPath)
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync(GetDefaultInputConfig(plugin, section), portable: true);
+
+        Assert.Equal(2, exitCode);
+        Assert.Equal([expectedPath], GetPaths(result, "errors"));
+        Assert.Contains(GetMessages(result, "errors"), m => m.Message.Contains("blank", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("RateLimitingPlugin", """{ "customResponseFile": "" }""")]
+    [InlineData("MockResponsePlugin", """{ "noMocks": true, "mocksFile": "" }""")]
+    public async Task IgnoresBlankInputFileWhenNotUsed(string plugin, string section)
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync(GetDefaultInputConfig(plugin, section), portable: true);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReportsSymbolicLinkWhoseTargetReentersTheProjectByFolderName(bool explicitMocksFile)
+    {
+        var projectDir = Path.Combine(_tempDir, "original");
+        await WriteFileAsync(Path.Combine(projectDir, ".git", "HEAD"), "ref: refs/heads/main");
+        await WriteFileAsync(Path.Combine(projectDir, "data", "mocks.json"), """{ "mocks": [] }""");
+        _ = File.CreateSymbolicLink(Path.Combine(projectDir, "mocks.json"), Path.Combine("..", "original", "data", "mocks.json"));
+        var configFile = Path.Combine(projectDir, "devproxyrc.json");
+        await WriteFileAsync(configFile,
+            GetDefaultInputConfig("MockResponsePlugin", explicitMocksFile ? """{ "mocksFile": "mocks.json" }""" : null));
+
+        var (exitCode, result) = await ValidateFileAsync(configFile, portable: true);
+
+        Assert.Equal(2, exitCode);
+        Assert.Contains(GetMessages(result, "errors"), m => m.Message.Contains("outside the project", StringComparison.Ordinal));
+
+        var (_, warningsResult) = await ValidateFileAsync(configFile, portable: false);
+        Assert.Contains(GetMessages(warningsResult, "warnings"), m => m.Message.Contains("outside the project", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AcceptsProjectReachedThroughAbsoluteSymbolicLink()
+    {
+        // a temp folder that goes through a system link, like /var on macOS, would hide the alias
+        var tempDir = GetCanonicalPath(_tempDir);
+        var projectDir = Path.Combine(tempDir, "project");
+        await WriteFileAsync(Path.Combine(projectDir, ".git", "HEAD"), "ref: refs/heads/main");
+        await WriteFileAsync(Path.Combine(projectDir, ".devproxy", "data", "mocks.json"), """{ "mocks": [] }""");
+        await WriteFileAsync(Path.Combine(projectDir, ".devproxy", "devproxyrc.json"),
+            GetDefaultInputConfig("MockResponsePlugin", """{ "mocksFile": "data/mocks.json" }"""));
+        var aliasDir = Path.Combine(tempDir, "alias");
+        _ = Directory.CreateSymbolicLink(aliasDir, projectDir);
+
+        var (exitCode, result) = await ValidateFileAsync(Path.Combine(aliasDir, ".devproxy", "devproxyrc.json"), portable: true);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+        Assert.DoesNotContain("mySection.mocksFile", GetPaths(result, "warnings"));
+    }
+
+    [Fact]
+    public async Task AcceptsSymbolicLinkWithParentSegmentsThatStaysInsideProject()
+    {
+        var devProxyDir = Path.Combine(_tempDir, ".devproxy");
+        await WriteFileAsync(Path.Combine(_tempDir, ".git", "HEAD"), "ref: refs/heads/main");
+        await WriteFileAsync(Path.Combine(_tempDir, "data", "mocks.json"), """{ "mocks": [] }""");
+        var configFile = Path.Combine(devProxyDir, "devproxyrc.json");
+        await WriteFileAsync(configFile, GetDefaultInputConfig("MockResponsePlugin", null));
+        _ = File.CreateSymbolicLink(Path.Combine(devProxyDir, "mocks.json"), Path.Combine("..", "data", "mocks.json"));
+
+        var (exitCode, result) = await ValidateFileAsync(configFile, portable: true);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+    }
+
+    [Fact]
+    public async Task AcceptsRelativeSymbolicLinkInsideProject()
+    {
+        await WriteFileAsync(Path.Combine(_tempDir, "data", "mocks.json"), """{ "mocks": [] }""");
+        _ = File.CreateSymbolicLink(Path.Combine(_tempDir, "mocks.json"), Path.Combine("data", "mocks.json"));
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync(GetDefaultInputConfig("MockResponsePlugin", null), portable: true);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+    }
+
+    [Fact]
+    public async Task AcceptsPortablePaths()
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
+            {
+              "requiredVersion": ">=0.0.1",
+              "reportsFolder": "reports",
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "mySection" }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"],
+              "mySection": {
+                "specFile": "https://example.com/api.json",
+                "rewritesFile": "~appFolder/rewrites.json",
+                "signingKeyFile": "keys/signing.key",
+                "unrelatedFile": "/not/checked.json"
+              }
+            }
+            """, portable: true);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+        Assert.DoesNotContain(GetPaths(result, "warnings"), p => p.StartsWith("mySection", StringComparison.Ordinal) || p == "reportsFolder");
+    }
+
+    [Theory]
+    [InlineData("""{ "watchPids": [1234] }""", "watchPids")]
+    [InlineData("""{ "mySection": { "preferredBrowserPath": "/Applications/Edge.app" } }""", "mySection.preferredBrowserPath")]
+    public async Task ReportsMachineSpecificSettings(string settings, string path)
+    {
+        using var settingsDoc = JsonDocument.Parse(settings);
+        var config = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(GetPluginConfig("{}"))!;
+        foreach (var setting in settingsDoc.RootElement.EnumerateObject())
+        {
+            config[setting.Name] = setting.Value.Clone();
+        }
+
+        var (nonPortableExitCode, nonPortableResult) = await ValidateWithExitCodeAsync(JsonSerializer.Serialize(config));
+        var (portableExitCode, portableResult) = await ValidateWithExitCodeAsync(JsonSerializer.Serialize(config), portable: true);
+
+        Assert.Equal(0, nonPortableExitCode);
+        Assert.Contains(path, GetPaths(nonPortableResult, "warnings"));
+        Assert.Equal(2, portableExitCode);
+        Assert.Contains(path, GetPaths(portableResult, "errors"));
+    }
+
+    [Fact]
+    public async Task ReportsFixedPortsAndAddressesAsWarningsOnly()
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""
+            {
+              "requiredVersion": ">=0.0.1",
+              "port": 3000,
+              "apiPort": 3001,
+              "ipAddress": "192.168.1.10",
+              "urlsToWatch": []
+            }
+            """, portable: true);
+
+        Assert.Equal(0, exitCode);
+        var warnings = GetPaths(result, "warnings");
+        Assert.Contains("port", warnings);
+        Assert.Contains("apiPort", warnings);
+        Assert.Contains("ipAddress", warnings);
+    }
+
+    [Fact]
+    public async Task DoesNotReportDefaultPortsAndAddresses()
+    {
+        var (_, result) = await ValidateWithExitCodeAsync("""
+            { "port": 0, "apiPort": 8897, "ipAddress": "127.0.0.1", "urlsToWatch": [] }
+            """, portable: true);
+
+        var warnings = GetPaths(result, "warnings");
+        Assert.DoesNotContain("port", warnings);
+        Assert.DoesNotContain("apiPort", warnings);
+        Assert.DoesNotContain("ipAddress", warnings);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReportsSchemaThatDoesNotSatisfyRequiredVersion(bool portable)
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
+            {
+              "$schema": "https://example.com/schemas/v0.0.1/rc.schema.json",
+              "requiredVersion": ">={{ProxyUtils.NormalizeVersion(ProxyUtils.ProductVersion)}}",
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "mySection" }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"],
+              "mySection": { "$schema": "https://example.com/schemas/v0.0.1/plugin.schema.json" }
+            }
+            """, portable: portable);
+
+        Assert.Equal(portable ? 2 : 0, exitCode);
+        var messages = GetMessages(result, portable ? "errors" : "warnings");
+        Assert.Contains(messages, m => m.Path == "$schema" && m.Message.Contains("doesn't satisfy", StringComparison.Ordinal));
+        Assert.Contains(messages, m => m.Path == "mySection.$schema" && m.Message.Contains("doesn't satisfy", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("4.2.0-beta.1")]
+    [InlineData("^4.2.0-beta.1")]
+    [InlineData("<4.2.0")]
+    public async Task AcceptsStableSchemaForPrereleaseRequiredVersion(string requiredVersion)
+    {
+        var (_, result) = await ValidateWithExitCodeAsync($$"""
+            {
+              "$schema": "https://example.com/schemas/v4.2.0/rc.schema.json",
+              "requiredVersion": "{{requiredVersion}}",
+              "urlsToWatch": []
+            }
+            """, portable: true);
+
+        Assert.DoesNotContain(GetMessages(result, "errors").Concat(GetMessages(result, "warnings")),
+            m => m.Path == "$schema" && m.Message.Contains("doesn't satisfy", StringComparison.Ordinal));
+        Assert.DoesNotContain("$schema", GetPaths(result, "errors"));
+    }
+
+    [Theory]
+    [InlineData("4.2.0", "^4.2.0")]
+    [InlineData("4.2.0-beta.1", "^4.2.0-beta.1")]
+    [InlineData("4.2.0-beta.1+abc123", "^4.2.0-beta.1")]
+    public void SuggestsRequiredVersionThatTheRunningVersionSatisfies(string productVersion, string expected)
+    {
+        var suggestion = ConfigPortabilityChecker.GetSuggestedRequiredVersion(productVersion);
+
+        Assert.Equal(expected, suggestion);
+        Assert.True(VersionRequirement.TryIsSatisfiedBy(suggestion, productVersion, out var isSatisfied));
+        Assert.True(isSatisfied);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReportsMissingRequiredVersionOnlyWhenPortable(bool portable)
+    {
+        var (_, result) = await ValidateWithExitCodeAsync("""{ "urlsToWatch": [] }""", portable: portable);
+
+        Assert.Equal(portable, GetPaths(result, "warnings").Contains(VersionRequirementKey));
+        Assert.DoesNotContain(VersionRequirementKey, GetPaths(result, "errors"));
+    }
+
+    [Theory]
+    [InlineData("<0.0.1", "errors")]
+    [InlineData(">=0.0.1", null)]
+    [InlineData("latest", "warnings")]
+    public async Task ChecksDevProxyNpmPackageVersion(string version, string? expectedIn)
+    {
+        await WriteFileAsync(Path.Combine(_tempDir, "package.json"), $$"""
+            { "devDependencies": { "@devproxy/cli": "{{version}}" } }
+            """);
+
+        var (_, result) = await ValidateWithExitCodeAsync("""{ "urlsToWatch": [] }""");
+
+        foreach (var property in new[] { "errors", "warnings" })
+        {
+            Assert.Equal(property == expectedIn, GetPaths(result, property).Contains("package.json"));
+        }
+        if (expectedIn == "errors")
+        {
+            var error = Assert.Single(GetMessages(result, "errors"), m => m.Path == "package.json");
+            Assert.Contains("npx devproxy config validate -c \"devproxyrc.json\"", error.Message, StringComparison.Ordinal);
+        }
     }
 
     private async Task<JsonElement> ValidateAsync(string config, string fileName = "devproxyrc.json") =>
         (await ValidateWithExitCodeAsync(config, fileName)).Result;
 
-    private async Task<(int ExitCode, JsonElement Result)> ValidateWithExitCodeAsync(string config, string fileName = "devproxyrc.json")
+    private async Task<(int ExitCode, JsonElement Result)> ValidateWithExitCodeAsync(string config, string fileName = "devproxyrc.json", bool portable = false)
     {
         var configFile = Path.Combine(_tempDir, fileName);
+        _ = Directory.CreateDirectory(Path.GetDirectoryName(configFile)!);
         await File.WriteAllTextAsync(configFile, config);
+        return await ValidateFileAsync(configFile, portable);
+    }
 
+    private static async Task<(int ExitCode, JsonElement Result)> ValidateFileAsync(string configFile, bool portable)
+    {
         var logger = new CapturingLogger();
         using var httpClient = new HttpClient(new SchemaHandler());
-        var exitCode = await ConfigCommand.ValidateConfigCoreAsync(configFile, true, httpClient, logger, CancellationToken.None);
+        var exitCode = await ConfigCommand.ValidateConfigCoreAsync(configFile, portable, true, httpClient, logger, CancellationToken.None);
 
         var json = Assert.Single(logger.Messages);
         using var doc = JsonDocument.Parse(json);
         return (exitCode, doc.RootElement.Clone());
     }
+
+    private const string VersionRequirementKey = "requiredVersion";
+
+    private static string GetPluginConfig(string section) => $$"""
+        {
+          "requiredVersion": ">=0.0.1",
+          "plugins": [
+            { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "mySection" }
+          ],
+          "urlsToWatch": ["https://api.example.com/*"],
+          "mySection": {{section}}
+        }
+        """;
+
+    // A project with a git repository and Dev Proxy files in .devproxy that
+    // reference a mock in .devproxy and a spec file at specFile.
+    private static string CreatePortableProject(string folder, string specFile)
+    {
+        _ = Directory.CreateDirectory(Path.Combine(folder, ".git"));
+        File.WriteAllText(Path.Combine(folder, "specs", "api.json").EnsureFolder(), "{}");
+        File.WriteAllText(Path.Combine(folder, ".devproxy", "mocks", "mocks.json").EnsureFolder(), """{ "mocks": [] }""");
+        File.WriteAllText(Path.Combine(folder, ".devproxy", "devproxyrc.json"), $$"""
+            {
+              "requiredVersion": ">=0.0.1",
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "mySection" }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"],
+              "mySection": {
+                "mocksFile": "mocks/mocks.json",
+                "specFile": {{JsonSerializer.Serialize(specFile)}}
+              }
+            }
+            """);
+        return folder;
+    }
+
+    private static void CopyDirectory(string source, string target)
+    {
+        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+        {
+            File.Copy(file, Path.Combine(target, Path.GetRelativePath(source, file)).EnsureFolder());
+        }
+        _ = Directory.CreateDirectory(Path.Combine(target, ".git"));
+    }
+
+    private static string GetDefaultInputConfig(string pluginName, string? section) =>
+        section is null
+            ? $$"""
+                {
+                  "requiredVersion": ">=0.0.1",
+                  "plugins": [{ "name": "{{pluginName}}", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+                  "urlsToWatch": ["https://api.example.com/*"]
+                }
+                """
+            : $$"""
+                {
+                  "requiredVersion": ">=0.0.1",
+                  "plugins": [{ "name": "{{pluginName}}", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "mySection" }],
+                  "urlsToWatch": ["https://api.example.com/*"],
+                  "mySection": {{section}}
+                }
+                """;
+
+    private static string GetCanonicalPath(string path)
+    {
+        var root = Path.GetPathRoot(path)!;
+        var current = root;
+        foreach (var segment in path[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, segment);
+            current = Directory.ResolveLinkTarget(current, returnFinalTarget: true)?.FullName ?? current;
+        }
+        return current;
+    }
+
+    private static Task WriteFileAsync(string path, string contents) =>
+        File.WriteAllTextAsync(path.EnsureFolder(), contents);
+
+    private static List<(string Path, string Message)> GetMessages(JsonElement result, string property) =>
+        [.. result.GetProperty(property).EnumerateArray().Select(e => (e.GetProperty("path").GetString()!, e.GetProperty("message").GetString()!))];
 
     private static string CopyPluginAssembly()
     {
@@ -517,7 +1216,7 @@ public sealed class ConfigValidateTests : IDisposable
         var pluginsDir = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "validate-test-plugins")).FullName;
         var pluginPath = Path.Combine(pluginsDir, Path.GetFileName(pluginAssembly));
         File.Copy(pluginAssembly, pluginPath, overwrite: true);
-        return pluginPath;
+        return $"~appFolder/validate-test-plugins/{Path.GetFileName(pluginAssembly)}";
     }
 
     private static List<string> GetPaths(JsonElement result, string property) =>
@@ -546,5 +1245,14 @@ public sealed class ConfigValidateTests : IDisposable
                 Messages.Add(formatter(state, exception));
             }
         }
+    }
+}
+
+file static class PathExtensions
+{
+    public static string EnsureFolder(this string path)
+    {
+        _ = Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        return path;
     }
 }

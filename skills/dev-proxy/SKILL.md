@@ -1,8 +1,8 @@
 ---
 name: dev-proxy
 metadata:
-  version: 1.2.0
-description: "Simulate API failures, mock responses, test rate limiting, and analyze API traffic using Dev Proxy's plugin-based proxy engine. WHEN: 'mock API responses', 'simulate API errors', 'test rate limiting', 'test error handling', 'mock OpenAI responses', 'test AI app', 'analyze API usage', 'configure Dev Proxy', 'install Dev Proxy', 'set up Dev Proxy', 'use Dev Proxy in CI/CD', 'chaos testing for APIs', 'run Dev Proxy in background', 'detached mode', 'run Dev Proxy detached', 'use Dev Proxy with an API emulator'."
+  version: 1.3.0
+description: "Simulate API failures, mock responses, test rate limiting, and analyze API traffic using Dev Proxy's plugin-based proxy engine. WHEN: 'mock API responses', 'simulate API errors', 'test rate limiting', 'test error handling', 'mock OpenAI responses', 'test AI app', 'analyze API usage', 'configure Dev Proxy', 'install Dev Proxy', 'set up Dev Proxy', 'use Dev Proxy in CI/CD', 'chaos testing for APIs', 'run Dev Proxy in background', 'detached mode', 'run Dev Proxy detached', 'use Dev Proxy with an API emulator', 'share Dev Proxy setup', 'commit Dev Proxy config', 'portable Dev Proxy config'."
 ---
 
 # Dev Proxy
@@ -68,6 +68,12 @@ STOP — Read [references/analyze-api-usage.md](references/analyze-api-usage.md)
 Automate API testing in GitHub Actions, Azure Pipelines, or any CI system. To test a single command, such as a test suite, use `devproxy run -- <command>`.
 
 STOP — Read [references/ci-cd-integration.md](references/ci-cd-integration.md) for `devproxy run`, GitHub Actions setup, Azure Pipelines config, general CI patterns, and pipeline templates.
+
+### Portable Setups
+
+Commit Dev Proxy files so that teammates, CI and coding agents can use them after cloning, and check for settings that would break on other machines.
+
+STOP — Read [references/portable-setups.md](references/portable-setups.md) for the project layout, path rules, version pinning and `devproxy config validate --portable`.
 
 ### Configuration & Plugin Reference
 
