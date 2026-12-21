@@ -116,6 +116,13 @@ static partial class ConfigPortabilityChecker
             errors,
             warnings);
 
+        foreach (var include in configuration.GetSection(ConfigComposition.IncludeKey).GetChildren())
+        {
+            // a missing included config file is already reported as an error.
+            // Dev Proxy treats backslashes in includes as separators on every OS.
+            CheckPath(context, $"{ConfigComposition.IncludeKey}[{include.Key}]", include.Value, PathKind.Output, normalizeSeparators: true);
+        }
+
         CheckPath(context, "reportsFolder", configuration["reportsFolder"], PathKind.Output);
         CheckMachineSettings(context, configuration);
 
@@ -238,7 +245,7 @@ static partial class ConfigPortabilityChecker
         }
     }
 
-    private static void CheckPath(CheckContext context, string settingPath, string? value, PathKind kind)
+    private static void CheckPath(CheckContext context, string settingPath, string? value, PathKind kind, bool normalizeSeparators = false)
     {
         if (string.IsNullOrWhiteSpace(value) || IsWebUrl(value))
         {
@@ -246,7 +253,7 @@ static partial class ConfigPortabilityChecker
         }
 
         // Plugins use the value as-is, so surrounding spaces are part of the path
-        var path = value;
+        var path = normalizeSeparators ? value.Replace('\\', '/') : value;
         if (path.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
         {
             context.AddMachineDependent(settingPath,

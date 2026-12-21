@@ -777,6 +777,26 @@ public sealed class ConfigValidateTests : IDisposable
         Assert.Empty(GetPaths(result, "errors"));
     }
 
+    [Fact]
+    public async Task ReportsAbsoluteIncludePathAsMachineDependent()
+    {
+        var included = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://a.example.com/*"]
+            }
+            """);
+        var config = $$"""{ "include": [{{JsonSerializer.Serialize(included)}}] }""";
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync(config);
+        var (portableExitCode, portableResult) = await ValidateWithExitCodeAsync(config, portable: true);
+
+        Assert.Equal(0, exitCode);
+        Assert.Contains("include[0]", GetPaths(result, "warnings"));
+        Assert.Equal(2, portableExitCode);
+        Assert.Equal(["include[0]"], GetPaths(portableResult, "errors"));
+    }
+
     [Theory]
     [InlineData(new[] { "validate" }, false)]
     [InlineData(new[] { "validate", "--portable" }, true)]
