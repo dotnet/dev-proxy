@@ -797,6 +797,65 @@ public sealed class ConfigValidateTests : IDisposable
         Assert.Equal(["include[0]"], GetPaths(portableResult, "errors"));
     }
 
+    [Fact]
+    public async Task DoesNotReportIncludedGlobalSettingsThatRootOverrides()
+    {
+        _ = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "watchPids": [1234],
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://a.example.com/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync(
+            """{ "include": ["a/devproxyrc.json"], "watchPids": [] }""", portable: true);
+
+        Assert.Equal(0, exitCode);
+        Assert.DoesNotContain("watchPids", GetPaths(result, "warnings"));
+    }
+
+    [Fact]
+    public async Task ReportsMissingRequiredVersionOnceForComposedConfiguration()
+    {
+        foreach (var name in new[] { "a", "b" })
+        {
+            _ = WriteIncludedConfig($"{name}/devproxyrc.json", $$"""
+                {
+                  "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+                  "urlsToWatch": ["https://{{name}}.example.com/*"]
+                }
+                """);
+        }
+
+        var (_, result) = await ValidateWithExitCodeAsync(
+            """{ "include": ["a/devproxyrc.json", "b/devproxyrc.json"] }""", portable: true);
+        var (_, resultWithRequiredVersion) = await ValidateWithExitCodeAsync(
+            """{ "include": ["a/devproxyrc.json", "b/devproxyrc.json"], "requiredVersion": ">=0.0.1" }""", portable: true);
+
+        var warning = Assert.Single(result.GetProperty("warnings").EnumerateArray(), w => w.GetProperty("path").GetString() == VersionRequirementKey);
+        Assert.False(warning.TryGetProperty("source", out var source) && source.ValueKind != JsonValueKind.Null);
+        Assert.DoesNotContain(VersionRequirementKey, GetPaths(resultWithRequiredVersion, "warnings"));
+    }
+
+    [Fact]
+    public async Task ReportsGlobalSettingsThatOnlyAnIncludeSetsWithTheirSource()
+    {
+        var included = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "watchPids": [1234],
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://a.example.com/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""{ "include": ["a/devproxyrc.json"] }""", portable: true);
+
+        Assert.Equal(2, exitCode);
+        var error = Assert.Single(result.GetProperty("errors").EnumerateArray(), e => e.GetProperty("path").GetString() == "watchPids");
+        Assert.Equal(included, error.GetProperty("source").GetString());
+    }
+
     [Theory]
     [InlineData(new[] { "validate" }, false)]
     [InlineData(new[] { "validate", "--portable" }, true)]

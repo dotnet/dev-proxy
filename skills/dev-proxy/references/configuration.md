@@ -69,7 +69,7 @@ To simulate several APIs in one project, keep a config per API and compose them 
 - Reports are stored by plugin name. If the same reporting plugin (for example `OpenApiValidationPlugin`) is used in more than one included config, or listed twice in one config, only the report of the last instance is kept.
 - Global settings like `logLevel` or `port` merge from included configs. The root config overrides them. If two included configs set a global setting to different values, Dev Proxy reports a conflict naming both files; set the value in the root config to resolve it.
 - The root config doesn't need its own `plugins`. Included configs can't include other configs.
-- Dev Proxy watches included configs and reloads when they change. `devproxy config validate` validates each included config and reports the file an error comes from.
+- Dev Proxy watches included configs and reloads when they change. `devproxy config validate` validates each included config and reports the file an error comes from. It checks global settings once for the composed configuration, like Dev Proxy uses them, so values that the root config overrides aren't reported.
 
 ## Environment Variable Placeholders
 

@@ -165,9 +165,20 @@ static class ConfigComposition
     internal static Dictionary<string, string?> MergeGlobalSettings(
         IConfiguration rootConfiguration,
         IEnumerable<IncludedConfig> includes,
-        out List<IncludedSettingConflict> conflicts)
+        out List<IncludedSettingConflict> conflicts) =>
+        MergeGlobalSettings(rootConfiguration, includes, out conflicts, out _);
+
+    /// <inheritdoc cref="MergeGlobalSettings(IConfiguration, IEnumerable{IncludedConfig}, out List{IncludedSettingConflict})"/>
+    /// <param name="sources">The included config file that supplies each merged
+    /// top-level setting, by setting name.</param>
+    internal static Dictionary<string, string?> MergeGlobalSettings(
+        IConfiguration rootConfiguration,
+        IEnumerable<IncludedConfig> includes,
+        out List<IncludedSettingConflict> conflicts,
+        out Dictionary<string, IncludedConfig> sources)
     {
         conflicts = [];
+        sources = new(StringComparer.OrdinalIgnoreCase);
         var merged = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         var settingSources = new Dictionary<string, (string Source, Dictionary<string, string?> Values)>(StringComparer.OrdinalIgnoreCase);
         // Exists() is false for settings that the root config clears, for
@@ -208,6 +219,7 @@ static class ConfigComposition
                 }
 
                 settingSources[setting.Key] = (include.FilePath, values);
+                sources[setting.Key] = include;
                 foreach (var (key, value) in values)
                 {
                     merged[key] = value;

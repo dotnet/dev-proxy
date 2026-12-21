@@ -101,20 +101,29 @@ static partial class ConfigPortabilityChecker
 
     private static readonly string[] npmDependencySections = ["dependencies", "devDependencies", "optionalDependencies"];
 
-    internal static void Check(
-        string configFile,
-        IConfiguration configuration,
+    /// <summary>
+    /// A config file and the source reported with its findings: null for the
+    /// root config file, otherwise the path of the included config file.
+    /// </summary>
+    internal sealed record ConfigFile(string Path, IConfiguration Configuration, string? Source);
+
+    /// <summary>
+    /// Checks the settings that belong to a config file: its includes, its
+    /// plugins and their configuration sections, and its schemas.
+    /// </summary>
+    /// <param name="requiredVersion">The Dev Proxy version that the composed
+    /// configuration requires, which the root config file can set for its
+    /// included config files.</param>
+    internal static void CheckFile(
+        ConfigFile configFile,
         IEnumerable<(int Index, string? Name, string? PluginPath, string? ConfigSection)> enabledPlugins,
+        string? requiredVersion,
         bool portable,
         List<ConfigCommand.ValidationMessage> errors,
         List<ConfigCommand.ValidationMessage> warnings)
     {
-        var context = new CheckContext(
-            Path.GetDirectoryName(configFile) ?? ".",
-            GetProjectRoot(configFile),
-            portable,
-            errors,
-            warnings);
+        var context = CreateContext(configFile, portable, errors, warnings);
+        var configuration = configFile.Configuration;
 
         foreach (var include in configuration.GetSection(ConfigComposition.IncludeKey).GetChildren())
         {
@@ -122,9 +131,6 @@ static partial class ConfigPortabilityChecker
             // Dev Proxy treats backslashes in includes as separators on every OS.
             CheckPath(context, $"{ConfigComposition.IncludeKey}[{include.Key}]", include.Value, PathKind.Output, normalizeSeparators: true);
         }
-
-        CheckPath(context, "reportsFolder", configuration["reportsFolder"], PathKind.Output);
-        CheckMachineSettings(context, configuration);
 
         var configSections = new List<string>();
         foreach (var (index, name, pluginPath, configSectionName) in enabledPlugins)
@@ -142,9 +148,70 @@ static partial class ConfigPortabilityChecker
             CheckPluginSection(context, configSectionName, configuration.GetSection(configSectionName));
         }
 
-        CheckSchemaVersions(context, configuration, configSections);
-        CheckNpmVersion(context, configFile);
+        CheckSchemaVersions(context, configuration, configSections, requiredVersion);
     }
+
+    /// <summary>
+    /// Checks the global settings of the composed configuration once. Like at
+    /// startup, a setting comes from the root config file, unless only an
+    /// included config file sets it, and is checked in the context of the
+    /// config file that supplies it.
+    /// </summary>
+    /// <param name="includedSettings">The included config file that supplies
+    /// each global setting that the root config file doesn't set.</param>
+    internal static void CheckGlobalSettings(
+        ConfigFile rootConfigFile,
+        IReadOnlyDictionary<string, ConfigFile> includedSettings,
+        bool portable,
+        List<ConfigCommand.ValidationMessage> errors,
+        List<ConfigCommand.ValidationMessage> warnings)
+    {
+        ConfigFile GetOwner(string setting) => includedSettings.GetValueOrDefault(setting) ?? rootConfigFile;
+        CheckContext GetContext(ConfigFile owner) => CreateContext(owner, portable, errors, warnings);
+
+        var reportsFolder = GetOwner("reportsFolder");
+        CheckPath(GetContext(reportsFolder), "reportsFolder", reportsFolder.Configuration["reportsFolder"], PathKind.Output);
+
+        var watchPids = GetOwner("watchPids");
+        CheckWatchPids(GetContext(watchPids), watchPids.Configuration);
+        foreach (var (key, defaultPort, optionName) in new[] { ("port", ProxyConfiguration.DefaultPort, "--port"), ("apiPort", ProxyConfiguration.DefaultApiPort, "--api-port") })
+        {
+            var owner = GetOwner(key);
+            CheckFixedPort(GetContext(owner), owner.Configuration, key, defaultPort, optionName);
+        }
+        foreach (var key in new[] { "ipAddress", "apiIpAddress" })
+        {
+            var owner = GetOwner(key);
+            CheckFixedIPAddress(GetContext(owner), owner.Configuration, key);
+        }
+
+        var requiredVersion = GetOwner(VersionRequirement.ConfigKey);
+        if (portable && string.IsNullOrWhiteSpace(requiredVersion.Configuration[VersionRequirement.ConfigKey]))
+        {
+            GetContext(requiredVersion).AddWarning(VersionRequirement.ConfigKey,
+                $"The configuration doesn't specify which Dev Proxy version it needs. Set '{VersionRequirement.ConfigKey}', for example to {GetSuggestedRequiredVersion(ProxyUtils.ProductVersion)}, so that everyone uses a compatible version");
+        }
+
+        CheckNpmVersion(GetContext(rootConfigFile), rootConfigFile.Path);
+    }
+
+    /// <summary>
+    /// Returns the value of a global setting in the composed configuration.
+    /// </summary>
+    internal static string? GetGlobalSetting(ConfigFile rootConfigFile, IReadOnlyDictionary<string, ConfigFile> includedSettings, string setting) =>
+        (includedSettings.GetValueOrDefault(setting) ?? rootConfigFile).Configuration[setting];
+
+    private static CheckContext CreateContext(
+        ConfigFile configFile,
+        bool portable,
+        List<ConfigCommand.ValidationMessage> errors,
+        List<ConfigCommand.ValidationMessage> warnings) =>
+        new(Path.GetDirectoryName(configFile.Path) ?? ".",
+            GetProjectRoot(configFile.Path),
+            portable,
+            errors,
+            warnings,
+            configFile.Source);
 
     /// <summary>
     /// Returns the root folder of the project that contains the config file:
@@ -576,18 +643,13 @@ static partial class ConfigPortabilityChecker
     private static string EscapeControlCharacters(string value) =>
         string.Concat(value.Select(c => char.IsControl(c) ? $"\\u{(int)c:x4}" : c.ToString()));
 
-    private static void CheckMachineSettings(CheckContext context, IConfiguration configuration)
+    private static void CheckWatchPids(CheckContext context, IConfiguration configuration)
     {
         if (configuration.GetSection("watchPids").GetChildren().Any(c => !string.IsNullOrWhiteSpace(c.Value)))
         {
             context.AddMachineDependent("watchPids",
                 "Process IDs change every time a process starts and differ on other machines. Use watchProcessNames instead");
         }
-
-        CheckFixedPort(context, configuration, "port", ProxyConfiguration.DefaultPort, "--port");
-        CheckFixedPort(context, configuration, "apiPort", ProxyConfiguration.DefaultApiPort, "--api-port");
-        CheckFixedIPAddress(context, configuration, "ipAddress");
-        CheckFixedIPAddress(context, configuration, "apiIpAddress");
     }
 
     private static void CheckFixedPort(CheckContext context, IConfiguration configuration, string key, int defaultPort, string optionName)
@@ -595,8 +657,8 @@ static partial class ConfigPortabilityChecker
         if (int.TryParse(configuration[key], NumberStyles.Integer, CultureInfo.InvariantCulture, out var port) &&
             port != 0 && port != defaultPort)
         {
-            context.Warnings.Add(new(key,
-                $"Port {port} is fixed and might be in use on other machines. Unless your app needs this port, remove the setting or pass {optionName} when starting Dev Proxy"));
+            context.AddWarning(key,
+                $"Port {port} is fixed and might be in use on other machines. Unless your app needs this port, remove the setting or pass {optionName} when starting Dev Proxy");
         }
     }
 
@@ -611,20 +673,15 @@ static partial class ConfigPortabilityChecker
             return;
         }
 
-        context.Warnings.Add(new(key,
-            $"'{value}' might be an address of this machine, which other machines don't have. Unless your setup needs it, remove the setting to listen on {ProxyConfiguration.DefaultIPAddress}"));
+        context.AddWarning(key,
+            $"'{value}' might be an address of this machine, which other machines don't have. Unless your setup needs it, remove the setting to listen on {ProxyConfiguration.DefaultIPAddress}");
     }
 
-    private static void CheckSchemaVersions(CheckContext context, IConfiguration configuration, List<string> configSections)
+    private static void CheckSchemaVersions(CheckContext context, IConfiguration configuration, List<string> configSections, string? requiredVersion)
     {
-        var requiredVersion = configuration[VersionRequirement.ConfigKey];
+        // a missing requiredVersion is reported with the global settings
         if (string.IsNullOrWhiteSpace(requiredVersion))
         {
-            if (context.Portable)
-            {
-                context.Warnings.Add(new(VersionRequirement.ConfigKey,
-                    $"The configuration doesn't specify which Dev Proxy version it needs. Set '{VersionRequirement.ConfigKey}', for example to {GetSuggestedRequiredVersion(ProxyUtils.ProductVersion)}, so that everyone uses a compatible version"));
-            }
             return;
         }
 
@@ -676,7 +733,7 @@ static partial class ConfigPortabilityChecker
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
-            context.Warnings.Add(new("package.json", $"Could not read '{packageJsonPath}' to check the {NpmPackageName} version: {ex.Message}"));
+            context.AddWarning("package.json", $"Could not read '{packageJsonPath}' to check the {NpmPackageName} version: {ex.Message}");
             return;
         }
 
@@ -688,8 +745,8 @@ static partial class ConfigPortabilityChecker
         var installedVersion = ProxyUtils.ProductVersion;
         if (!VersionRequirement.TryIsSatisfiedBy(versionRange, installedVersion, out var isSatisfied))
         {
-            context.Warnings.Add(new("package.json",
-                $"Could not check the {NpmPackageName} version '{versionRange}' in '{packageJsonPath}'. Only versions like 4.2.0 and ranges like ^4.2.0 are supported"));
+            context.AddWarning("package.json",
+                $"Could not check the {NpmPackageName} version '{versionRange}' in '{packageJsonPath}'. Only versions like 4.2.0 and ranges like ^4.2.0 are supported");
             return;
         }
 
@@ -697,7 +754,7 @@ static partial class ConfigPortabilityChecker
         {
             var relativeConfigFile = Path.GetRelativePath(context.ProjectRoot, Path.GetFullPath(configFile)).Replace('\\', '/');
             context.Errors.Add(new("package.json",
-                $"The project uses {NpmPackageName} {versionRange.Trim()}, but Dev Proxy {installedVersion} is running. To use the project's version, run from '{context.ProjectRoot}': npm install, then npx devproxy config validate -c \"{relativeConfigFile}\". Without npm install, npx can download the unrelated devproxy package"));
+                $"The project uses {NpmPackageName} {versionRange.Trim()}, but Dev Proxy {installedVersion} is running. To use the project's version, run from '{context.ProjectRoot}': npm install, then npx devproxy config validate -c \"{relativeConfigFile}\". Without npm install, npx can download the unrelated devproxy package", context.Source));
         }
     }
 
@@ -764,9 +821,13 @@ static partial class ConfigPortabilityChecker
         string ProjectRoot,
         bool Portable,
         List<ConfigCommand.ValidationMessage> Errors,
-        List<ConfigCommand.ValidationMessage> Warnings)
+        List<ConfigCommand.ValidationMessage> Warnings,
+        string? Source)
     {
         public void AddMachineDependent(string path, string message) =>
-            (Portable ? Errors : Warnings).Add(new(path, message));
+            (Portable ? Errors : Warnings).Add(new(path, message, Source));
+
+        public void AddWarning(string path, string message) =>
+            Warnings.Add(new(path, message, Source));
     }
 }

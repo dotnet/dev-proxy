@@ -949,15 +949,26 @@ sealed class ConfigCommand : Command
             var hasEnabledPlugins = false;
             bool? validateSchemas = null;
             var includedUrlPatterns = new List<(string Pattern, string Source)>();
-            if (hasIncludes && configuration is not null)
+            var rootConfigFile = configuration is null ? null : new ConfigPortabilityChecker.ConfigFile(resolvedConfigFile, configuration, null);
+            IReadOnlyDictionary<string, ConfigPortabilityChecker.ConfigFile> includedSettings = new Dictionary<string, ConfigPortabilityChecker.ConfigFile>();
+            if (hasIncludes && rootConfigFile is not null)
             {
-                (hasEnabledPlugins, validateSchemas) = await ValidateIncludesAsync(
-                    configuration, resolvedConfigFile, portable, httpClient, logger, errors, warnings, pluginNames, includedUrlPatterns, cancellationToken);
+                (hasEnabledPlugins, validateSchemas, includedSettings) = await ValidateIncludesAsync(
+                    rootConfigFile, portable, httpClient, logger, errors, warnings, pluginNames, includedUrlPatterns, cancellationToken);
             }
 
+            var requiredVersion = rootConfigFile is null ? null :
+                ConfigPortabilityChecker.GetGlobalSetting(rootConfigFile, includedSettings, VersionRequirement.ConfigKey);
             hasEnabledPlugins |= await ValidateConfigFileAsync(
-                configJson!, configDoc.RootElement, configuration, resolvedConfigFile, null, hasIncludes, validateSchemas, portable,
+                configJson!, configDoc.RootElement, configuration, resolvedConfigFile, null, hasIncludes, validateSchemas, requiredVersion, portable,
                 httpClient, logger, errors, warnings, pluginNames, urlPatterns, cancellationToken);
+
+            // Global settings of included config files are merged into the
+            // root config file, so they're checked once for the composed configuration
+            if (rootConfigFile is not null)
+            {
+                ConfigPortabilityChecker.CheckGlobalSettings(rootConfigFile, includedSettings, portable, errors, warnings);
+            }
 
             if (hasIncludes)
             {
@@ -1137,11 +1148,11 @@ sealed class ConfigCommand : Command
     /// way as the root config file and reports conflicting global settings.
     /// Messages about included files contain the path of the included file.
     /// </summary>
-    /// <returns>Whether any included config file has enabled plugins, and whether
-    /// plugin settings are validated against their schemas.</returns>
-    private static async Task<(bool HasEnabledPlugins, bool ValidateSchemas)> ValidateIncludesAsync(
-        IConfiguration rootConfiguration,
-        string rootConfigFile,
+    /// <returns>Whether any included config file has enabled plugins, whether
+    /// plugin settings are validated against their schemas, and the included
+    /// config file that supplies each global setting that the root config file doesn't set.</returns>
+    private static async Task<(bool HasEnabledPlugins, bool ValidateSchemas, IReadOnlyDictionary<string, ConfigPortabilityChecker.ConfigFile> IncludedSettings)> ValidateIncludesAsync(
+        ConfigPortabilityChecker.ConfigFile root,
         bool portable,
         HttpClient httpClient,
         ILogger logger,
@@ -1151,6 +1162,7 @@ sealed class ConfigCommand : Command
         List<(string Pattern, string Source)> includedUrlPatterns,
         CancellationToken cancellationToken)
     {
+        var (rootConfigFile, rootConfiguration) = (root.Path, root.Configuration);
         List<string> includePaths;
         try
         {
@@ -1159,7 +1171,7 @@ sealed class ConfigCommand : Command
         catch (InvalidOperationException ex)
         {
             errors.Add(new(ConfigComposition.IncludeKey, ex.Message));
-            return (false, true);
+            return (false, true, new Dictionary<string, ConfigPortabilityChecker.ConfigFile>());
         }
 
         var loaded = new List<(string Path, string Json, JsonDocument Document, IConfiguration? Configuration)>();
@@ -1195,7 +1207,12 @@ sealed class ConfigCommand : Command
             loaded.Add((includePath, json!, document!, configuration));
         }
 
-        var globalSettings = ConfigComposition.MergeGlobalSettings(rootConfiguration, includes, out var conflicts);
+        var globalSettings = ConfigComposition.MergeGlobalSettings(rootConfiguration, includes, out var conflicts, out var sources);
+        var includedSettings = sources.ToDictionary(
+            s => s.Key,
+            s => new ConfigPortabilityChecker.ConfigFile(s.Value.FilePath, s.Value.Configuration, s.Value.FilePath),
+            StringComparer.OrdinalIgnoreCase);
+        var requiredVersion = ConfigPortabilityChecker.GetGlobalSetting(root, includedSettings, VersionRequirement.ConfigKey);
         foreach (var conflict in conflicts)
         {
             errors.Add(new(conflict.Setting, conflict.Message));
@@ -1207,12 +1224,11 @@ sealed class ConfigCommand : Command
             globalSettings.GetValueOrDefault(ValidateSchemasKey);
         var validateSchemas = !(bool.TryParse(validateSchemasValue, out var parsedValidateSchemas) && !parsedValidateSchemas);
 
-        if (rootConfiguration[VersionRequirement.ConfigKey] is null &&
-            globalSettings.GetValueOrDefault(VersionRequirement.ConfigKey) is { } requiredVersion &&
+        if (includedSettings.TryGetValue(VersionRequirement.ConfigKey, out var versionSource) &&
+            requiredVersion is not null &&
             VersionRequirement.GetError(requiredVersion, ProxyUtils.ProductVersion) is { } versionError)
         {
-            var versionSource = loaded.FirstOrDefault(l => l.Configuration?[VersionRequirement.ConfigKey] == requiredVersion).Path;
-            errors.Add(new(VersionRequirement.ConfigKey, versionError, versionSource));
+            errors.Add(new(VersionRequirement.ConfigKey, versionError, versionSource.Source));
         }
 
         var hasEnabledPlugins = false;
@@ -1222,13 +1238,13 @@ sealed class ConfigCommand : Command
             {
                 var urlPatterns = new List<string>();
                 hasEnabledPlugins |= await ValidateConfigFileAsync(
-                    json, document.RootElement, configuration, path, path, false, validateSchemas, portable,
+                    json, document.RootElement, configuration, path, path, false, validateSchemas, requiredVersion, portable,
                     httpClient, logger, errors, warnings, pluginNames, urlPatterns, cancellationToken);
                 includedUrlPatterns.AddRange(GetWatchedUrls(configuration, urlPatterns).Select(p => (p, path)));
             }
         }
 
-        return (hasEnabledPlugins, validateSchemas);
+        return (hasEnabledPlugins, validateSchemas, includedSettings);
     }
 
     /// <summary>
@@ -1238,6 +1254,7 @@ sealed class ConfigCommand : Command
     /// <param name="source">Path of an included config file, or null for the root config file.</param>
     /// <param name="hasIncludes">Whether the config file includes other config files, which can define plugins and URLs to watch instead.</param>
     /// <param name="validateSchemas">Whether to validate plugin settings against their schemas, or null to read it from the config file.</param>
+    /// <param name="requiredVersion">The Dev Proxy version that the composed configuration requires.</param>
     /// <returns>True if the config file has enabled plugins.</returns>
     private static async Task<bool> ValidateConfigFileAsync(
         string configJson,
@@ -1247,6 +1264,7 @@ sealed class ConfigCommand : Command
         string? source,
         bool hasIncludes,
         bool? validateSchemas,
+        string? requiredVersion,
         bool portable,
         HttpClient httpClient,
         ILogger logger,
@@ -1347,7 +1365,7 @@ sealed class ConfigCommand : Command
             var enabledPlugins = (pluginEntries ?? [])
                 .Where(p => p.Enabled && p.Error is null)
                 .Select(p => (p.Index, p.Name, p.PluginPath, p.ConfigSection));
-            ConfigPortabilityChecker.Check(configFile, configuration, enabledPlugins, portable, errors, warnings);
+            ConfigPortabilityChecker.CheckFile(new(configFile, configuration, source), enabledPlugins, requiredVersion, portable, errors, warnings);
         }
 
         allErrors.AddRange(errors.Select(e => e with { Source = source }));
