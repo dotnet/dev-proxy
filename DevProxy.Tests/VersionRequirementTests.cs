@@ -26,13 +26,17 @@ public class VersionRequirementTests
     [InlineData("^4.1.0", "4.9.0", true)]
     [InlineData("^4.1.0", "4.0.0", false)]
     [InlineData("^4.1.0", "5.0.0", false)]
-    [InlineData("^4.1.0", "5.0.0-beta.1", true)]
+    [InlineData("^4.1.0", "5.0.0-beta.1", false)]
+    [InlineData("^4.1.0", "5.0.0-0", false)]
+    [InlineData("^0.2.0", "0.3.0-beta.1", false)]
+    [InlineData("^0.0.2", "0.0.3-beta.1", false)]
     [InlineData("^0.2.0", "0.2.5", true)]
     [InlineData("^0.2.0", "0.3.0", false)]
     [InlineData("^0.0.2", "0.0.3", false)]
     [InlineData("~4.1.0", "4.1.9", true)]
     [InlineData("~4.1.0", "4.2.0", false)]
     [InlineData("~4.1.0", "4.1.5-beta.1", true)]
+    [InlineData("~4.1.0", "4.2.0-beta.1", false)]
     [InlineData("4.0.0 || 4.1.0", "4.1.0", true)]
     [InlineData("4.0.0 || ^5.0.0", "4.1.0", false)]
     [InlineData("^4.1.0", "4.2.0-beta.1", true)]
@@ -76,6 +80,32 @@ public class VersionRequirementTests
         Assert.False(VersionRequirement.TryIsSatisfiedBy(range, "4.1.0", out _));
         Assert.Contains("is not a valid value for 'requiredVersion'", VersionRequirement.GetError(range, "4.1.0"), StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData("4.2.0-beta.1", "4.2.0", true)]
+    [InlineData("^4.2.0-beta.1", "4.2.0", true)]
+    [InlineData("<4.2.0", "4.2.0", true)]
+    [InlineData(">=4.1.0 <4.2.0-beta.2", "4.2.0", true)]
+    [InlineData("^4.2.0", "4.2.0", true)]
+    [InlineData(">4.2.0", "4.2.0", false)]
+    [InlineData("<4.2.0-0", "4.2.0", false)]
+    [InlineData("^4.2.1-beta.1", "4.2.0", false)]
+    [InlineData("4.1.0-beta.1", "4.2.0", false)]
+    [InlineData("^4.1.0", "4.2.0", true)]
+    [InlineData("^4.2.0", "4.1.0", false)]
+    [InlineData("4.1.0 || 4.2.0-rc.1", "4.2.0", true)]
+    [InlineData("4.2.0", "not-a-version", false)]
+    public void ChecksIfAnyBuildOfVersionSatisfiesRange(string range, string version, bool expected)
+    {
+        Assert.True(VersionRequirement.TryIsSatisfiedByAnyBuildOf(range, version, out var isSatisfied));
+        Assert.Equal(expected, isSatisfied);
+    }
+
+    [Theory]
+    [InlineData("4.2.0 || latest")]
+    [InlineData("")]
+    public void RejectsInvalidRangeForAnyBuildOfVersion(string range) =>
+        Assert.False(VersionRequirement.TryIsSatisfiedByAnyBuildOf(range, "4.2.0", out _));
 
     [Theory]
     [InlineData(null)]

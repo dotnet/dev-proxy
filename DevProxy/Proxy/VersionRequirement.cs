@@ -17,8 +17,11 @@ namespace DevProxy.Proxy;
 /// Supports a subset of npm's semver range syntax with full major.minor.patch versions:
 /// an exact version (4.1.0, =4.1.0), comparators (&gt;=4.1.0, &gt;4.1.0, &lt;=4.1.0, &lt;5.0.0),
 /// caret (^4.1.0) and tilde (~4.1.0) ranges. Separate comparators with spaces to require
-/// all of them and use || to allow alternatives. Versions, including prereleases,
-/// are matched by SemVer 2.0.0 precedence, so 4.2.0-beta.1 satisfies ^4.1.0.
+/// all of them and use || to allow alternatives. Ranges match like npm's node-semver
+/// with includePrerelease: versions, including prereleases, are compared by SemVer 2.0.0
+/// precedence, so 4.2.0-beta.1 satisfies ^4.1.0. Caret and tilde ranges exclude
+/// prereleases of their upper bound, so ^4.1.0 means &gt;=4.1.0 &lt;5.0.0-0 and
+/// 5.0.0-beta.1 doesn't satisfy it.
 /// </remarks>
 static class VersionRequirement
 {
@@ -26,6 +29,7 @@ static class VersionRequirement
     internal const string ReleasesUrl = "https://aka.ms/devproxy/releases";
 
     private static readonly string[] _operators = [">=", "<=", ">", "<", "=", "^", "~"];
+    private static readonly string[] _lowestPrerelease = ["0"];
 
     internal static string? GetError(IProxyConfiguration proxyConfiguration) =>
         proxyConfiguration is ProxyConfiguration { RequiredVersion: var requiredVersion }
@@ -97,6 +101,97 @@ static class VersionRequirement
         return true;
     }
 
+    /// <summary>
+    /// Checks if the version or any of its prereleases satisfies the range, for
+    /// example for a schema version, because prereleases like 4.2.0-beta.1 use
+    /// the schemas of their stable version 4.2.0. Returns false if the range is invalid.
+    /// </summary>
+    internal static bool TryIsSatisfiedByAnyBuildOf(string range, string version, out bool isSatisfied)
+    {
+        isSatisfied = false;
+        if (string.IsNullOrWhiteSpace(range))
+        {
+            return false;
+        }
+
+        SemVersion? stable = null;
+        if (SemVersion.TryParse(version, out var parsedVersion))
+        {
+            stable = new(parsedVersion.Major, parsedVersion.Minor, parsedVersion.Patch);
+        }
+
+        var anySetSatisfied = false;
+        foreach (var comparatorSet in range.Split("||"))
+        {
+            var comparators = GetComparators(comparatorSet);
+            if (comparators.Count == 0)
+            {
+                return false;
+            }
+
+            if (stable is null)
+            {
+                foreach (var comparator in comparators)
+                {
+                    if (!TryParseComparator(comparator, out _, out _))
+                    {
+                        return false;
+                    }
+                }
+                continue;
+            }
+
+            // the builds of a version range from its lowest prerelease to the version itself
+            var lower = (Version: new SemVersion(stable.Major, stable.Minor, stable.Patch, _lowestPrerelease), IsExclusive: false);
+            var upper = (Version: stable, IsExclusive: false);
+            foreach (var comparator in comparators)
+            {
+                if (!TryParseComparator(comparator, out var op, out var required))
+                {
+                    return false;
+                }
+
+                foreach (var bound in GetBounds(op, required))
+                {
+                    if (bound.IsLower)
+                    {
+                        var compare = bound.Version.CompareTo(lower.Version);
+                        if (compare > 0 || (compare == 0 && bound.IsExclusive))
+                        {
+                            lower = (bound.Version, bound.IsExclusive);
+                        }
+                    }
+                    else
+                    {
+                        var compare = bound.Version.CompareTo(upper.Version);
+                        if (compare < 0 || (compare == 0 && bound.IsExclusive))
+                        {
+                            upper = (bound.Version, bound.IsExclusive);
+                        }
+                    }
+                }
+            }
+
+            var lowerToUpper = lower.Version.CompareTo(upper.Version);
+            anySetSatisfied |= lowerToUpper < 0 || (lowerToUpper == 0 && !lower.IsExclusive && !upper.IsExclusive);
+        }
+
+        isSatisfied = anySetSatisfied;
+        return true;
+    }
+
+    private static IEnumerable<(SemVersion Version, bool IsLower, bool IsExclusive)> GetBounds(string op, SemVersion required) =>
+        op switch
+        {
+            ">=" => [(required, true, false)],
+            ">" => [(required, true, true)],
+            "<=" => [(required, false, false)],
+            "<" => [(required, false, true)],
+            "^" => [(required, true, false), (GetCaretUpperBound(required), false, true)],
+            "~" => [(required, true, false), (new(required.Major, required.Minor + 1, 0, _lowestPrerelease), false, true)],
+            _ => [(required, true, false), (required, false, false)]
+        };
+
     // Splits a space-separated comparator set, joining operators followed
     // by a space with their version, for example ">= 4.1.0".
     private static List<string> GetComparators(string comparatorSet)
@@ -146,17 +241,18 @@ static class VersionRequirement
             "<" => compare < 0,
             "=" => compare == 0,
             // ^ and ~ allow updates that don't change the leftmost non-zero part,
-            // or the patch version only
+            // or the patch version only. Like node-semver, the upper bound is the
+            // lowest prerelease of the next version, so it excludes its prereleases.
             "^" => compare >= 0 && version.CompareTo(GetCaretUpperBound(required)) < 0,
-            "~" => compare >= 0 && version.CompareTo(new(required.Major, required.Minor + 1, 0)) < 0,
+            "~" => compare >= 0 && version.CompareTo(new(required.Major, required.Minor + 1, 0, _lowestPrerelease)) < 0,
             _ => false
         };
     }
 
     private static SemVersion GetCaretUpperBound(SemVersion required) =>
-        required.Major > 0 ? new(required.Major + 1, 0, 0) :
-        required.Minor > 0 ? new(0, required.Minor + 1, 0) :
-        new(0, 0, required.Patch + 1);
+        required.Major > 0 ? new(required.Major + 1, 0, 0, _lowestPrerelease) :
+        required.Minor > 0 ? new(0, required.Minor + 1, 0, _lowestPrerelease) :
+        new(0, 0, required.Patch + 1, _lowestPrerelease);
 
     // A SemVer 2.0.0 version with an optional v prefix. Build metadata is ignored.
     private sealed class SemVersion(long major, long minor, long patch, string[] prerelease)
