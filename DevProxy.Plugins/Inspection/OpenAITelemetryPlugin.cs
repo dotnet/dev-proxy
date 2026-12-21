@@ -64,6 +64,8 @@ public sealed class OpenAITelemetryPlugin(
     private Histogram<long>? _tokenUsageMetric;
 
     private readonly ActivitySource _activitySource = new(ActivitySourceName);
+    private readonly string _requestKey = SessionDataKey.ForInstance(nameof(OpenAITelemetryPlugin), "Request");
+    private readonly string _activityKey = SessionDataKey.ForInstance(nameof(OpenAITelemetryPlugin), "Activity");
     private LanguageModelPricesLoader? _loader;
     private MeterProvider? _meterProvider;
     private TracerProvider? _tracerProvider;
@@ -119,7 +121,7 @@ public sealed class OpenAITelemetryPlugin(
         }
 
         // store for use in response
-        e.SessionData["OpenAIRequest"] = openAiRequest;
+        e.SessionData[_requestKey] = openAiRequest;
 
         var activity = _activitySource.StartActivity(
             $"openai.{GetOperationName(openAiRequest)}",
@@ -145,7 +147,7 @@ public sealed class OpenAITelemetryPlugin(
         AddRequestTypeSpecificTags(activity, openAiRequest);
 
         // store for use in response
-        e.SessionData["OpenAIActivity"] = activity;
+        e.SessionData[_activityKey] = activity;
 
         Logger.LogTrace("OnRequestAsync() finished");
         return Task.CompletedTask;
@@ -157,7 +159,7 @@ public sealed class OpenAITelemetryPlugin(
 
         ArgumentNullException.ThrowIfNull(e);
 
-        if (!e.SessionData.TryGetValue("OpenAIActivity", out var activityObj) ||
+        if (!e.SessionData.TryGetValue(_activityKey, out var activityObj) ||
             activityObj is not Activity activity)
         {
             return Task.CompletedTask;
@@ -187,8 +189,8 @@ public sealed class OpenAITelemetryPlugin(
             activity.Stop();
 
             // Clean up session data
-            _ = e.SessionData.Remove("OpenAIActivity");
-            _ = e.SessionData.Remove("OpenAIRequest");
+            _ = e.SessionData.Remove(_activityKey);
+            _ = e.SessionData.Remove(_requestKey);
 
             Logger.LogRequest("OpenTelemetry information emitted", MessageType.Processed, new LoggingContext(e.ProxySession));
         }
@@ -330,7 +332,7 @@ public sealed class OpenAITelemetryPlugin(
             return;
         }
 
-        if (!e.SessionData.TryGetValue("OpenAIRequest", out var requestObj) ||
+        if (!e.SessionData.TryGetValue(_requestKey, out var requestObj) ||
             requestObj is not OpenAIRequest openAiRequest)
         {
             Logger.LogDebug("OpenAI request not found in session data");

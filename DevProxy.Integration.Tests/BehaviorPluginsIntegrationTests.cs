@@ -10,6 +10,7 @@ using System.Text.Json;
 using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Plugins.Behavior;
+using DevProxy.Plugins.Inspection;
 using DevProxy.Proxy;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -719,6 +720,94 @@ public sealed class BehaviorPluginsIntegrationTests
                 CultureInfo.InvariantCulture,
                 out _),
             "Retry-After header should be an integer seconds value.");
+    }
+
+    [Fact]
+    public async Task RateLimiting_TwoInstancesMatchingSameRequest_MergeTheirHeaders()
+    {
+        await using var origin = await FakeOrigin.StartAsync();
+        var urls = KestrelProxyHarness.BuildUrlsToWatch(origin.Host);
+
+        // warningThresholdPercent:0 ⇒ both instances add rate limiting headers to every response
+        RateLimitingPlugin CreatePlugin(int rateLimit) => new(
+            SharedHttpClient,
+            NullLogger<RateLimitingPlugin>.Instance,
+            urls,
+            ProxyConfig,
+            PluginConfig.FromJson($$"""
+                { "rateLimit": {{rateLimit}}, "warningThresholdPercent": 0, "resetTimeWindowSeconds": 300 }
+                """));
+
+        await using var proxy = await KestrelProxyHarness.StartAsync(
+            origin.Host, [CreatePlugin(10), CreatePlugin(20)]);
+        using var client = proxy.CreateHttpClient();
+
+        using var response = await client.GetAsync(new Uri($"http://{origin.Host}/get"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.TryGetValues("RateLimit-Limit", out var values));
+        // the instance that runs last wins
+        Assert.Equal("20", Assert.Single(values));
+    }
+
+    [Fact]
+    public async Task OpenAITelemetry_TwoInstancesMatchingSameRequest_EachEmitsItsOwnActivity()
+    {
+        await using var origin = await FakeOrigin.StartAsync();
+        var urls = KestrelProxyHarness.BuildUrlsToWatch(origin.Host);
+        var environments = new List<string?>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "DevProxy.OpenAI",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activity =>
+            {
+                if (activity.GetTagItem("http.url") is string url && url.Contains(origin.Host, StringComparison.Ordinal))
+                {
+                    lock (environments)
+                    {
+                        environments.Add(activity.GetTagItem("gen_ai.environment") as string);
+                    }
+                }
+            }
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        OpenAITelemetryPlugin CreatePlugin(string environment) => new(
+            SharedHttpClient,
+            NullLogger<OpenAITelemetryPlugin>.Instance,
+            urls,
+            ProxyConfig,
+            PluginConfig.FromJson($$"""{ "environment": "{{environment}}" }"""));
+
+        await using var proxy = await KestrelProxyHarness.StartAsync(
+            origin.Host, [CreatePlugin("first"), CreatePlugin("second")]);
+        using var client = proxy.CreateHttpClient();
+        using var content = new StringContent(
+            """{ "model": "gpt-4o", "messages": [ { "role": "user", "content": "Hi" } ] }""",
+            Encoding.UTF8,
+            "application/json");
+
+        using var response = await client.PostAsync(new Uri($"http://{origin.Host}/echo"), content);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        // plugins can process the response after the client received it
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            lock (environments)
+            {
+                if (environments.Count >= 2)
+                {
+                    break;
+                }
+            }
+            await Task.Delay(50);
+        }
+        lock (environments)
+        {
+            Assert.Equal(["first", "second"], environments.Order());
+        }
     }
 
     [Fact]
