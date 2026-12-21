@@ -17,6 +17,45 @@ public sealed class CommandExitCodeTests
 {
     private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(90);
 
+    [Theory]
+    [InlineData("text")]
+    [InlineData("json")]
+    public async Task Startup_ConflictingIncludes_WarnsOnceAboutMissingVariableBeforeConflict(string format)
+    {
+        using var workDir = new TempDir();
+        var variable = $"DEVPROXY_TEST_LEVEL_{Guid.NewGuid():N}";
+        var first = Path.Combine(workDir.Path, "a.json");
+        var second = Path.Combine(workDir.Path, "b.json");
+        await File.WriteAllTextAsync(Path.Combine(workDir.Path, "root.json"), """{ "include": ["a.json", "b.json"] }""");
+        await File.WriteAllTextAsync(first, """{ "logLevel": "debug" }""");
+        await File.WriteAllTextAsync(second, JsonSerializer.Serialize(new { logLevel = $"${{{variable}}}" }));
+
+        var env = new Dictionary<string, string>
+        {
+            ["DEV_PROXY_CERT_PATH"] = Path.Combine(workDir.Path, "rootCert.pfx")
+        };
+        var (exitCode, stdout, stderr) = await RunHostWithStreamsAsync(workDir.Path, env,
+            "-c", "root.json", "--output", format, "--as-system-proxy", "false", "--install-cert", "false", "--port", "0", "--api-port", "0");
+
+        Assert.Equal(1, exitCode);
+        Assert.DoesNotContain(variable, stdout, StringComparison.Ordinal);
+        var lines = stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var warning = Assert.Single(lines, line => line.Contains(variable, StringComparison.Ordinal));
+        var conflict = Assert.Single(lines, line => line.Contains("Setting 'logLevel' has different values", StringComparison.Ordinal));
+        Assert.True(Array.IndexOf(lines, warning) < Array.IndexOf(lines, conflict));
+        Assert.Contains(first, conflict, StringComparison.Ordinal);
+        Assert.Contains(second, conflict, StringComparison.Ordinal);
+
+        if (format == "json")
+        {
+            var entry = JsonElement.Parse(warning);
+            Assert.Equal("log", entry.GetProperty("type").GetString());
+            Assert.Equal("warning", entry.GetProperty("level").GetString());
+            warning = entry.GetProperty("message").GetString();
+        }
+        Assert.StartsWith($"Environment variable {variable} referenced in {second} isn't set", warning, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task ConfigNew_Succeeds_ReturnsZero()
     {
