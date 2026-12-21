@@ -87,6 +87,8 @@ jobs:
         yq -e "$job.steps[] | select(.run and .name != \"Verify Dev Proxy\") | .run" "$steps" > "$RUNNER_TEMP/setup.sh"
         yq -e "$job.steps[] | select(.name == \"Verify Dev Proxy\") | .run" "$steps" > "$RUNNER_TEMP/verify.sh"
         cat "$RUNNER_TEMP/setup.sh" "$RUNNER_TEMP/verify.sh"
+    - name: Record CA bundle checksum
+      run: echo "CA_BEFORE=$(sha256sum /etc/ssl/certs/ca-certificates.crt)" >> "$GITHUB_ENV"
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: ${{ steps.recipe.outputs.node-version }}
@@ -102,7 +104,6 @@ jobs:
       run: |
         tar -xzf "$GITHUB_WORKSPACE/devproxy.tar.gz" -C "$RUNNER_TEMP"
         cp -r "$RUNNER_TEMP/recipes/.devproxy" .
-        ca_before=$(sha256sum /etc/ssl/certs/ca-certificates.crt)
         output=$(sudo unshare --net env "TEST_PATH=$RUNNER_TEMP/devproxy:$PATH" "TEST_USER=$USER" "TEST_HOME=$HOME" "VERIFY=$RUNNER_TEMP/verify.sh" bash -c '
           ip link set lo up
           if curl -sS -m 5 -o /dev/null https://registry.npmjs.org/ 2>/dev/null; then
@@ -112,5 +113,5 @@ jobs:
           sudo -u "$TEST_USER" env "PATH=$TEST_PATH" "HOME=$TEST_HOME" bash "$VERIFY"')
         echo "$output"
         [[ "$output" == *"Dev Proxy is ready"* ]]
-        [[ "$(sha256sum /etc/ssl/certs/ca-certificates.crt)" == "$ca_before" ]]
+        [[ "$(sha256sum /etc/ssl/certs/ca-certificates.crt)" == "$CA_BEFORE" ]]
         ! pgrep -f devproxy
