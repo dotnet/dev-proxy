@@ -1,0 +1,117 @@
+name: Agent environment tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'tests/agent-environments/**'
+      - 'skills/dev-proxy/references/agent-environments.md'
+      - '.github/workflows/agent-environment-tests.yml'
+  pull_request:
+    paths:
+      - 'tests/agent-environments/**'
+      - 'skills/dev-proxy/references/agent-environments.md'
+      - '.github/workflows/agent-environment-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Dev Proxy (linux-x64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Setup .NET
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        dotnet-version: 11.0.x
+    - name: Publish Dev Proxy
+      run: |
+        dotnet publish ./DevProxy/DevProxy.csproj -c Release -p:PublishSingleFile=true -r linux-x64 --self-contained -o ./devproxy
+        dotnet build ./DevProxy.Plugins/DevProxy.Plugins.csproj -c Release -r linux-x64 --no-self-contained
+        cp -r ./DevProxy/bin/Release/net11.0/linux-x64/plugins ./devproxy
+        find ./devproxy -name '*.pdb' -delete
+        tar -czf devproxy.tar.gz devproxy
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: devproxy-linux-x64
+        path: devproxy.tar.gz
+        retention-days: 1
+
+  containers:
+    name: ${{ matrix.recipe }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        recipe: [ codex, claude-code, devcontainer ]
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: devproxy-linux-x64
+    - name: Free disk space
+      if: matrix.recipe == 'codex'
+      run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+    - name: Test recipe
+      # devproxy run isn't in a published Dev Proxy version yet, so the
+      # verification uses this build instead of the installed version.
+      run: |
+        tar -xzf devproxy.tar.gz
+        DEVPROXY_DIR="$PWD/devproxy" tests/agent-environments/test.sh ${{ matrix.recipe }}
+
+  copilot:
+    # Runs the copilot-setup-steps.yml recipe from the docs on the same runner
+    # image as the Copilot cloud agent.
+    name: copilot
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Extract recipe
+      id: recipe
+      run: |
+        tests/agent-environments/extract-recipes.sh "$RUNNER_TEMP/recipes"
+        steps="$RUNNER_TEMP/recipes/copilot/copilot-setup-steps.yml"
+        job='.jobs["copilot-setup-steps"]'
+        # The recipe must only use the actions this job runs in its place
+        yq -e "$job.steps[] | select(.uses) | .uses" "$steps" | sort > "$RUNNER_TEMP/uses.txt"
+        printf 'actions/checkout@v7\nactions/setup-node@v7\n' | diff - "$RUNNER_TEMP/uses.txt"
+        echo "node-version=$(yq -e "$job.steps[] | select(.uses == \"actions/setup-node*\") | .with.node-version" "$steps")" >> "$GITHUB_OUTPUT"
+        yq -e "$job.steps[] | select(.run and .name != \"Verify Dev Proxy\") | .run" "$steps" > "$RUNNER_TEMP/setup.sh"
+        yq -e "$job.steps[] | select(.name == \"Verify Dev Proxy\") | .run" "$steps" > "$RUNNER_TEMP/verify.sh"
+        cat "$RUNNER_TEMP/setup.sh" "$RUNNER_TEMP/verify.sh"
+    - name: Record CA bundle checksum
+      run: echo "CA_BEFORE=$(sha256sum /etc/ssl/certs/ca-certificates.crt)" >> "$GITHUB_ENV"
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: ${{ steps.recipe.outputs.node-version }}
+    - name: Setup (recipe)
+      run: bash -e "$RUNNER_TEMP/setup.sh"
+    - run: devproxy --version
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: devproxy-linux-x64
+    - name: Verify Dev Proxy without network access
+      # devproxy run isn't in a published Dev Proxy version yet, so the
+      # verification uses this build instead of the installed version.
+      run: |
+        tar -xzf "$GITHUB_WORKSPACE/devproxy.tar.gz" -C "$RUNNER_TEMP"
+        cp -r "$RUNNER_TEMP/recipes/.devproxy" .
+        output=$(sudo unshare --net env "TEST_PATH=$RUNNER_TEMP/devproxy:$PATH" "TEST_USER=$USER" "TEST_HOME=$HOME" "VERIFY=$RUNNER_TEMP/verify.sh" bash -c '
+          ip link set lo up
+          if curl -sS -m 5 -o /dev/null https://registry.npmjs.org/ 2>/dev/null; then
+            echo "Network is still available" >&2
+            exit 1
+          fi
+          sudo -u "$TEST_USER" env "PATH=$TEST_PATH" "HOME=$TEST_HOME" bash "$VERIFY"')
+        echo "$output"
+        [[ "$output" == *"Dev Proxy is ready"* ]]
+        [[ "$(sha256sum /etc/ssl/certs/ca-certificates.crt)" == "$CA_BEFORE" ]]
+        ! pgrep -f devproxy

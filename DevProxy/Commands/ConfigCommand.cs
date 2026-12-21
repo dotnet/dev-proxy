@@ -53,7 +53,7 @@ sealed class ConfigCommand : Command
     private const string ConfigTemplatesFolder = "config-templates";
     private const string ValidateSchemasKey = "validateSchemas";
     private const string NoEnabledPluginsWarning = "No enabled plugins configured. Dev Proxy will pass requests through without changing them";
-    private const string ProjectConfigFolderName = ".devproxy";
+    internal const string ProjectConfigFolderName = ".devproxy";
     private static readonly string[] configFilePatterns = ["*.json", "*.yaml", "*.yml"];
 
     public ConfigCommand(
@@ -78,7 +78,7 @@ sealed class ConfigCommand : Command
     /// </summary>
     internal static async Task<int> RunValidateStandaloneAsync(string[] args)
     {
-        var parseResult = ParseValidateArgs(args, out var configFileOptions, out var outputOption);
+        var parseResult = ParseValidateArgs(args, out var configFileOptions, out var portableOptions, out var outputOption);
 
         OutputFormat? output = null;
         try
@@ -95,6 +95,7 @@ sealed class ConfigCommand : Command
                 .Select(o => parseResult.GetValue(o))
                 .FirstOrDefault(v => v is not null)
             : null;
+        var portable = parseResult.Errors.Count == 0 && portableOptions.Any(parseResult.GetValue);
 
         using var httpClient = new HttpClient();
         httpClient.DefaultRequestHeaders.UserAgent.Add(
@@ -138,7 +139,7 @@ sealed class ConfigCommand : Command
             return 2;
         }
 
-        return await ValidateConfigCoreAsync(configFile, isJsonOutput, httpClient, logger, CancellationToken.None);
+        return await ValidateConfigCoreAsync(configFile, portable, isJsonOutput, httpClient, logger, CancellationToken.None);
     }
 
     /// <summary>
@@ -148,17 +149,21 @@ sealed class ConfigCommand : Command
     internal static ParseResult ParseValidateArgs(
         string[] args,
         out IReadOnlyList<Option<string?>> configFileOptions,
+        out IReadOnlyList<Option<bool>> portableOptions,
         out Option<OutputFormat?> outputOption)
     {
         outputOption = new Option<OutputFormat?>(DevProxyCommand.OutputOptionName) { Recursive = true };
         var validateConfigFileOption = CreateValidateConfigFileOption();
         var configValidateConfigFileOption = CreateValidateConfigFileOption();
         configFileOptions = [validateConfigFileOption, configValidateConfigFileOption];
+        var validatePortableOption = CreateValidatePortableOption();
+        var configValidatePortableOption = CreateValidatePortableOption();
+        portableOptions = [validatePortableOption, configValidatePortableOption];
 
         var rootCommand = new RootCommand
         {
-            new Command("validate") { validateConfigFileOption },
-            new Command("config") { new Command("validate") { configValidateConfigFileOption } }
+            new Command("validate") { validateConfigFileOption, validatePortableOption },
+            new Command("config") { new Command("validate") { configValidateConfigFileOption, configValidatePortableOption } }
         };
         rootCommand.Options.Add(outputOption);
         // accepted for consistency with the main command, but not used by validation
@@ -172,6 +177,11 @@ sealed class ConfigCommand : Command
     {
         Description = "The path to the configuration file to validate",
         HelpName = "config-file"
+    };
+
+    internal static Option<bool> CreateValidatePortableOption() => new("--portable")
+    {
+        Description = "Report settings that would break on other machines as errors"
     };
 
     private void ConfigureCommand()
@@ -235,13 +245,16 @@ sealed class ConfigCommand : Command
 
         var configValidateCommand = new Command("validate", "Validate a Dev Proxy configuration file without starting the proxy");
         var validateConfigFileOption = CreateValidateConfigFileOption();
+        var validatePortableOption = CreateValidatePortableOption();
         configValidateCommand.Add(validateConfigFileOption);
+        configValidateCommand.Add(validatePortableOption);
         configValidateCommand.SetAction(async (parseResult, cancellationToken) =>
         {
             var configFile = parseResult.GetValue(validateConfigFileOption);
+            var portable = parseResult.GetValue(validatePortableOption);
             var output = parseResult.GetValueOrDefault<OutputFormat?>(DevProxyCommand.OutputOptionName);
             var isJsonOutput = output == OutputFormat.Json;
-            return await ValidateConfigCoreAsync(configFile, isJsonOutput, _httpClient, _logger, cancellationToken);
+            return await ValidateConfigCoreAsync(configFile, portable, isJsonOutput, _httpClient, _logger, cancellationToken);
         });
 
         this.AddCommands(new List<Command>
@@ -260,6 +273,7 @@ sealed class ConfigCommand : Command
             ("devproxy config get <config-id> --dir .devproxy", "Download config from gallery into the project"),
             ("devproxy config open", "Open config in default editor"),
             ("devproxy config validate -c myconfig.json", "Validate config without starting"),
+            ("devproxy config validate --portable", "Check that the config works on other machines"),
         ]);
     }
 
@@ -887,6 +901,7 @@ sealed class ConfigCommand : Command
 
     internal static async Task<int> ValidateConfigCoreAsync(
         string? configFilePath,
+        bool portable,
         bool isJsonOutput,
         HttpClient httpClient,
         ILogger logger,
@@ -937,11 +952,11 @@ sealed class ConfigCommand : Command
             if (hasIncludes && configuration is not null)
             {
                 (hasEnabledPlugins, validateSchemas) = await ValidateIncludesAsync(
-                    configuration, resolvedConfigFile, httpClient, logger, errors, warnings, pluginNames, includedUrlPatterns, cancellationToken);
+                    configuration, resolvedConfigFile, portable, httpClient, logger, errors, warnings, pluginNames, includedUrlPatterns, cancellationToken);
             }
 
             hasEnabledPlugins |= await ValidateConfigFileAsync(
-                configJson!, configDoc.RootElement, configuration, resolvedConfigFile, null, hasIncludes, validateSchemas,
+                configJson!, configDoc.RootElement, configuration, resolvedConfigFile, null, hasIncludes, validateSchemas, portable,
                 httpClient, logger, errors, warnings, pluginNames, urlPatterns, cancellationToken);
 
             if (hasIncludes)
@@ -1127,6 +1142,7 @@ sealed class ConfigCommand : Command
     private static async Task<(bool HasEnabledPlugins, bool ValidateSchemas)> ValidateIncludesAsync(
         IConfiguration rootConfiguration,
         string rootConfigFile,
+        bool portable,
         HttpClient httpClient,
         ILogger logger,
         List<ValidationMessage> errors,
@@ -1206,7 +1222,7 @@ sealed class ConfigCommand : Command
             {
                 var urlPatterns = new List<string>();
                 hasEnabledPlugins |= await ValidateConfigFileAsync(
-                    json, document.RootElement, configuration, path, path, false, validateSchemas,
+                    json, document.RootElement, configuration, path, path, false, validateSchemas, portable,
                     httpClient, logger, errors, warnings, pluginNames, urlPatterns, cancellationToken);
                 includedUrlPatterns.AddRange(GetWatchedUrls(configuration, urlPatterns).Select(p => (p, path)));
             }
@@ -1231,6 +1247,7 @@ sealed class ConfigCommand : Command
         string? source,
         bool hasIncludes,
         bool? validateSchemas,
+        bool portable,
         HttpClient httpClient,
         ILogger logger,
         List<ValidationMessage> allErrors,
@@ -1326,6 +1343,11 @@ sealed class ConfigCommand : Command
             {
                 warnings.Add(new("env", $"Environment variable {name} isn't set. Leaving the placeholder as-is"));
             }
+
+            var enabledPlugins = (pluginEntries ?? [])
+                .Where(p => p.Enabled && p.Error is null)
+                .Select(p => (p.Index, p.Name, p.PluginPath, p.ConfigSection));
+            ConfigPortabilityChecker.Check(configFile, configuration, enabledPlugins, portable, errors, warnings);
         }
 
         allErrors.AddRange(errors.Select(e => e with { Source = source }));
@@ -1823,7 +1845,7 @@ sealed class ConfigCommand : Command
 
     // Source is the path of the included config file that the message is
     // about, or null for messages about the root config file
-    private sealed record ValidationMessage(string Path, string Message, string? Source = null);
+    internal sealed record ValidationMessage(string Path, string Message, string? Source = null);
 
     private sealed record PluginEntry(
         int Index,

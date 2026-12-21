@@ -4,6 +4,7 @@
 
 using DevProxy.Abstractions.Plugins;
 using DevProxy.Plugins.Behavior;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using Xunit;
@@ -99,6 +100,58 @@ public class PluginSchemaConsistencyTests(ITestOutputHelper output)
     {
         Assert.True(_allowlist.Count <= MaxAllowlistCount,
             $"The schema mismatch allowlist has {_allowlist.Count} entries but may have at most {MaxAllowlistCount}. Fix the mismatch instead of allowlisting it.");
+    }
+
+    [Fact]
+    public void PortabilityChecker_KnowsAllPluginPathSettings()
+    {
+        var unknown = Directory.EnumerateFiles(_schemaFolder, "*plugin.schema.json")
+            .SelectMany(file => JsonNode.Parse(File.ReadAllText(file))?["properties"]?.AsObject()
+                .Select(p => $"{Path.GetFileName(file)}: {p.Key}")
+                .Where(p => PathSettingSuffixes.Any(s => p.EndsWith(s, StringComparison.Ordinal)))
+                .Where(p =>
+                {
+                    var setting = p[(p.IndexOf(": ", StringComparison.Ordinal) + 2)..];
+                    return !DevProxy.Commands.ConfigPortabilityChecker.PluginPathSettings.ContainsKey(setting) &&
+                        !DevProxy.Commands.ConfigPortabilityChecker.MachineSpecificPluginSettings.Contains(setting);
+                }) ?? [])
+            .ToArray();
+
+        Assert.True(unknown.Length == 0,
+            $"Add these settings to ConfigPortabilityChecker so that 'config validate' checks if they work on other machines: {string.Join(", ", unknown)}");
+    }
+
+    private static readonly string[] PathSettingSuffixes = ["File", "Files", "Path", "Folder"];
+
+    [Fact]
+    public void PortabilityChecker_KnowsAllPluginDefaultInputFiles()
+    {
+        var expected = new Dictionary<string, (string Setting, string DefaultValue)>(StringComparer.Ordinal);
+        foreach (var plugin in typeof(LatencyPlugin).Assembly.GetTypes()
+            .Where(t => t.IsPublic && t.IsClass && !t.IsAbstract && typeof(IPlugin).IsAssignableFrom(t)))
+        {
+            var configurationType = GetConfigurationType(plugin);
+            if (configurationType?.GetConstructor(Type.EmptyTypes) is null)
+            {
+                continue;
+            }
+
+            var configuration = Activator.CreateInstance(configurationType);
+            foreach (var property in configurationType.GetProperties()
+                .Where(p => p.PropertyType == typeof(string) && p.CanWrite && p.Name.EndsWith("File", StringComparison.Ordinal)))
+            {
+                if (property.GetValue(configuration) is string { Length: > 0 } defaultValue)
+                {
+                    expected.Add(plugin.Name, (JsonNamingPolicy.CamelCase.ConvertName(property.Name), defaultValue));
+                }
+            }
+        }
+
+        var actual = DevProxy.Commands.ConfigPortabilityChecker.PluginDefaultInputFiles
+            .ToDictionary(i => i.Key, i => (i.Value.Setting, i.Value.DefaultValue), StringComparer.Ordinal);
+
+        Assert.NotEmpty(expected);
+        Assert.Equal(expected.OrderBy(i => i.Key, StringComparer.Ordinal), actual.OrderBy(i => i.Key, StringComparer.Ordinal));
     }
 
     [Fact]

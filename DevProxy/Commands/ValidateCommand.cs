@@ -36,18 +36,22 @@ sealed class ValidateCommand : Command
     private void ConfigureCommand()
     {
         var configFileOption = ConfigCommand.CreateValidateConfigFileOption();
+        var portableOption = ConfigCommand.CreateValidatePortableOption();
         Add(configFileOption);
+        Add(portableOption);
         SetAction(async (parseResult, cancellationToken) =>
         {
             var configFile = parseResult.GetValue(configFileOption);
+            var portable = parseResult.GetValue(portableOption);
             var output = parseResult.GetValueOrDefault<OutputFormat?>(DevProxyCommand.OutputOptionName);
-            return await ConfigCommand.ValidateConfigCoreAsync(configFile, output == OutputFormat.Json, _httpClient, _logger, cancellationToken);
+            return await ConfigCommand.ValidateConfigCoreAsync(configFile, portable, output == OutputFormat.Json, _httpClient, _logger, cancellationToken);
         });
 
         HelpExamples.Add(this, [
             ("devproxy validate", "Validate the default config"),
             ("devproxy validate -c myconfig.json", "Validate a specific config file"),
             ("devproxy validate -c myconfig.json --output json", "Validate and output JSON results"),
+            ("devproxy validate --portable", "Check that the config works on other machines"),
         ]);
     }
 }
