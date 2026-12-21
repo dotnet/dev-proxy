@@ -26,7 +26,8 @@ public sealed class CommandExitCodeTests
         var variable = $"DEVPROXY_TEST_LEVEL_{Guid.NewGuid():N}";
         var first = Path.Combine(workDir.Path, "a.json");
         var second = Path.Combine(workDir.Path, "b.json");
-        await File.WriteAllTextAsync(Path.Combine(workDir.Path, "root.json"), """{ "include": ["a.json", "b.json"] }""");
+        var root = Path.Combine(workDir.Path, "root.json");
+        await File.WriteAllTextAsync(root, """{ "include": ["a.json", "b.json"] }""");
         await File.WriteAllTextAsync(first, """{ "logLevel": "debug" }""");
         await File.WriteAllTextAsync(second, JsonSerializer.Serialize(new { logLevel = $"${{{variable}}}" }));
 
@@ -35,7 +36,8 @@ public sealed class CommandExitCodeTests
             ["DEV_PROXY_CERT_PATH"] = Path.Combine(workDir.Path, "rootCert.pfx")
         };
         var (exitCode, stdout, stderr) = await RunHostWithStreamsAsync(workDir.Path, env,
-            "-c", "root.json", "--output", format, "--as-system-proxy", "false", "--install-cert", "false", "--port", "0", "--api-port", "0");
+            // An absolute path keeps reported paths stable when the temp dir is a symlink (e.g. /var -> /private/var on macOS)
+            "-c", root, "--output", format, "--as-system-proxy", "false", "--install-cert", "false", "--port", "0", "--api-port", "0");
 
         Assert.Equal(1, exitCode);
         Assert.DoesNotContain(variable, stdout, StringComparison.Ordinal);
