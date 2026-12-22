@@ -345,6 +345,16 @@ public sealed class ConfigCompositionTests : IDisposable
     }
 
     [Fact]
+    public void IgnoresDifferentLegacyRequiredVersionsInIncludedConfigs()
+    {
+        _ = WriteFile("a/devproxyrc.json", """{ "plugins": [], "requiredVersion": ">=4.0.0" }""");
+        _ = WriteFile("b/devproxyrc.json", """{ "plugins": [], "requiredVersion": ">=99.0.0" }""");
+        var rootConfigFile = WriteFile("devproxyrc.json", """{ "include": ["a/devproxyrc.json", "b/devproxyrc.json"] }""");
+
+        _ = BuildConfiguration(rootConfigFile);
+    }
+
+    [Fact]
     public void ScopesIncludedEnvToItsOwnFile()
     {
         _ = WriteFile("a/devproxyrc.json", """{ "plugins": [], "env": { "DEVPROXY_TEST_INCLUDE_PORT": "9001" }, "port": "${DEVPROXY_TEST_INCLUDE_PORT}" }""");
@@ -460,6 +470,8 @@ public sealed class ConfigCompositionTests : IDisposable
     [InlineData("devproxyrc.json", """{ "include": ["a/devproxyrc.json"], "watchPids": null }""")]
     [InlineData("devproxyrc.yaml", "include:\n  - a/devproxyrc.json\nwatchPids: []\n")]
     [InlineData("devproxyrc.yaml", "defaults: &defaults\n  watchPids: []\n<<: *defaults\ninclude:\n  - a/devproxyrc.json\n")]
+    [InlineData("devproxyrc.json", """{ "include": ["a/devproxyrc.json"], "watchPids": {} }""")]
+    [InlineData("devproxyrc.yaml", "include:\n  - a/devproxyrc.json\nwatchPids: {}\n")]
     public void LetsRootClearIncludedSettings(string rootFileName, string rootConfig)
     {
         _ = WriteFile("a/devproxyrc.json", """{ "plugins": [], "watchPids": [1234] }""");

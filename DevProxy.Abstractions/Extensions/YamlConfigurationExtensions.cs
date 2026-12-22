@@ -94,6 +94,14 @@ public sealed class YamlConfigurationProvider : FileConfigurationProvider, IEnvi
 
     private void FlattenResolvedMapping(Dictionary<string, object> mapping, string prefix)
     {
+        // Represent empty mappings like the JSON provider does for empty
+        // objects, so that the key exists
+        if (mapping.Count == 0 && !string.IsNullOrEmpty(prefix))
+        {
+            Data[prefix] = null;
+            return;
+        }
+
         foreach (var (key, value) in mapping)
         {
             var newPrefix = string.IsNullOrEmpty(prefix)

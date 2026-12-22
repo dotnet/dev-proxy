@@ -38,6 +38,8 @@ static class ConfigComposition
         "urlsToWatch",
         // An included config file's env only resolves placeholders in that file
         "env",
+        // Dev Proxy ignores this legacy setting, so different values don't conflict
+        "requiredVersion",
         IncludeKey
     };
 
