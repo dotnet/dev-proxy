@@ -20,11 +20,11 @@ sealed class StdioCommand : Command
     private readonly IEnumerable<IStdioPlugin> _plugins;
     // Plugins that implement IStdioPlugin, including those that don't
     // override any stdio method, which still get their options in stdio mode
-    private readonly IEnumerable<IOptionsPlugin> _optionsPlugins;
+    private readonly IEnumerable<IStdioPlugin> _allStdioPlugins;
     private readonly IProxyConfiguration _proxyConfiguration;
-
-    // Global data shared across stdio sessions
-    private static readonly Dictionary<string, object> _globalData = [];
+    // Shared with services like IReportStore, so that plugins that use them
+    // and plugins that use the event's GlobalData see the same data
+    private readonly Dictionary<string, object> _globalData;
 
     private readonly Argument<string[]> _commandArgument = new("command")
     {
@@ -40,6 +40,7 @@ sealed class StdioCommand : Command
         ILoggerFactory loggerFactory,
         IEnumerable<IStdioPlugin> plugins,
         IEnumerable<IProxyPlugin> allPlugins,
+        IProxyState proxyState,
         IProxyConfiguration proxyConfiguration,
         Option<string?> configFileOption) :
         base("stdio", """
@@ -59,7 +60,8 @@ sealed class StdioCommand : Command
         _logger = logger;
         _loggerFactory = loggerFactory;
         _plugins = plugins;
-        _optionsPlugins = [.. allPlugins.Where(p => p is IStdioPlugin).OfType<IOptionsPlugin>()];
+        _allStdioPlugins = [.. allPlugins.OfType<IStdioPlugin>()];
+        _globalData = proxyState.GlobalData;
         _proxyConfiguration = proxyConfiguration;
         _configFileOption = configFileOption;
 
@@ -72,7 +74,8 @@ sealed class StdioCommand : Command
 
         var options = new List<Option> { _configFileOption };
         // Add plugin options
-        options.AddRange(_optionsPlugins
+        options.AddRange(_allStdioPlugins
+            .OfType<IOptionsPlugin>()
             .SelectMany(p => p.GetOptions())
             // remove duplicates by comparing the option names
             .GroupBy(o => o.Name)
@@ -120,7 +123,7 @@ sealed class StdioCommand : Command
 
         // Notify plugins that options have been loaded (triggers mocks file loading, etc.)
         var optionsLoadedArgs = new OptionsLoadedArgs(parseResult);
-        foreach (var plugin in _optionsPlugins.Where(p => p.Enabled))
+        foreach (var plugin in _allStdioPlugins.Where(p => p.Enabled).OfType<IOptionsPlugin>())
         {
             plugin.OptionsLoaded(optionsLoadedArgs);
         }

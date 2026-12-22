@@ -233,8 +233,7 @@ static class PluginServiceExtensions
         {
             _ = services.AddSingleton(typeof(IProxyPlugin), sp =>
             {
-                var plugin = (IProxyPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, urlsToWatch) ??
-                    throw new InvalidOperationException($"Failed to create instance of plugin type {pluginType}");
+                var plugin = CreatePlugin(sp, pluginType, urlsToWatch, configSection: null);
                 InitializePlugin(plugin, sp);
                 return plugin;
             });
@@ -247,12 +246,36 @@ static class PluginServiceExtensions
 
         _ = services.AddSingleton(typeof(IProxyPlugin), sp =>
         {
-            var plugin = (IProxyPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, configSection, urlsToWatch) ??
-                throw new InvalidOperationException($"Failed to create instance of plugin type {pluginType}");
+            var plugin = CreatePlugin(sp, pluginType, urlsToWatch, configSection);
             InitializePlugin(plugin, sp);
             return plugin;
         });
         logger.LogDebug("Registered plugin {PluginName}.", pluginRef.Name);
+    }
+
+    internal static IProxyPlugin CreatePlugin(
+        IServiceProvider serviceProvider,
+        Type pluginType,
+        ISet<UrlToWatch> urlsToWatch,
+        IConfigurationSection? configSection)
+    {
+        // Pass only the arguments that the plugin's constructors accept, so
+        // that plugins that don't use them can leave them out
+        var parameterTypes = pluginType.GetConstructors()
+            .SelectMany(c => c.GetParameters())
+            .Select(p => p.ParameterType)
+            .ToArray();
+        var arguments = new List<object>();
+        if (configSection is not null && parameterTypes.Any(t => t.IsInstanceOfType(configSection)))
+        {
+            arguments.Add(configSection);
+        }
+        if (parameterTypes.Any(t => t.IsInstanceOfType(urlsToWatch)))
+        {
+            arguments.Add(urlsToWatch);
+        }
+
+        return (IProxyPlugin)ActivatorUtilities.CreateInstance(serviceProvider, pluginType, [.. arguments]);
     }
 
     private static void InitializePlugin(IProxyPlugin plugin, IServiceProvider serviceProvider)

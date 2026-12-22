@@ -104,6 +104,30 @@ namespace DevProxy.Tests
         }
 
         [Fact]
+        public void CreatePlugin_ConstructorWithoutUrlsToWatch_CreatesPlugin()
+        {
+            using var serviceProvider = new ServiceCollection().BuildServiceProvider();
+
+            var plugin = PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(HttpOnlyPlugin), new HashSet<UrlToWatch>(), configSection: null);
+
+            _ = Assert.IsType<HttpOnlyPlugin>(plugin);
+        }
+
+        [Fact]
+        public void CreatePlugin_ConstructorWithUrlsToWatchAndConfigSection_PassesThem()
+        {
+            using var serviceProvider = new ServiceCollection().BuildServiceProvider();
+            var urlsToWatch = new HashSet<UrlToWatch>();
+            var configSection = new ConfigurationBuilder().Build().GetSection("section");
+
+            var plugin = Assert.IsType<ConfigurableHttpPlugin>(
+                PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(ConfigurableHttpPlugin), urlsToWatch, configSection));
+
+            Assert.Same(urlsToWatch, plugin.UrlsToWatch);
+            Assert.Same(configSection, plugin.ConfigSection);
+        }
+
+        [Fact]
         public void HandlesStdio_BasePluginWithoutStdioOverrides_ReturnsFalse()
         {
             using var plugin = new HttpBasePlugin();
@@ -259,6 +283,20 @@ namespace DevProxy.Tests
     public sealed class HttpOnlyPlugin : IHttpPlugin
     {
         public string Name => nameof(HttpOnlyPlugin);
+        public bool Enabled => true;
+        public Task BeforeRequestAsync(ProxyRequestArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task BeforeResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRequestLogAsync(RequestLogArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRecordingStopAsync(RecordingArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task MockRequestAsync(EventArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    public sealed class ConfigurableHttpPlugin(IConfigurationSection configSection, ISet<UrlToWatch> urlsToWatch) : IHttpPlugin
+    {
+        public IConfigurationSection ConfigSection { get; } = configSection;
+        public ISet<UrlToWatch> UrlsToWatch { get; } = urlsToWatch;
+        public string Name => nameof(ConfigurableHttpPlugin);
         public bool Enabled => true;
         public Task BeforeRequestAsync(ProxyRequestArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task BeforeResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
