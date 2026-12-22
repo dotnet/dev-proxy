@@ -265,7 +265,7 @@ public sealed class OpenApiValidationPlugin(
         if (sessions.Length == 0 && pending.Length == 0)
         {
             // don't leave the report from a previous recording behind
-            _ = ((Dictionary<string, object>)e.GlobalData[ProxyUtils.ReportsKey]).Remove(Name);
+            _ = new ReportStore(e.GlobalData).Remove(Name);
             Logger.LogRequest("No requests to process", MessageType.Skipped);
             return Task.CompletedTask;
         }

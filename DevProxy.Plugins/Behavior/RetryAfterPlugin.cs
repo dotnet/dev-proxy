@@ -20,9 +20,10 @@ namespace DevProxy.Plugins.Behavior;
 public sealed class RetryAfterPlugin(
     ILogger<RetryAfterPlugin> logger,
     ISet<UrlToWatch> urlsToWatch,
-    IRunRecorder? runRecorder = null) : BasePlugin(logger, urlsToWatch)
+    IRunRecorder? runRecorder = null,
+    IThrottlingRegistry? throttlingRegistry = null) : BasePlugin(logger, urlsToWatch)
 {
-    public static readonly string ThrottledRequestsKey = "ThrottledRequests";
+    public static readonly string ThrottledRequestsKey = ThrottlingRegistry.GlobalDataKey;
     // URL of the request when this plugin saw it, before later plugins could rewrite it
     private const string _requestUrlKey = $"{nameof(RetryAfterPlugin)}.RequestUrl";
     // Throttlers that existed when this plugin saw the request
@@ -62,7 +63,7 @@ public sealed class RetryAfterPlugin(
         // Includes removed throttlers, so that this request's response
         // doesn't register them again
         e.SessionData[_knownThrottlersKey] = new HashSet<ThrottlerInfo>(
-            GetThrottlers(e.GlobalData).Concat(GetRemovedThrottlers()), ReferenceEqualityComparer.Instance);
+            GetThrottlingRegistry(e).GetThrottlers().Concat(GetRemovedThrottlers()), ReferenceEqualityComparer.Instance);
 
         // Whether the client sent the request during a Retry-After period it
         // was told about. Decided by when the request arrived, because a
@@ -124,7 +125,7 @@ public sealed class RetryAfterPlugin(
         var request = string.Equals(originalUrl, e.ProxySession.Request.Url, StringComparison.Ordinal)
             ? e.ProxySession.Request
             : new RequestWithUrl(e.ProxySession.Request, originalUrl);
-        foreach (var throttler in GetThrottlers(e.GlobalData).Concat(GetRemovedThrottlers()).Distinct(ReferenceEqualityComparer.Instance).Cast<ThrottlerInfo>())
+        foreach (var throttler in GetThrottlingRegistry(e).GetThrottlers().Concat(GetRemovedThrottlers()).Distinct(ReferenceEqualityComparer.Instance).Cast<ThrottlerInfo>())
         {
             // Only throttling that this response announces. Other throttlers
             // might have been created meanwhile by concurrent requests.
@@ -147,10 +148,8 @@ public sealed class RetryAfterPlugin(
         return Task.CompletedTask;
     }
 
-    private static ThrottlerInfo[] GetThrottlers(Dictionary<string, object> globalData) =>
-        globalData.TryGetValue(ThrottledRequestsKey, out var value) && value is List<ThrottlerInfo> throttledRequests
-            ? [.. throttledRequests]
-            : [];
+    private IThrottlingRegistry GetThrottlingRegistry(ProxyEventArgsBase e) =>
+        throttlingRegistry ?? new ThrottlingRegistry(e.GlobalData);
 
     // Whether the request matches the throttler's key, also after its
     // throttling window reset
@@ -252,23 +251,12 @@ public sealed class RetryAfterPlugin(
     private bool ThrottleIfNecessary(ProxyRequestArgs e, RetryAfterPeriod? violatedPeriod)
     {
         var request = e.ProxySession.Request;
-        if (!e.GlobalData.TryGetValue(ThrottledRequestsKey, out var value))
-        {
-            Logger.LogRequest("Request not throttled", MessageType.Skipped, new LoggingContext(e.ProxySession));
-            return false;
-        }
-
-        if (value is not List<ThrottlerInfo> throttledRequests)
-        {
-            Logger.LogRequest("Request not throttled", MessageType.Skipped, new LoggingContext(e.ProxySession));
-            return false;
-        }
-
+        var registry = GetThrottlingRegistry(e);
         var now = DateTime.Now;
-        var expiredThrottlers = throttledRequests.Where(t => t.ResetTime < now).ToArray();
+        var expiredThrottlers = registry.GetThrottlers().Where(t => t.ResetTime < now).ToArray();
         foreach (var throttler in expiredThrottlers)
         {
-            _ = throttledRequests.Remove(throttler);
+            _ = registry.Remove(throttler);
         }
         if (expiredThrottlers.Length > 0)
         {
@@ -278,6 +266,7 @@ public sealed class RetryAfterPlugin(
             }
         }
 
+        var throttledRequests = registry.GetThrottlers();
         if (throttledRequests.Count == 0)
         {
             Logger.LogRequest("Request not throttled", MessageType.Skipped, new LoggingContext(e.ProxySession));

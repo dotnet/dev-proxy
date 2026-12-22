@@ -3,7 +3,6 @@
 // See the LICENSE file in the project root for more information.
 
 using DevProxy.Abstractions.Proxy;
-using DevProxy.Abstractions.Utils;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
@@ -13,17 +12,8 @@ public abstract class BaseReportingPlugin(
     ILogger logger,
     ISet<UrlToWatch> urlsToWatch) : BasePlugin(logger, urlsToWatch)
 {
-    protected virtual void StoreReport(object report, ProxyEventArgsBase e)
-    {
-        ArgumentNullException.ThrowIfNull(e);
-
-        if (report is null)
-        {
-            return;
-        }
-
-        ((Dictionary<string, object>)e.GlobalData[ProxyUtils.ReportsKey])[Name] = report;
-    }
+    protected virtual void StoreReport(object report, ProxyEventArgsBase e) =>
+        ReportStore.StoreReport(Name, report, e);
 }
 
 public abstract class BaseReportingPlugin<TConfiguration>(
@@ -39,15 +29,6 @@ public abstract class BaseReportingPlugin<TConfiguration>(
         proxyConfiguration,
         configurationSection) where TConfiguration : new()
 {
-    protected virtual void StoreReport(object report, ProxyEventArgsBase e)
-    {
-        ArgumentNullException.ThrowIfNull(e);
-
-        if (report is null)
-        {
-            return;
-        }
-
-        ((Dictionary<string, object>)e.GlobalData[ProxyUtils.ReportsKey])[Name] = report;
-    }
+    protected virtual void StoreReport(object report, ProxyEventArgsBase e) =>
+        ReportStore.StoreReport(Name, report, e);
 }

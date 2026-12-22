@@ -96,6 +96,30 @@ namespace DevProxy.Tests
         }
 
         [Fact]
+        public void FindPluginType_FindsPluginWithOnlyHttpCapability()
+        {
+            var type = PluginServiceExtensions.FindPluginType(typeof(PluginLoadingTests).Assembly, nameof(HttpOnlyPlugin));
+
+            Assert.Equal(typeof(HttpOnlyPlugin), type);
+        }
+
+        [Fact]
+        public void HandlesStdio_BasePluginWithoutStdioOverrides_ReturnsFalse()
+        {
+            using var plugin = new HttpBasePlugin();
+
+            Assert.False(PluginCapabilities.HandlesStdio(plugin));
+        }
+
+        [Fact]
+        public void HandlesStdio_BasePluginWithStdioOverride_ReturnsTrue()
+        {
+            using var plugin = new StdioBasePlugin();
+
+            Assert.True(PluginCapabilities.HandlesStdio(plugin));
+        }
+
+        [Fact]
         public void FindPluginType_UnknownName_ReturnsNull()
         {
             Assert.Null(PluginServiceExtensions.FindPluginType(typeof(PluginLoadingTests).Assembly, "DoesNotExistPlugin"));
@@ -108,7 +132,7 @@ namespace DevProxy.Tests
 
             Assert.Equal(0, GetService<EnabledPluginDeclarations>(services).Count);
             Assert.Empty(GetService<ISet<UrlToWatch>>(services));
-            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IPlugin));
+            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IProxyPlugin));
         }
 
         [Fact]
@@ -120,7 +144,7 @@ namespace DevProxy.Tests
 
             Assert.Equal(1, GetService<EnabledPluginDeclarations>(services).Count);
             Assert.Empty(GetService<ISet<UrlToWatch>>(services));
-            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IPlugin));
+            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IProxyPlugin));
         }
 
         [Fact]
@@ -132,7 +156,7 @@ namespace DevProxy.Tests
 
             Assert.Equal(1, GetService<EnabledPluginDeclarations>(services).Count);
             Assert.NotEmpty(GetService<ISet<UrlToWatch>>(services));
-            Assert.Contains(services, d => d.ServiceType == typeof(IPlugin));
+            Assert.Contains(services, d => d.ServiceType == typeof(IProxyPlugin));
         }
 
         // Copied without its deps.json so that, like in Dev Proxy, shared
@@ -231,6 +255,30 @@ namespace DevProxy.Tests
     }
 
     public sealed class LookupPlugin : LookupPluginBase;
+
+    public sealed class HttpOnlyPlugin : IHttpPlugin
+    {
+        public string Name => nameof(HttpOnlyPlugin);
+        public bool Enabled => true;
+        public Task BeforeRequestAsync(ProxyRequestArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task BeforeResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRequestLogAsync(RequestLogArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRecordingStopAsync(RecordingArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task MockRequestAsync(EventArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    public sealed class HttpBasePlugin() : BasePlugin(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, new HashSet<UrlToWatch>())
+    {
+        public override string Name => nameof(HttpBasePlugin);
+        public override Task BeforeRequestAsync(ProxyRequestArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    public sealed class StdioBasePlugin() : BasePlugin(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, new HashSet<UrlToWatch>())
+    {
+        public override string Name => nameof(StdioBasePlugin);
+        public override Task AfterStdoutAsync(StdioResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
 
     public static class Outer
     {

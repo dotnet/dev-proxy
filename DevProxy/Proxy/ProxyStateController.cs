@@ -10,7 +10,7 @@ namespace DevProxy.Proxy;
 
 sealed class ProxyStateController(
     IProxyState proxyState,
-    IEnumerable<IPlugin> plugins,
+    IEnumerable<IHttpPlugin> plugins,
     IHostApplicationLifetime hostApplicationLifetime,
     ILogger<ProxyStateController> logger) : IProxyStateController
 {
@@ -18,7 +18,7 @@ sealed class ProxyStateController(
 
     public IProxyState ProxyState { get; } = proxyState;
 
-    private readonly IEnumerable<IPlugin> _plugins = plugins;
+    private readonly IEnumerable<IHttpPlugin> _plugins = plugins;
     private readonly IHostApplicationLifetime _hostApplicationLifetime = hostApplicationLifetime;
     private readonly ILogger _logger = logger;
     private Action<Exception> ExceptionHandler => ex => _logger.LogError(ex, "An error occurred in a plugin");

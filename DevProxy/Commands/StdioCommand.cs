@@ -16,7 +16,11 @@ sealed class StdioCommand : Command
     private readonly ILogger _logger;
     private readonly ILoggerFactory _loggerFactory;
     private readonly Option<string?> _configFileOption;
+    // Plugins that handle stdio messages
     private readonly IEnumerable<IStdioPlugin> _plugins;
+    // Plugins that implement IStdioPlugin, including those that don't
+    // override any stdio method, which still get their options in stdio mode
+    private readonly IEnumerable<IOptionsPlugin> _optionsPlugins;
     private readonly IProxyConfiguration _proxyConfiguration;
 
     // Global data shared across stdio sessions
@@ -35,6 +39,7 @@ sealed class StdioCommand : Command
         ILogger<StdioCommand> logger,
         ILoggerFactory loggerFactory,
         IEnumerable<IStdioPlugin> plugins,
+        IEnumerable<IProxyPlugin> allPlugins,
         IProxyConfiguration proxyConfiguration,
         Option<string?> configFileOption) :
         base("stdio", """
@@ -54,6 +59,7 @@ sealed class StdioCommand : Command
         _logger = logger;
         _loggerFactory = loggerFactory;
         _plugins = plugins;
+        _optionsPlugins = [.. allPlugins.Where(p => p is IStdioPlugin).OfType<IOptionsPlugin>()];
         _proxyConfiguration = proxyConfiguration;
         _configFileOption = configFileOption;
 
@@ -66,8 +72,7 @@ sealed class StdioCommand : Command
 
         var options = new List<Option> { _configFileOption };
         // Add plugin options
-        options.AddRange(_plugins
-            .OfType<IPlugin>()
+        options.AddRange(_optionsPlugins
             .SelectMany(p => p.GetOptions())
             // remove duplicates by comparing the option names
             .GroupBy(o => o.Name)
@@ -115,7 +120,7 @@ sealed class StdioCommand : Command
 
         // Notify plugins that options have been loaded (triggers mocks file loading, etc.)
         var optionsLoadedArgs = new OptionsLoadedArgs(parseResult);
-        foreach (var plugin in _plugins.Where(p => p.Enabled).OfType<IPlugin>())
+        foreach (var plugin in _optionsPlugins.Where(p => p.Enabled))
         {
             plugin.OptionsLoaded(optionsLoadedArgs);
         }

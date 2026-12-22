@@ -39,6 +39,42 @@ public class MyPlugin(
 }
 ```
 
+### Implement only the capabilities your plugin uses
+
+`IPlugin` and `BasePlugin` cover every capability. Instead, you can implement `IProxyPlugin` and only the capability interfaces that your plugin uses:
+
+| Interface | Capability |
+|---|---|
+| `IHttpPlugin` | Intercept HTTP requests and responses |
+| `IStdioPlugin` | Intercept stdio messages. Implement `IProxyPlugin` too |
+| `IOptionsPlugin` | Add command-line options |
+| `ICommandsPlugin` | Add commands |
+
+```csharp
+public class MyHttpPlugin : IHttpPlugin
+{
+    public string Name => nameof(MyHttpPlugin);
+    public bool Enabled => true;
+
+    public Task BeforeRequestAsync(ProxyRequestArgs e, CancellationToken cancellationToken)
+    {
+        // Your custom logic here
+        return Task.CompletedTask;
+    }
+
+    // other IHttpPlugin methods
+}
+```
+
+### Share data with other plugins
+
+Add these services to your plugin's constructor to share data with other plugins:
+
+- `IThrottlingRegistry`: register throttling that your plugin applies, so that `RetryAfterPlugin` checks that clients wait for the `Retry-After` period. Use `ThrottleKeys` to build the throttling key.
+- `IReportStore`: store your plugin's report, so that reporters write it to a file. Plugins that inherit from `BaseReportingPlugin` can call `StoreReport` instead.
+
+Both services use the same data as the `GlobalData` keys `ThrottledRequests` and `Reports`, so they work together with plugins that use these keys.
+
 ## Target framework
 
 This package targets `net10.0` and `net11.0`. Target the same .NET version as the Dev Proxy release that runs your plugin, or an earlier one. Dev Proxy can load a plugin built for an earlier .NET version, but not for a later one.

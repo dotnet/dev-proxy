@@ -172,10 +172,18 @@ static class PluginServiceExtensions
 
         _ = services.AddSingleton<ISet<UrlToWatch>>(globallyWatchedUrls.ToHashSet());
 
-        // Register IStdioPlugin instances - plugins that implement IStdioPlugin can participate
-        // in both HTTP proxy and stdio proxy scenarios
+        // Expose each capability as a list of the plugins that have it, in
+        // configuration order
+        _ = services.AddSingleton<IEnumerable<IPlugin>>(sp =>
+            sp.GetServices<IProxyPlugin>().OfType<IPlugin>().ToList());
+        _ = services.AddSingleton<IEnumerable<IHttpPlugin>>(sp =>
+            sp.GetServices<IProxyPlugin>().OfType<IHttpPlugin>().ToList());
+        _ = services.AddSingleton<IEnumerable<IOptionsPlugin>>(sp =>
+            sp.GetServices<IProxyPlugin>().OfType<IOptionsPlugin>().ToList());
+        _ = services.AddSingleton<IEnumerable<ICommandsPlugin>>(sp =>
+            sp.GetServices<IProxyPlugin>().OfType<ICommandsPlugin>().ToList());
         _ = services.AddSingleton<IEnumerable<IStdioPlugin>>(sp =>
-            sp.GetServices<IPlugin>().OfType<IStdioPlugin>().ToList());
+            sp.GetServices<IProxyPlugin>().OfType<IStdioPlugin>().Where(PluginCapabilities.HandlesStdio).ToList());
 
         return services;
     }
@@ -223,9 +231,9 @@ static class PluginServiceExtensions
 
         if (!isConfigurable || configType is null)
         {
-            _ = services.AddSingleton(typeof(IPlugin), sp =>
+            _ = services.AddSingleton(typeof(IProxyPlugin), sp =>
             {
-                var plugin = (IPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, urlsToWatch) ??
+                var plugin = (IProxyPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, urlsToWatch) ??
                     throw new InvalidOperationException($"Failed to create instance of plugin type {pluginType}");
                 InitializePlugin(plugin, sp);
                 return plugin;
@@ -237,9 +245,9 @@ static class PluginServiceExtensions
         // if no section specified, use guid to create an empty section
         var configSection = configuration.GetSection(pluginRef.ConfigSection ?? Guid.NewGuid().ToString());
 
-        _ = services.AddSingleton(typeof(IPlugin), sp =>
+        _ = services.AddSingleton(typeof(IProxyPlugin), sp =>
         {
-            var plugin = (IPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, configSection, urlsToWatch) ??
+            var plugin = (IProxyPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, configSection, urlsToWatch) ??
                 throw new InvalidOperationException($"Failed to create instance of plugin type {pluginType}");
             InitializePlugin(plugin, sp);
             return plugin;
@@ -247,7 +255,7 @@ static class PluginServiceExtensions
         logger.LogDebug("Registered plugin {PluginName}.", pluginRef.Name);
     }
 
-    private static void InitializePlugin(IPlugin plugin, IServiceProvider serviceProvider)
+    private static void InitializePlugin(IProxyPlugin plugin, IServiceProvider serviceProvider)
     {
         try
         {
@@ -298,7 +306,7 @@ static class PluginServiceExtensions
         foreach (var fullName in GetTypeFullNames(assembly, typeName))
         {
             var type = assembly.GetType(fullName, throwOnError: false);
-            if (type is not null && typeof(IPlugin).IsAssignableFrom(type))
+            if (type is not null && typeof(IProxyPlugin).IsAssignableFrom(type))
             {
                 return type;
             }

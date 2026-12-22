@@ -24,7 +24,7 @@ namespace DevProxy.Proxy.Kestrel;
 /// </summary>
 public sealed class KestrelProxyEngine(
     CertificateAuthority certificateAuthority,
-    IEnumerable<IPlugin> plugins,
+    IEnumerable<IHttpPlugin> plugins,
     ISet<UrlToWatch> urlsToWatch,
     IProxyConfiguration configuration,
     Dictionary<string, object> globalData,
