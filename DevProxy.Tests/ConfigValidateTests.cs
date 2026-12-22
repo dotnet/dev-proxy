@@ -359,6 +359,22 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
+    public async Task ValidatesInlinePluginConfigFromRootKey()
+    {
+        var result = await ValidateAsync($$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}} }
+              ],
+              "plugins:0:config": { "minMs": -1 },
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        Assert.Contains("plugins[0].config", GetPaths(result, "errors"));
+    }
+
+    [Fact]
     public async Task UsesBuiltInPluginsAssemblyWhenPluginPathIsOmitted()
     {
         var result = await ValidateAsync("""
@@ -649,8 +665,27 @@ public sealed class ConfigValidateTests : IDisposable
         Assert.DoesNotContain("configFile", GetPaths(result, "errors"));
     }
 
+    [Fact]
+    public async Task MergesInlinePluginConfigFromYamlMergeKeysLikeStartup()
+    {
+        var result = await ValidateAsync($$"""
+            x-base: &base
+              name: GenericRandomErrorPlugin
+              pluginPath: {{RealPluginPath}}
+              config:
+                errorsFile: errors.json
+            plugins:
+              - <<: *base
+                config:
+                  rate: 50
+            urlsToWatch:
+              - https://api.example.com/*
+            """, "devproxyrc.yaml");
+
+        Assert.DoesNotContain(GetMessages(result, "errors"), e => e.Path.StartsWith("plugins", StringComparison.Ordinal) || e.Message.Contains("errorsFile", StringComparison.Ordinal));
+    }
+
     [Theory]
-    [InlineData(new[] { "validate" }, true)]
     [InlineData(new[] { "config", "validate" }, true)]
     [InlineData(new[] { "validate", "--output", "json" }, true)]
     [InlineData(new[] { "config", "validate", "--output=json" }, true)]

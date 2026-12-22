@@ -146,6 +146,12 @@ static class PluginServiceExtensions
                 }
 
                 var configPath = hasInlineConfig ? PluginReference.GetInlineConfigPath(pluginSectionPath!) : pluginRef.ConfigSection;
+                // a value like "config": "fast" can't bind to the plugin's configuration
+                if (hasInlineConfig && !string.IsNullOrEmpty(sourceConfiguration.GetSection(configPath!).Value))
+                {
+                    logger.LogError("The config of plugin {PluginName} must be an object. Fix it to load the plugin.", pluginRef.Name);
+                    continue;
+                }
                 if (!hasInlineConfig && !string.IsNullOrEmpty(configPath) &&
                     DevProxyCommand.IsProxyCommand &&
                     !PluginReference.SectionExists(sourceConfiguration, configPath))

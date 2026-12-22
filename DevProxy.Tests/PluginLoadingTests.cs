@@ -233,6 +233,22 @@ namespace DevProxy.Tests
             Assert.DoesNotContain(services, d => d.ServiceType == typeof(IPlugin));
         }
 
+        [Theory]
+        [InlineData("\"fast\"")]
+        [InlineData("5")]
+        [InlineData("true")]
+        public void AddPlugins_ScalarConfig_DoesNotRegisterPlugin(string config)
+        {
+            var services = AddPlugins($$"""
+                {
+                  "plugins": [ { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": {{config}} } ],
+                  "urlsToWatch": ["https://api.example.com/*"]
+                }
+                """);
+
+            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IPlugin));
+        }
+
         [Fact]
         public void AddPlugins_ConfigAndConfigSection_DoesNotRegisterPlugin()
         {

@@ -208,6 +208,51 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
     }
 
     [Fact]
+    public async Task ValidateJsonAgainstSchemaAsync_RemoteSchemaWithMissingReferenceInExtensionKeyword_Validates()
+    {
+        using var handler = new FakeHandler((request, _) => request.RequestUri!.AbsolutePath.EndsWith("example.json", StringComparison.Ordinal)
+            ? Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound))
+            : Ok("""{ "type": "object", "required": ["name"], "x-editor": { "sample": { "$ref": "example.json" } } }"""));
+
+        var (isValid, errors) = await ValidateAsync(JsonWithoutName, UniqueSchemaUrl("4.0.0"), handler);
+
+        Assert.False(isValid);
+        Assert.Contains(errors, e => e.Contains("name", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ValidateJsonAgainstSchemaAsync_LocalSchemaInvalid_ChecksPublishedReferences()
+    {
+        var referencedFile = $"{Guid.NewGuid()}.schema.json";
+        File.WriteAllText(Path.Combine(_schemasFolder, referencedFile), RequireNameSchema);
+        var rootSchema = $$"""{ "type": "object", "properties": { "config": { "$ref": "{{referencedFile}}" } } }""";
+        WriteLocalSchema(rootSchema);
+        // the published plugin schema was fixed after the release
+        using var handler = new FakeHandler((request, _) => Ok(request.RequestUri!.AbsolutePath.EndsWith(referencedFile, StringComparison.Ordinal)
+            ? AllowAnythingSchema
+            : rootSchema));
+
+        var (isValid, _) = await ValidateAsync("""{ "config": { "other": 1 } }""", UniqueSchemaUrl(), handler);
+
+        Assert.True(isValid);
+        Assert.Contains(handler.RequestUris, uri => uri!.AbsolutePath.EndsWith(referencedFile, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ValidateJsonAgainstSchemaAsync_RelativeSchemaUrl_ResolvesAgainstClientBaseAddress()
+    {
+        var schemaFile = $"{Guid.NewGuid()}.schema.json";
+        using var handler = new FakeHandler((request, _) => request.RequestUri!.AbsoluteUri == $"https://example.com/schemas/{schemaFile}"
+            ? Ok(RequireNameSchema)
+            : Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)));
+        using var httpClient = new HttpClient(handler, false) { BaseAddress = new("https://example.com/schemas/") };
+
+        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync(JsonWithoutName, schemaFile, httpClient, NullLogger.Instance, _schemasFolder, CurrentVersion, TimeSpan.FromSeconds(5), CancellationToken.None);
+
+        Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
+    }
+
+    [Fact]
     public async Task ValidateJsonAgainstSchemaAsync_LocalSchemaReferencingEmbeddedResource_DoesNotLoadIt()
     {
         WriteLocalSchema("""

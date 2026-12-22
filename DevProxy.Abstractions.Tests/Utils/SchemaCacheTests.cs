@@ -204,10 +204,112 @@ public sealed class SchemaCacheTests : IDisposable
         Assert.Single(handler.Requests);
     }
 
+    [Fact]
+    public async Task ChecksForUpdatesOfSchemaParsedWithoutCheck()
+    {
+        using var handler = new Handler(_ => Ok(RequireNameSchema, "\"v1\""));
+        using var client = new HttpClient(handler);
+        var cache = CreateCache();
+        Assert.Equal(SchemaValidationStatus.Invalid, (await ValidateAsync(cache, client)).Status);
+        handler.Respond = _ => Ok(AllowAnythingSchema, "\"v2\"");
+
+        var result = await ValidateAsync(cache, client, checkForUpdates: true);
+
+        Assert.Equal(SchemaValidationStatus.Valid, result.Status);
+    }
+
+    [Fact]
+    public async Task KeepsWorkingSchemaWhenUpdateCannotBeParsed()
+    {
+        using var handler = new Handler(_ => Ok(RequireNameSchema, "\"v1\""));
+        using var client = new HttpClient(handler);
+        var cache = CreateCache();
+        Assert.Equal(SchemaValidationStatus.Invalid, (await ValidateAsync(cache, client)).Status);
+        handler.Respond = _ => Ok("<html>Maintenance</html>", "\"v2\"");
+
+        var result = await ValidateAsync(cache, client, checkForUpdates: true);
+
+        Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
+        Assert.Equal(SchemaSource.Cached, result.Origin!.Source);
+        Assert.False(File.Exists(cache.GetEntryPath(_schemaUri, isPending: true)));
+        Assert.Equal(RequireNameSchema, (await LoadWorkingCopyAsync(cache, client)).Contents);
+    }
+
+    [Fact]
+    public async Task ReplacesWorkingSchemaWithUpdateThatIsParsed()
+    {
+        using var handler = new Handler(_ => Ok(RequireNameSchema, "\"v1\""));
+        using var client = new HttpClient(handler);
+        var cache = CreateCache();
+        _ = await ValidateAsync(cache, client);
+        handler.Respond = _ => Ok(AllowAnythingSchema, "\"v2\"");
+
+        var result = await ValidateAsync(cache, client, checkForUpdates: true);
+
+        Assert.Equal(SchemaValidationStatus.Valid, result.Status);
+        Assert.False(File.Exists(cache.GetEntryPath(_schemaUri, isPending: true)));
+        Assert.Equal(AllowAnythingSchema, (await LoadWorkingCopyAsync(cache, client)).Contents);
+    }
+
+    [Fact]
+    public async Task ResolvesReferencesRelativeToRedirectedSchemaUrl()
+    {
+        var latestUri = new Uri(_schemaUri, "latest/schema.json");
+        var versionedUri = new Uri(_schemaUri, "v4/schema.json");
+        var pluginUri = new Uri(versionedUri, "plugin.json");
+        using var handler = new Handler(request =>
+        {
+            if (request.RequestUri == latestUri)
+            {
+                var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+                redirect.Headers.Location = versionedUri;
+                return redirect;
+            }
+            if (request.RequestUri == versionedUri)
+            {
+                return Ok("""{ "type": "object", "properties": { "config": { "$ref": "plugin.json" } } }""", "\"v1\"");
+            }
+            return request.RequestUri == pluginUri
+                ? Ok(RequireNameSchema, "\"v1\"")
+                : new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        // follows redirects like Dev Proxy's schema client
+        using var client = new HttpClient(SchemaNetworkPolicy.CreatePolicyHandler(handler, ["*"]));
+
+        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync("""{ "config": {} }""", latestUri.AbsoluteUri, client, NullLogger.Instance,
+            null, "0.0.0", TimeSpan.FromSeconds(5), CancellationToken.None, schemaCache: CreateCache());
+
+        Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
+        Assert.Contains(result.Errors, e => e.Contains("name", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ReadsSchemaInDeclaredCharset()
+    {
+        using var handler = new Handler(_ =>
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(System.Text.Encoding.Unicode.GetBytes(RequireNameSchema)) };
+            response.Content.Headers.ContentType = MediaTypeHeaderValue.Parse("application/json; charset=utf-16");
+            return response;
+        });
+        using var client = new HttpClient(handler);
+
+        var document = await LoadAsync(CreateCache(), client, checkForUpdates: false);
+
+        Assert.Equal(RequireNameSchema, document.Contents);
+    }
+
     private SchemaCache CreateCache() => new(_tempDir) { Now = () => _now };
 
     private Task<SchemaDocument> LoadAsync(SchemaCache cache, HttpClient client, bool checkForUpdates) =>
-        cache.LoadAsync(_schemaUri, client, ProxyUtils.MaxSchemasLength, checkForUpdates, NullLogger.Instance, CancellationToken.None);
+        cache.LoadAsync(_schemaUri, client, ProxyUtils.MaxSchemasLength, checkForUpdates ? SchemaCacheMode.CheckForUpdates : SchemaCacheMode.CheckInBackground, NullLogger.Instance, CancellationToken.None);
+
+    private Task<SchemaDocument> LoadWorkingCopyAsync(SchemaCache cache, HttpClient client) =>
+        cache.LoadAsync(_schemaUri, client, ProxyUtils.MaxSchemasLength, SchemaCacheMode.WorkingCopyOnly, NullLogger.Instance, CancellationToken.None);
+
+    private Task<SchemaValidationResult> ValidateAsync(SchemaCache cache, HttpClient client, bool checkForUpdates = false) =>
+        ProxyUtils.ValidateJsonAgainstSchemaAsync("{}", _schemaUri.AbsoluteUri, client, NullLogger.Instance,
+            null, "0.0.0", TimeSpan.FromSeconds(5), CancellationToken.None, schemaCache: cache, checkForUpdates: checkForUpdates);
 
     private static HttpResponseMessage Ok(string contents, string etag)
     {
@@ -228,7 +330,14 @@ public sealed class SchemaCacheTests : IDisposable
             {
                 Requests.Add(request);
             }
-            return RespondAsync?.Invoke(request, cancellationToken) ?? Task.FromResult(Respond(request));
+            if (RespondAsync is not null)
+            {
+                return RespondAsync(request, cancellationToken);
+            }
+            var response = Respond(request);
+            // like SocketsHttpHandler
+            response.RequestMessage ??= request;
+            return Task.FromResult(response);
         }
     }
 }

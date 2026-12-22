@@ -1112,7 +1112,7 @@ sealed partial class ConfigCommand : Command
 
             if (ProxyYaml.IsYamlFile(configFile))
             {
-                if (!ProxyYaml.TryConvertYamlToJson(configText, out var converted, out var yamlError))
+                if (!ProxyYaml.TryConvertConfigYamlToJson(configText, out var converted, out var yamlError))
                 {
                     throw new JsonException($"Could not convert YAML configuration to JSON: {yamlError}");
                 }
@@ -1333,7 +1333,7 @@ sealed partial class ConfigCommand : Command
         {
             if (pluginsElement.ValueKind == JsonValueKind.Array)
             {
-                pluginEntries = GetPluginEntries(pluginsElement, configuration);
+                pluginEntries = GetPluginEntries(rootElement, pluginsElement, configuration);
                 hasEnabledPlugins = ValidatePlugins(pluginEntries, configuration, configFileDirectory, source, errors, pluginNames, allEnabledPlugins, out pluginTypes);
             }
             else
@@ -1437,7 +1437,7 @@ sealed partial class ConfigCommand : Command
     /// loaded configuration with environment placeholders resolved. Falls
     /// back to the raw JSON if the configuration couldn't be loaded.
     /// </summary>
-    private static List<PluginEntry> GetPluginEntries(JsonElement pluginsElement, IConfiguration? configuration)
+    private static List<PluginEntry> GetPluginEntries(JsonElement rootElement, JsonElement pluginsElement, IConfiguration? configuration)
     {
         var entries = new List<PluginEntry>();
         var i = 0;
@@ -1455,10 +1455,14 @@ sealed partial class ConfigCommand : Command
                     error = $"Invalid plugin definition: '{enabledValue}' is not a valid value for 'enabled'";
                 }
                 // like at startup, the keys can also come from root keys like "plugins:0:configSection"
+                var hasInlineConfig = HasInlineConfig(plugin) || PluginReference.HasInlineConfig(configuration, pluginSection.Path);
                 entries.Add(new(i, plugin, pluginSection["name"], enabled, pluginSection["pluginPath"], pluginSection["configSection"],
-                    HasInlineConfig(plugin) || PluginReference.HasInlineConfig(configuration, pluginSection.Path),
+                    hasInlineConfig,
                     HasConfigSectionKey(plugin) || PluginReference.SectionExists(configuration, ConfigurationPath.Combine(pluginSection.Path, "configSection")),
-                    error));
+                    error)
+                {
+                    InlineConfig = GetInlineConfig(rootElement, i, hasInlineConfig)
+                });
             }
             else
             {
@@ -1469,7 +1473,10 @@ sealed partial class ConfigCommand : Command
                     var pluginPath = plugin.TryGetPropertyIgnoreCase("pluginPath", out var pathProp) ? pathProp.GetString() : null;
                     var configSection = plugin.TryGetPropertyIgnoreCase("configSection", out var sectionProp) &&
                         sectionProp.ValueKind == JsonValueKind.String ? sectionProp.GetString() : null;
-                    entries.Add(new(i, plugin, name, enabled, pluginPath, configSection, HasInlineConfig(plugin), HasConfigSectionKey(plugin), null));
+                    entries.Add(new(i, plugin, name, enabled, pluginPath, configSection, HasInlineConfig(plugin), HasConfigSectionKey(plugin), null)
+                    {
+                        InlineConfig = GetInlineConfig(rootElement, i, HasInlineConfig(plugin))
+                    });
                 }
                 catch (InvalidOperationException ex)
                 {
@@ -1481,6 +1488,11 @@ sealed partial class ConfigCommand : Command
 
         return entries;
     }
+
+    // the plugin's inline config, resolved like startup does, including
+    // from a root key like "plugins:0:config"
+    private static JsonElement GetInlineConfig(JsonElement rootElement, int index, bool hasInlineConfig) =>
+        hasInlineConfig && rootElement.TryGetConfigurationSection(PluginReference.GetInlineConfigPath(index), out var config) ? config : default;
 
     private static bool HasInlineConfig(JsonElement plugin) =>
         plugin.TryGetPropertyIgnoreCase(PluginReference.InlineConfigKey, out _);
@@ -1518,10 +1530,9 @@ sealed partial class ConfigCommand : Command
                 continue;
             }
 
-            if (entry.HasInlineConfig && !entry.HasObjectConfig &&
-                entry.Element.TryGetPropertyIgnoreCase(PluginReference.InlineConfigKey, out var inlineConfig))
+            if (entry.HasInlineConfig && !entry.HasObjectConfig && entry.InlineConfig.ValueKind != JsonValueKind.Undefined)
             {
-                errors.Add(new($"plugins[{i}].{PluginReference.InlineConfigKey}", $"Expected an object but got {inlineConfig.ValueKind}"));
+                errors.Add(new($"plugins[{i}].{PluginReference.InlineConfigKey}", $"Expected an object but got {entry.InlineConfig.ValueKind}"));
             }
 
             // Dev Proxy doesn't load a plugin that has both. Like the config
@@ -1646,7 +1657,8 @@ sealed partial class ConfigCommand : Command
             string messagePath;
             if (entry.HasInlineConfig)
             {
-                hasRawSection = plugin.TryGetPropertyIgnoreCase(PluginReference.InlineConfigKey, out configSection);
+                configSection = entry.InlineConfig;
+                hasRawSection = configSection.ValueKind != JsonValueKind.Undefined;
                 messagePath = $"plugins[{i}].{PluginReference.InlineConfigKey}";
             }
             else
@@ -2001,9 +2013,9 @@ sealed partial class ConfigCommand : Command
         // like the config schema, the keys conflict even when configSection is empty
         public bool HasConflictingConfig => HasInlineConfig && HasConfigSectionKey;
 
-        public bool HasObjectConfig => Element.ValueKind == JsonValueKind.Object &&
-            Element.TryGetPropertyIgnoreCase(PluginReference.InlineConfigKey, out var config) &&
-            config.ValueKind == JsonValueKind.Object;
+        public JsonElement InlineConfig { get; init; }
+
+        public bool HasObjectConfig => InlineConfig.ValueKind == JsonValueKind.Object;
 
         // the configuration path of the plugin's settings, which startup passes to the plugin
         public string? ConfigPath => HasInlineConfig ? PluginReference.GetInlineConfigPath(Index) : ConfigSection;

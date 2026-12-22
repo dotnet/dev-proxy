@@ -227,7 +227,7 @@ public abstract class BasePlugin<TConfiguration>(
             var configFile = await File.ReadAllTextAsync(ProxyConfiguration.ConfigFile, cancellationToken);
             if (ProxyYaml.IsYamlFile(ProxyConfiguration.ConfigFile))
             {
-                configFile = ProxyYaml.ConvertYamlToJson(configFile);
+                configFile = ProxyYaml.ConvertConfigYamlToJson(configFile);
             }
 
             using var document = JsonDocument.Parse(configFile, ProxyUtils.JsonDocumentOptions);
