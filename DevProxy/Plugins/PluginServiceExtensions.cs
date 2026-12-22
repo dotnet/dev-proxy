@@ -122,6 +122,10 @@ static class PluginServiceExtensions
 
         // Plugin order is checked across config files, in the order in which
         // the plugins run, and reported with each plugin's index in its own file
+        // Report keys are assigned across config files, so that instances of
+        // the same plugin from different files don't overwrite each other's reports
+        var reportKeys = GetReportKeys([.. pluginSources.SelectMany(s => s.PluginReferences)]);
+        var reportKeyOffset = 0;
         var enabledPlugins = new List<PluginOrderLint.PluginInfo>();
         foreach (var pluginSource in pluginSources)
         {
@@ -204,7 +208,8 @@ static class PluginServiceExtensions
                         pluginSource.ConfigFile,
                         services,
                         logger,
-                        options.IsStdioMode);
+                        options.IsStdioMode,
+                        reportKeys[reportKeyOffset + pluginIndex]);
                     var pluginConfiguration = string.IsNullOrEmpty(configPath) ? null : sourceConfiguration.GetSection(configPath);
                     enabledPlugins.Add(new(pluginRef.Index ?? pluginIndex, pluginRef.Name, FindPluginType(assembly, pluginRef.Name), pluginConfiguration, pluginSource.ConfigFile));
                 }
@@ -221,6 +226,8 @@ static class PluginServiceExtensions
                     }
                 }
             }
+
+            reportKeyOffset += pluginSource.PluginReferences.Count;
         }
 
         if (!options.Discover && DevProxyCommand.IsProxyCommand)
@@ -264,7 +271,8 @@ static class PluginServiceExtensions
         string? includedConfigFile,
         IServiceCollection services,
         ILogger logger,
-        bool isStdioMode)
+        bool isStdioMode,
+        string? reportKey)
     {
         var pluginType = FindPluginType(assembly, pluginRef.Name);
         if (pluginType is null)
@@ -297,6 +305,7 @@ static class PluginServiceExtensions
             {
                 var plugin = (IPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, GetPluginArguments(sp, pluginType, includedConfigFile, urlsToWatch)) ??
                     throw new InvalidOperationException($"Failed to create instance of plugin type {pluginType}");
+                AssignReportKey(plugin, reportKey);
                 InitializePlugin(plugin, sp);
                 return plugin;
             });
@@ -311,11 +320,59 @@ static class PluginServiceExtensions
         {
             var plugin = (IPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, GetPluginArguments(sp, pluginType, includedConfigFile, configSection, urlsToWatch)) ??
                 throw new InvalidOperationException($"Failed to create instance of plugin type {pluginType}");
+            AssignReportKey(plugin, reportKey);
             InitializePlugin(plugin, sp);
             return plugin;
         });
         logger.LogDebug("Registered plugin {PluginName}.", pluginRef.Name);
     }
+
+    private static void AssignReportKey(IPlugin plugin, string? reportKey)
+    {
+        if (reportKey is not null && plugin is IReportKeyAssignable reportingPlugin)
+        {
+            reportingPlugin.AssignReportKey(reportKey);
+        }
+    }
+
+    /// <summary>
+    /// Returns, for each plugin reference, the key under which the plugin stores
+    /// its report, or null to use the plugin's name. When the same plugin is
+    /// enabled more than once, each instance gets its own key so that their
+    /// reports don't overwrite each other: the plugin name followed by the
+    /// config section, or by the instance number if the instances don't all
+    /// have distinct config sections that are valid in file names.
+    /// </summary>
+    internal static string?[] GetReportKeys(IReadOnlyList<PluginReference> pluginReferences)
+    {
+        var reportKeys = new string?[pluginReferences.Count];
+        var duplicates = pluginReferences
+            .Select((pluginRef, index) => (pluginRef, index))
+            .Where(p => p.pluginRef.Enabled)
+            .GroupBy(p => p.pluginRef.Name, StringComparer.Ordinal)
+            .Where(g => g.Count() > 1);
+
+        foreach (var instances in duplicates)
+        {
+            var useConfigSections = instances.All(p => IsValidReportKeySuffix(p.pluginRef.ConfigSection)) &&
+                instances.Select(p => p.pluginRef.ConfigSection).Distinct(StringComparer.OrdinalIgnoreCase).Count() == instances.Count();
+
+            var instanceNumber = 0;
+            foreach (var (pluginRef, index) in instances)
+            {
+                reportKeys[index] = useConfigSections ?
+                    $"{pluginRef.Name}-{pluginRef.ConfigSection}" :
+                    $"{pluginRef.Name}-{++instanceNumber}";
+            }
+        }
+
+        return reportKeys;
+    }
+
+    // report keys are used in report file names
+    private static bool IsValidReportKeySuffix(string? configSection) =>
+        !string.IsNullOrWhiteSpace(configSection) &&
+        configSection.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.');
 
     // Plugins from an included config file resolve relative paths and validate
     // their settings against the included config file rather than the root one.

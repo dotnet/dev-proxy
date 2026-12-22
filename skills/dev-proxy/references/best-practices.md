@@ -21,7 +21,7 @@
 ## Plugins
 
 - The order of plugins in the configuration file matters. Dev Proxy executes plugins in the order they are listed.
-- Plugins that can simulate a response should be put last, right before reporters.
+- Use this order: `RetryAfterPlugin` first, then `LatencyPlugin`, then plugins that simulate a response (`OAuthProviderMockPlugin` before `AuthPlugin`, `AuthPlugin` before other mocking plugins), then reporting plugins, and reporters last.
 - Put plugin settings inline in the plugin's `config` property. When adding a shared plugin config section, include `$schema` property for validation.
 - Multiple instances of the same plugin can be used to simulate different scenarios (e.g., latency for an LLM vs. a regular API). Add a separate plugin reference with its own `config` for each instance.
 - Reporter plugins are always placed after other plugins.
@@ -33,7 +33,7 @@
 - Mocks with the `nth` property should be defined first, because they're considered more specific than mocks without that property.
 - To return a dynamic Retry-After header value in mock responses, use `@dynamic` as the header's value.
 - When simulating APIs and their responses, consider using `LatencyPlugin` to make API responses feel more realistic.
-- If using `LatencyPlugin`, put it before other plugins in the configuration file so latency is simulated before mock responses are returned.
+- If using `LatencyPlugin`, put it right after `RetryAfterPlugin` (or first, without `RetryAfterPlugin`) and before other plugins so latency is simulated before mock responses are returned.
 
 ## File Paths
 

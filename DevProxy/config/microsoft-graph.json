@@ -62,6 +62,10 @@
       "config": {
         "groupBy": "url"
       }
+    },
+    {
+      "name": "MarkdownReporter",
+      "enabled": true
     }
   ],
   "urlsToWatch": [

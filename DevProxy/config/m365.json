@@ -176,6 +176,10 @@
     {
       "name": "MockGeneratorPlugin",
       "enabled": false
+    },
+    {
+      "name": "MarkdownReporter",
+      "enabled": true
     }
   ],
   "urlsToWatch": [
