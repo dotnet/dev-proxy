@@ -34,6 +34,18 @@ public class UpstreamFailureTests
         }
     }
 
+    [Theory]
+    [InlineData(SocketError.NoData, "Could not resolve")]
+    [InlineData(SocketError.ConnectionRefused, "Could not connect")]
+    public void ConnectivityDiagnostic_UsesSocketErrorOfConnectionError(SocketError error, string expected)
+    {
+        var socketException = new SocketException((int)error);
+
+        Assert.StartsWith(expected, UpstreamFailure.GetConnectivityDiagnostic(
+            new HttpRequestException(HttpRequestError.ConnectionError, "Platform-specific text", socketException)), StringComparison.Ordinal);
+        Assert.StartsWith(expected, UpstreamFailure.GetConnectivityDiagnostic(socketException), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Timeout_TokenNotCancelled_IsGatewayTimeout()
     {

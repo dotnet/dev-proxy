@@ -439,6 +439,7 @@ internal sealed class ProxyConnectionHandler(
         if (request.IsWebSocketRequest)
         {
             var handshakeObserved = false;
+            SocketException? connectFailure = null;
             async Task OnHandshakeAsync(MutableHttpResponse handshakeResponse)
             {
                 handshakeObserved = true;
@@ -469,7 +470,8 @@ internal sealed class ProxyConnectionHandler(
                         onMessage,
                         session.WebSocketMessageInterceptor,
                         session.WebSocketOnConnected,
-                        ct).ConfigureAwait(false);
+                        ct,
+                        ex => connectFailure = ex).ConfigureAwait(false);
 
                     // Origin unreachable but a per-message interceptor is registered →
                     // fall back to mock-only mode: the proxy becomes the WebSocket server
@@ -507,6 +509,10 @@ internal sealed class ProxyConnectionHandler(
             {
                 if (phase == RequestPhase.Watched)
                 {
+                    if (connectFailure is not null && UpstreamFailure.GetConnectivityDiagnostic(connectFailure) is { } diagnostic)
+                    {
+                        ReportFailure(request.RequestUri.IdnHost, diagnostic, connectFailure);
+                    }
                     session.SetOriginResponse(new MutableHttpResponse(
                         HttpStatusCode.BadGateway, HttpVersion.Version11, new HeaderCollection(), ReadOnlyMemory<byte>.Empty));
                     await pipeline.RunResponseAsync(session, innerCt =>

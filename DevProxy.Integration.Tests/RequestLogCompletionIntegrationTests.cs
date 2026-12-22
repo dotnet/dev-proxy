@@ -3,8 +3,10 @@
 // See the LICENSE file in the project root for more information.
 
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Text;
 using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Proxy;
@@ -21,6 +23,9 @@ namespace DevProxy.Integration.Tests;
 /// </summary>
 public sealed class RequestLogCompletionIntegrationTests
 {
+    private const string ClientValidatesAfterHandshakeOnWindows =
+        "On Windows, the .NET client validates the server certificate after the TLS handshake completes, so the proxy sees a closed connection instead of a handshake failure.";
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -57,6 +62,60 @@ public sealed class RequestLogCompletionIntegrationTests
     }
 
     [Fact]
+    public async Task UnreachableWebSocketUpstream_ExplainsFailure()
+    {
+        using var originSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        originSocket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        var host = originSocket.LocalEndPoint!.ToString()!;
+        var factory = new CapturingLoggerFactory(captureDiagnostics: true);
+        var recorder = new RunRecorder();
+        await using var proxy = await KestrelProxyHarness.StartAsync(host, loggerFactory: factory, runRecorder: recorder);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, proxy.Port, timeout.Token);
+        using var stream = tcp.GetStream();
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(
+            $"GET http://{host}/socket HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"), timeout.Token);
+
+        var statusLine = "HTTP/1.1 502"u8.ToArray();
+        var response = new byte[statusLine.Length];
+        await stream.ReadExactlyAsync(response, timeout.Token);
+        Assert.Equal(statusLine, response);
+
+        var error = Assert.Single(factory.Diagnostics, log => log.Level == LogLevel.Error);
+        Assert.Contains("127.0.0.1: Could not connect", error.Message, StringComparison.Ordinal);
+        Assert.Null(error.Exception);
+        Assert.Contains(factory.Diagnostics, log => log.Level == LogLevel.Debug && log.Exception is SocketException);
+        Assert.Equal("127.0.0.1", Assert.Single(recorder.GetSummary().ProxyFailures).Host);
+    }
+
+    [SkipOnWindowsFact(ClientValidatesAfterHandshakeOnWindows)]
+    public async Task ClientRejectsCertificate_ExplainsNoTrafficInRunSummary()
+    {
+        const string host = "api.example.test";
+        var factory = new CapturingLoggerFactory(captureDiagnostics: true);
+        var recorder = new RunRecorder { FailOn = FailOn.NoTraffic };
+        await using var proxy = await KestrelProxyHarness.StartAsync(host, loggerFactory: factory, runRecorder: recorder);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var stream = await ConnectTunnelAsync(proxy.Port, host, timeout.Token);
+
+        // The client receives the proxy's certificate and rejects it, as it would when the
+        // Dev Proxy root certificate isn't trusted. Machine trust stays unchanged.
+        var certificateValidated = false;
+        using var tls = new SslStream(stream, leaveInnerStreamOpen: true, (_, _, _, _) =>
+        {
+            certificateValidated = true;
+            return false;
+        });
+        _ = await Assert.ThrowsAsync<AuthenticationException>(() => tls.AuthenticateAsClientAsync(
+            new SslClientAuthenticationOptions { TargetHost = host }, timeout.Token));
+        Assert.True(certificateValidated);
+
+        await AssertCertificateRejectionReportedAsync(factory, recorder, host, timeout.Token);
+    }
+
+    [Fact]
     public async Task ClientHandshakeAlert_ExplainsNoTrafficInRunSummary()
     {
         const string host = "api.example.test";
@@ -64,22 +123,35 @@ public sealed class RequestLogCompletionIntegrationTests
         var recorder = new RunRecorder { FailOn = FailOn.NoTraffic };
         await using var proxy = await KestrelProxyHarness.StartAsync(host, loggerFactory: factory, runRecorder: recorder);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        using var tcp = new TcpClient();
-        await tcp.ConnectAsync(IPAddress.Loopback, proxy.Port, timeout.Token);
-        using var stream = tcp.GetStream();
-        await stream.WriteAsync("CONNECT api.example.test:443 HTTP/1.1\r\nHost: api.example.test:443\r\n\r\n"u8.ToArray(), timeout.Token);
-        var established = "HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray();
-        var response = new byte[established.Length];
-        await stream.ReadExactlyAsync(response, timeout.Token);
-        Assert.Equal(established, response);
+        using var stream = await ConnectTunnelAsync(proxy.Port, host, timeout.Token);
 
-        // Send the peer's fatal unknown_ca alert explicitly. A client-side validation
-        // callback doesn't guarantee the platform sends a handshake-time alert.
+        // Send the peer's fatal unknown_ca alert explicitly, so the handshake failure is
+        // covered on every platform.
         await stream.WriteAsync(new byte[] { 21, 3, 3, 0, 2, 2, 48 }, timeout.Token);
 
+        await AssertCertificateRejectionReportedAsync(factory, recorder, host, timeout.Token);
+    }
+
+    private static async Task<NetworkStream> ConnectTunnelAsync(int proxyPort, string host, CancellationToken cancellationToken)
+    {
+        var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, proxyPort, cancellationToken);
+        var stream = new NetworkStream(tcp.Client, ownsSocket: true);
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(
+            $"CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n"), cancellationToken);
+        var established = "HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray();
+        var response = new byte[established.Length];
+        await stream.ReadExactlyAsync(response, cancellationToken);
+        Assert.Equal(established, response);
+        return stream;
+    }
+
+    private static async Task AssertCertificateRejectionReportedAsync(
+        CapturingLoggerFactory factory, RunRecorder recorder, string host, CancellationToken cancellationToken)
+    {
         while (!factory.Diagnostics.Any(log => log.Exception is AuthenticationException))
         {
-            await Task.Delay(25, timeout.Token);
+            await Task.Delay(25, cancellationToken);
         }
 
         var error = Assert.Single(factory.Diagnostics, log => log.Level == LogLevel.Error);
