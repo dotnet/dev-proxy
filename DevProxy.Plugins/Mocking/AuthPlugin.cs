@@ -524,13 +524,11 @@ public sealed class AuthPlugin(
 
     private static void SendJsonResponse(string body, HttpStatusCode statusCode, IProxySession session)
     {
-        var headers = new List<HttpHeader> {
+        var headers = new List<HttpHeader>
+        {
             new("content-type", "application/json; charset=utf-8")
         };
-        if (session.Request.Headers.Any(h => h.Name.Equals("Origin", StringComparison.OrdinalIgnoreCase)))
-        {
-            headers.Add(new("access-control-allow-origin", "*"));
-        }
+        ProxyUtils.AddCorsHeaders(session.Request.Headers, headers);
         session.Respond(body, statusCode, headers);
     }
 

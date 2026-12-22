@@ -89,6 +89,22 @@ public sealed class RunRecorderTests
     }
 
     [Fact]
+    public void FormatText_NoTrafficForCommand_NamesLikelyCausesOnSeparateIndentedLines()
+    {
+        var summary = new RunRecorder().GetSummary();
+
+        var text = RunSummaryFormatter.FormatText(summary, forCommand: true);
+        var lines = text.Split(Environment.NewLine);
+
+        Assert.Contains("  None of the command's requests matched the URLs to watch. Likely causes:", lines);
+        Assert.Contains(lines, l => l.StartsWith("    - ", StringComparison.Ordinal) && l.Contains("ignores the proxy environment variables", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.StartsWith("    - ", StringComparison.Ordinal) && l.Contains("NO_PROXY", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.StartsWith("    - ", StringComparison.Ordinal) && l.Contains("in-process", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, l => l.Contains('\r', StringComparison.Ordinal));
+        Assert.DoesNotContain("Check that your app uses Dev Proxy", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void GetSummary_Violation_CountsAsFailedCheckAndWinsOverOtherVerdicts()
     {
         var recorder = new RunRecorder();
