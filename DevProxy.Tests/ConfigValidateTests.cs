@@ -1282,6 +1282,7 @@ public sealed class ConfigValidateTests : IDisposable
     public async Task ReportsNonPortableLinksInConfiguredFolders(string plugin, string setting, string targetKind, string expectedMessage)
     {
         var project = Path.Combine(_tempDir, "project");
+        _ = Directory.CreateDirectory(Path.Combine(project, ".git"));
         var configFile = Path.Combine(project, "devproxyrc.json");
         var nested = Directory.CreateDirectory(Path.Combine(project, "specs", "nested")).FullName;
         var outside = Directory.CreateDirectory(Path.Combine(_tempDir, "outside")).FullName;
