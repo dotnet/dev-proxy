@@ -9,11 +9,9 @@
     },
     "mockFile": {
       "type": "string",
+      "default": "mock-request.json",
       "description": "Path to the file containing the mock request."
     }
   },
-  "required": [
-    "mockFile"
-  ],
   "additionalProperties": false
 }

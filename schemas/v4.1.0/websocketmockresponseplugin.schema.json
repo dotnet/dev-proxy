@@ -13,8 +13,5 @@
       "description": "Path to the file containing the WebSocket mock responses."
     }
   },
-  "required": [
-    "mocksFile"
-  ],
   "additionalProperties": false
 }
