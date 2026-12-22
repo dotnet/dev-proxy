@@ -961,6 +961,30 @@ public static class ProxyUtils
 
         foreach (var header in headersToAdd)
         {
+            if (header.Name.Equals("Vary", StringComparison.OrdinalIgnoreCase))
+            {
+                var varyValues = allHeaders
+                    .Where(h => h.Name.Equals("Vary", StringComparison.OrdinalIgnoreCase))
+                    .SelectMany(h => h.Value.Split(','))
+                    .Concat(header.Value.Split(','))
+                    .Select(value => value.Trim())
+                    .Where(value => value.Length > 0)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                if (varyValues.Contains("*"))
+                {
+                    varyValues = ["*"];
+                }
+
+                foreach (var varyHeader in allHeaders.Where(h => h.Name.Equals("Vary", StringComparison.OrdinalIgnoreCase)).ToArray())
+                {
+                    _ = allHeaders.Remove(varyHeader);
+                }
+                allHeaders.Add(new(header.Name, string.Join(", ", varyValues)));
+                continue;
+            }
+
             var existingHeader = allHeaders.FirstOrDefault(h => h.Name.Equals(header.Name, StringComparison.OrdinalIgnoreCase));
             if (existingHeader is not null)
             {

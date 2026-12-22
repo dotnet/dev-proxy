@@ -335,7 +335,6 @@ public sealed class RateLimitingPlugin(
             return;
         }
 
-        ProxyUtils.AddCorsHeaders(request.Headers, headers);
         headers.Add(new("Access-Control-Expose-Headers", $"{Configuration.HeaderLimit}, {Configuration.HeaderRemaining}, {Configuration.HeaderReset}, {Configuration.HeaderRetryAfter}"));
     }
 

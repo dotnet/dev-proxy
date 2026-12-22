@@ -77,6 +77,26 @@ public class ProxyUtilsTests
     }
 
     [Fact]
+    public void MergeHeaders_Vary_PreservesExistingDirectives()
+    {
+        var headers = new List<MockResponseHeader> { new("Vary", "Accept-Language") };
+
+        ProxyUtils.MergeHeaders(headers, [new("Vary", "Origin")]);
+
+        Assert.Equal("Accept-Language, Origin", Assert.Single(headers).Value);
+    }
+
+    [Fact]
+    public void MergeHeaders_VaryWildcard_RemainsWildcard()
+    {
+        var headers = new List<MockResponseHeader> { new("Vary", "Accept-Language") };
+
+        ProxyUtils.MergeHeaders(headers, [new("Vary", "*")]);
+
+        Assert.Equal("*", Assert.Single(headers).Value);
+    }
+
+    [Fact]
     public async Task ValidateJsonAgainstSchemaAsync_SchemaDownloadFails_ReturnsSchemaUnavailable()
     {
         using var handler = new StubHttpMessageHandler(_ => throw new HttpRequestException("Connection refused"));
