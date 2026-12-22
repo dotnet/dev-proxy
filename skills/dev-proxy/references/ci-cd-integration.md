@@ -24,8 +24,10 @@ npm ci && npm run test:ci
 
 - `run` never registers a system proxy or installs a root certificate. It chooses the proxy and API ports for you and doesn't reload when configuration files change.
 - Dev Proxy writes diagnostics and the verdict to stderr; stdout belongs to your command. If the proxy stops first, it stops the command and its descendants.
-- A nonzero child exit code takes precedence. Otherwise `run` fails on violations (`3`) or no watched traffic (`4`) by default. Some watched traffic proves that at least one request reached the proxy, not that every client honored the proxy. Use `--fail-on` to replace the defaults. A command that can't start returns `127`.
+- A nonzero child exit code takes precedence. Otherwise `run` fails on violations (`3`) or no watched traffic (`4`) by default. Use `--fail-on` to replace the defaults. A command that can't start returns `127`.
 - Windows resolves commands such as `npm` through `PATH` and `PATHEXT`. Batch files run through `cmd.exe`; their arguments can't contain `^ & | < > % !` or `"`. For shell syntax, explicitly choose a shell after `--`.
+
+The `no-traffic` verdict means no request matching `urlsToWatch` reached Dev Proxy. The summary in versions that include the updated diagnostics lists likely causes: the URLs don't match, the HTTP client ignores the proxy environment variables, `NO_PROXY` excludes the hosts, or the tests mock HTTP in-process and don't send a network request. Some watched traffic proves that at least one request reached Dev Proxy, not that every client honored the proxy. To verify each client, assert that it gets a distinctive response only Dev Proxy serves.
 
 ### Proxy routing and certificate trust
 
@@ -37,7 +39,14 @@ npm ci && npm run test:ci
 | `NODE_USE_ENV_PROXY` | `1`, so Node.js 24+ `fetch` uses the proxy |
 | `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` | Trusted roots plus the Dev Proxy root. Uses an existing `SSL_CERT_FILE` if available, otherwise the system roots |
 
-Clients must honor the proxy and trust settings. Node.js 24+ and OpenSSL-based Python clients can use these environment variables on Linux, macOS and Windows. .NET on Linux can use `SSL_CERT_FILE`; .NET `HttpClient` on macOS and Windows normally uses the native certificate store instead. For those two OSes, the [.NET smoke client](../../../tests/ci-integration/smoke.cs) sets custom root trust on its own `SocketsHttpHandler`, keeping hostname and chain validation enabled without changing any trust store. This does not make an unmodified .NET client trust the proxy on those platforms. Other clients, such as Java, may need an application-specific trust store or explicit proxy configuration. Don't disable TLS validation.
+Node.js 24+ and OpenSSL-based Python clients can use these environment variables on Linux, macOS and Windows. Clients that don't honor them need their own configuration:
+
+- **Browsers** may need an explicit proxy setting, such as `--proxy-server` for Chromium, and must trust the Dev Proxy certificate.
+- **Java** needs an explicit proxy and a JVM trust store that includes the Dev Proxy certificate.
+- **.NET** can use `SSL_CERT_FILE` on Linux. On macOS and Windows, `HttpClient` normally uses the native store. The [.NET smoke client](../../../tests/ci-integration/smoke.cs) sets custom root trust on its own `SocketsHttpHandler`, keeping hostname and chain validation enabled without changing any trust store. This does not make an unmodified .NET client trust the proxy on those platforms.
+- **Go** reads `SSL_CERT_FILE` on Linux and other Unix systems except macOS. On macOS and Windows, the default client relies on OS trust; configure the client with its own root pool to avoid changing the native store.
+
+Don't disable TLS validation.
 
 ### Collect reports on failure
 

@@ -30,6 +30,11 @@ jobs:
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.13'
+    - name: Setup Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: stable
+        cache: false
     - name: Install Python client dependencies
       run: python -m pip install -r tests/clients/python/requirements.txt
     - name: Restore dependencies
@@ -44,6 +49,10 @@ jobs:
       env:
         DEVPROXY: ${{ github.workspace }}/DevProxy/bin/Release/net11.0/devproxy
       run: tests/clients/run.sh
+    - name: Run devproxy run client tests
+      env:
+        DEVPROXY: ${{ github.workspace }}/DevProxy/bin/Release/net11.0/devproxy
+      run: tests/clients/run-command.sh
     - name: Run emulator tests
       env:
         DEVPROXY: ${{ github.workspace }}/DevProxy/bin/Release/net11.0/devproxy

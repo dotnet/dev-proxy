@@ -33,8 +33,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="devproxy" />
     <InternalsVisibleTo Include="DevProxy.Abstractions.Tests" />
     <InternalsVisibleTo Include="DevProxy.Tests" />
+    <InternalsVisibleTo Include="DevProxy.Integration.Tests" />
   </ItemGroup>
 
   <ItemGroup>

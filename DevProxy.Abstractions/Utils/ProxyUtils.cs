@@ -155,6 +155,11 @@ public static class ProxyUtils
 
         var hostName = batchRequestUri.Host;
         var graphVersion = batchRequestUri.Segments[1].TrimEnd('/');
+        // Requests in a batch can omit the leading slash
+        if (relativeRequestUrl is { Length: > 0 } && relativeRequestUrl[0] != '/')
+        {
+            relativeRequestUrl = $"/{relativeRequestUrl}";
+        }
         var absoluteRequestUrl = new Uri($"https://{hostName}/{graphVersion}{relativeRequestUrl}");
         return absoluteRequestUrl;
     }

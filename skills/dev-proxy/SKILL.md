@@ -122,7 +122,7 @@ A quick reference. All configuration details are in [references/configuration.md
 ### Plugin Ordering
 
 1. `RetryAfterPlugin` first (when simulating throttling)
-2. `LatencyPlugin` before mock/error plugins
+2. `LatencyPlugin` before other plugins
 3. `OAuthProviderMockPlugin` before `AuthPlugin`, `AuthPlugin` before mock plugins
 4. Response-simulating plugins (mocks, errors)
 5. Reporting plugins

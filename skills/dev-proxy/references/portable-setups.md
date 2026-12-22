@@ -41,10 +41,15 @@ devproxy config validate -c .devproxy/devproxyrc.json --portable
 |---------|---------------|
 | Plugin file and folder settings (`mocksFile`, `specFile`, `specFiles`, `apiFile`, `errorsFile`, ...), `reportsFolder`, `plugins[].pluginPath` | The path is absolute, in the home or Dev Proxy data folder, outside the project, uses `\` as a separator, contains invalid characters, contains a name that Windows doesn't allow (the characters `< > : " \| ? *` or control characters, reserved names like `CON` or `NUL` also with an extension, or a name ending in a dot or a space), goes through a symbolic link to a target outside the project or to a missing target, through a symbolic link in the project whose target depends on a file or folder outside the project or whose relative target goes above the project folder (even when the chain or the target comes back into the project, for example `../<project folder name>/data/mocks.json`), or through a symbolic link in the project with an absolute target, or the file or folder doesn't exist. Values are used as-is, so surrounding spaces are part of the path |
 | Default plugin input files (`mocks.json`, `stdio-mocks.json`, `websocket-mocks.json`, `mock-request.json`, `api.json`, `errors.json`, `rewrites.json`, `rate-limit-response.json`, `token-limit-response.json`) | The plugin is enabled, reads the file (for example, mocks aren't turned off, or `whenLimitExceeded` is `Custom`), and either the setting is omitted and the default file doesn't exist next to the config file, or the setting is blank |
+| `include` entries | Same as file settings, except that `\` isn't reported because Dev Proxy treats it as a separator in includes on every OS |
 | `watchPids` | Set |
 | `preferredBrowserPath` | Set |
 
 The project is the nearest folder above the config file that contains `.git`. Without one, it's the folder that contains `.devproxy`, or else the config file's folder.
+
+With `include`, global settings (`watchPids`, `port`, `apiPort`, `ipAddress`, `apiIpAddress`, `reportsFolder`) are checked once for the composed configuration, like Dev Proxy uses them: a value in the root config wins, so an included config's value that the root overrides isn't reported. A value that only an included config sets is reported with that file as its source. Plugins, their config sections and `$schema` are checked per file.
+
+Symbolic link checks also cover files and subfolders inside `apiSpecsFolderPath` and `specsFolder`. The folder path is relative to the config file that sets it. Findings identify the affected entry under the folder setting and report the included file as the source when applicable.
 
 These are always warnings, also with `--portable`:
 

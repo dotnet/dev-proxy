@@ -4,10 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [ main ]
-    paths-ignore: ['samples/**', '**.md', '.vscode/**', '**.svg']
   pull_request:
-    # The branches below must be a subset of the branches above
-    paths-ignore: ['samples/**', '**.md', '.vscode/**', '**.svg']
   merge_group:
 
 permissions:
@@ -21,82 +18,75 @@ env:
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
-# Job names are used as required status checks in the repository ruleset and
-# must stay in sync with .github/workflows/dotnet-required-workaround.yml.
 jobs:
-  # Fast gate: compile with warnings as errors and run unit tests on Linux
-  # before spending Windows/macOS runners on the full matrix.
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+  changes:
+    name: Build scope
+    uses: ./.github/workflows/ci-changes.yml
 
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - name: Setup .NET
-      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-      with:
-        dotnet-version: 11.0.x
-    - name: Cache NuGet packages
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ~/.nuget/packages
-        key: nuget-${{ runner.os }}-${{ hashFiles('**/packages.lock.json', '**/*.csproj', '**/Directory.Build.props') }}
-        restore-keys: nuget-${{ runner.os }}-
-    - name: Restore dependencies
-      run: dotnet restore DevProxy.sln --locked-mode
-    - name: Build
-      run: dotnet build DevProxy.sln --no-restore -warnaserror
-    - name: Unit tests
-      run: |
-        dotnet test DevProxy.Abstractions.Tests/DevProxy.Abstractions.Tests.csproj --no-build --blame-hang-timeout 5m --results-directory TestResults --logger "trx;LogFileName=abstractions.trx"
-        dotnet test DevProxy.Proxy.Kestrel.Tests/DevProxy.Proxy.Kestrel.Tests.csproj --no-build --blame-hang-timeout 5m --results-directory TestResults --logger "trx;LogFileName=proxy-kestrel.trx"
-        dotnet test DevProxy.Tests/DevProxy.Tests.csproj --no-build --blame-hang-timeout 5m --results-directory TestResults --logger "trx;LogFileName=devproxy.trx"
-    - name: Upload test results
-      if: failure()
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: build-test-results
-        path: TestResults
-        if-no-files-found: ignore
-        retention-days: 7
-
-  # Build artifacts are OS-specific (apphost, native assets), so each OS builds
-  # once and runs all test suites against that build.
+  # Keep the three required check names even for excluded-only changes.
+  # A job-level condition would skip the job before expanding the matrix.
   tests:
     name: Tests (${{ matrix.os }})
-    needs: build
-    runs-on: ${{ matrix.os }}
+    needs: changes
+    if: ${{ !cancelled() }}
+    runs-on: ${{ needs.changes.outputs.required == 'true' && matrix.os || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         os: [ ubuntu-latest, windows-latest, macos-latest ]
+    env:
+      RUN_TESTS: ${{ needs.changes.result == 'success' && needs.changes.outputs.required || 'error' }}
+    outputs:
+      ubuntu: ${{ steps.result.outputs.ubuntu-latest }}
+      windows: ${{ steps.result.outputs.windows-latest }}
+      macos: ${{ steps.result.outputs.macos-latest }}
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      if: env.RUN_TESTS == 'true'
     - name: Setup .NET
+      if: env.RUN_TESTS == 'true'
       uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
       with:
         dotnet-version: 11.0.x
     - name: Cache NuGet packages
+      if: env.RUN_TESTS == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.nuget/packages
         key: nuget-${{ runner.os }}-${{ hashFiles('**/packages.lock.json', '**/*.csproj', '**/Directory.Build.props') }}
         restore-keys: nuget-${{ runner.os }}-
     - name: Restore dependencies
+      if: env.RUN_TESTS == 'true'
       run: dotnet restore DevProxy.sln --locked-mode
     # Process smoke tests launch the DevProxy host, so build the whole solution.
     - name: Build
-      run: dotnet build DevProxy.sln --no-restore
+      if: env.RUN_TESTS == 'true'
+      run: dotnet build DevProxy.sln --no-restore -warnaserror
     - name: Test DevProxy.Abstractions.Tests
+      if: env.RUN_TESTS == 'true'
       run: dotnet test DevProxy.Abstractions.Tests/DevProxy.Abstractions.Tests.csproj --no-build --blame-hang-timeout 5m --results-directory TestResults --logger "trx;LogFileName=abstractions.trx"
     - name: Test DevProxy.Proxy.Kestrel.Tests
+      if: env.RUN_TESTS == 'true'
       run: dotnet test DevProxy.Proxy.Kestrel.Tests/DevProxy.Proxy.Kestrel.Tests.csproj --no-build --blame-hang-timeout 5m --results-directory TestResults --logger "trx;LogFileName=proxy-kestrel.trx"
     - name: Test DevProxy.Tests
+      if: env.RUN_TESTS == 'true'
       run: dotnet test DevProxy.Tests/DevProxy.Tests.csproj --no-build --blame-hang-timeout 5m --results-directory TestResults --logger "trx;LogFileName=devproxy.trx"
     - name: Test DevProxy.Integration.Tests
+      id: integration
+      if: env.RUN_TESTS == 'true'
       run: dotnet test DevProxy.Integration.Tests/DevProxy.Integration.Tests.csproj --no-build --blame-hang-timeout 5m --results-directory TestResults --logger "trx;LogFileName=integration.trx"
+    - name: Record this runner's result
+      id: result
+      shell: bash
+      env:
+        OUTCOME: ${{ steps.integration.outcome }}
+      run: |
+        case "$RUN_TESTS:$OUTCOME" in
+          true:success|false:skipped) echo "${{ matrix.os }}=$OUTCOME" >> "$GITHUB_OUTPUT" ;;
+          *) echo "::error::Unexpected test decision or outcome: $RUN_TESTS:$OUTCOME"; exit 1 ;;
+        esac
     - name: Upload test results
       if: failure()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -105,3 +95,29 @@ jobs:
         path: TestResults
         if-no-files-found: ignore
         retention-days: 7
+
+  # The required build check must see a result from every matrix leg.
+  build:
+    if: always()
+    needs: [changes, tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - name: Verify the build and test matrix
+      env:
+        DETECTION: ${{ needs.changes.result }}
+        REQUIRED: ${{ needs.changes.outputs.required }}
+        TESTS: ${{ needs.tests.result }}
+        UBUNTU: ${{ needs.tests.outputs.ubuntu }}
+        WINDOWS: ${{ needs.tests.outputs.windows }}
+        MACOS: ${{ needs.tests.outputs.macos }}
+      run: |
+        case "$DETECTION:$REQUIRED:$TESTS" in
+          success:true:success) expected=success ;;
+          success:false:success) expected=skipped ;;
+          *) echo "::error::Change detection or test matrix did not succeed"; exit 1 ;;
+        esac
+        if [[ "$UBUNTU" != "$expected" || "$WINDOWS" != "$expected" || "$MACOS" != "$expected" ]]; then
+          echo "::error::Expected $expected on all platforms. Ubuntu: $UBUNTU, Windows: $WINDOWS, macOS: $MACOS"
+          exit 1
+        fi
