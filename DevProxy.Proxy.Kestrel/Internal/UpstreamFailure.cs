@@ -33,9 +33,9 @@ internal static class UpstreamFailure
     private const string ConnectionDiagnostic =
         "Could not connect to the upstream host. Check that the service is running and reachable.";
 
-    // SocketsHttpHandler reports only HostNotFound and TryAgain as NameResolutionError, so a
-    // name without address records (NoData) arrives as ConnectionError. Check the socket
-    // error first so it still gets the DNS guidance.
+    // SocketsHttpHandler reports only HostNotFound and TryAgain as NameResolutionError, so other
+    // lookup failures (NoData, NoRecovery) arrive as ConnectionError. Check the socket error
+    // first so they still get the DNS guidance.
     public static string? GetConnectivityDiagnostic(Exception exception) => exception switch
     {
         HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError } => NameResolutionDiagnostic,
@@ -47,7 +47,7 @@ internal static class UpstreamFailure
     };
 
     private static string GetConnectivityDiagnostic(SocketException exception) =>
-        exception.SocketErrorCode is SocketError.HostNotFound or SocketError.NoData or SocketError.TryAgain
+        exception.SocketErrorCode is SocketError.HostNotFound or SocketError.NoData or SocketError.NoRecovery or SocketError.TryAgain
             ? NameResolutionDiagnostic
             : ConnectionDiagnostic;
 

@@ -36,6 +36,7 @@ public class UpstreamFailureTests
 
     [Theory]
     [InlineData(SocketError.NoData, "Could not resolve")]
+    [InlineData(SocketError.NoRecovery, "Could not resolve")]
     [InlineData(SocketError.ConnectionRefused, "Could not connect")]
     public void ConnectivityDiagnostic_UsesSocketErrorOfConnectionError(SocketError error, string expected)
     {
