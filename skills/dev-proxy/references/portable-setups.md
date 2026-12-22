@@ -46,6 +46,8 @@ devproxy config validate -c .devproxy/devproxyrc.json --portable
 
 The project is the nearest folder above the config file that contains `.git`. Without one, it's the folder that contains `.devproxy`, or else the config file's folder.
 
+Symbolic link checks also cover files and subfolders inside `apiSpecsFolderPath` and `specsFolder`. Findings identify the affected entry under the folder setting.
+
 These are always warnings, also with `--portable`:
 
 - `port`, `apiPort`, `ipAddress` and `apiIpAddress` set to values other than the defaults.

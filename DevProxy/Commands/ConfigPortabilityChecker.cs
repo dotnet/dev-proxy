@@ -197,7 +197,7 @@ static partial class ConfigPortabilityChecker
         }
 
         var fullPath = Path.GetFullPath(input.DefaultValue, context.ConfigFolder);
-        if (!CheckLinkTarget(context, settingPath, input.DefaultValue, fullPath, PathKind.File))
+        if (!CheckLinkTarget(context, settingPath, input.DefaultValue, fullPath, PathKind.File, out _))
         {
             return;
         }
@@ -312,7 +312,7 @@ static partial class ConfigPortabilityChecker
             return;
         }
 
-        if (!CheckLinkTarget(context, settingPath, value, fullPath, kind))
+        if (!CheckLinkTarget(context, settingPath, value, fullPath, kind, out var resolvedPath))
         {
             return;
         }
@@ -328,6 +328,54 @@ static partial class ConfigPortabilityChecker
             context.AddMachineDependent(settingPath,
                 $"{(kind == PathKind.Folder ? "Folder" : "File")} '{fullPath}' not found. Add it to the project or update the path");
         }
+        else if (kind == PathKind.Folder)
+        {
+            CheckFolderEntries(context, settingPath, value, resolvedPath);
+        }
+    }
+
+    private static void CheckFolderEntries(CheckContext context, string settingPath, string value, string resolvedPath)
+    {
+        var pending = new Stack<(string Path, string DisplayPath)>();
+        pending.Push((resolvedPath, value));
+        // A portable directory link can point back to a directory we've already scanned.
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        while (pending.TryPop(out var folder))
+        {
+            if (!visited.Add(Path.TrimEndingDirectorySeparator(folder.Path)))
+            {
+                continue;
+            }
+
+            try
+            {
+                foreach (var entry in new DirectoryInfo(folder.Path).EnumerateFileSystemInfos())
+                {
+                    var displayPath = Path.Combine(folder.DisplayPath, entry.Name);
+                    var entryPath = entry.FullName;
+                    var isDirectory = entry is DirectoryInfo;
+                    if (entry.LinkTarget is not null)
+                    {
+                        if (!CheckLinkTarget(context, settingPath, EscapeControlCharacters(displayPath), entryPath,
+                            isDirectory ? PathKind.Folder : PathKind.File, out entryPath))
+                        {
+                            continue;
+                        }
+                        isDirectory = Directory.Exists(entryPath);
+                    }
+
+                    if (isDirectory)
+                    {
+                        pending.Push((entryPath, displayPath));
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                context.AddMachineDependent(settingPath,
+                    $"Couldn't check symbolic links in '{EscapeControlCharacters(folder.DisplayPath)}': {ex.Message}");
+            }
+        }
     }
 
     /// <summary>
@@ -335,10 +383,9 @@ static partial class ConfigPortabilityChecker
     /// the project, or to a target that doesn't exist. Returns false when it
     /// reported a finding.
     /// </summary>
-    private static bool CheckLinkTarget(CheckContext context, string settingPath, string value, string fullPath, PathKind kind)
+    private static bool CheckLinkTarget(CheckContext context, string settingPath, string value, string fullPath, PathKind kind, out string resolvedPath)
     {
-        var resolvedProjectRoot = ResolveLinks(context.ProjectRoot, null).Path;
-        var (resolvedPath, isBroken, absoluteLink, escapingLink, _) = ResolveLinks(fullPath, new(context.ProjectRoot, resolvedProjectRoot));
+        (resolvedPath, var isBroken, var absoluteLink, var escapingLink, _) = ResolveLinks(fullPath, context.Roots);
         if (isBroken)
         {
             context.AddMachineDependent(settingPath,
@@ -351,7 +398,7 @@ static partial class ConfigPortabilityChecker
             return true;
         }
 
-        if (!IsInFolder(resolvedPath, resolvedProjectRoot))
+        if (!IsInFolder(resolvedPath, context.Roots.ResolvedRoot))
         {
             context.AddMachineDependent(settingPath,
                 $"'{value}' goes through a symbolic link to '{resolvedPath}', outside the project folder '{context.ProjectRoot}'. Move the target into the project");
@@ -703,6 +750,8 @@ static partial class ConfigPortabilityChecker
         List<ConfigCommand.ValidationMessage> Errors,
         List<ConfigCommand.ValidationMessage> Warnings)
     {
+        public ProjectRoots Roots { get; } = new(ProjectRoot, ResolveLinks(ProjectRoot, null).Path);
+
         public void AddMachineDependent(string path, string message) =>
             (Portable ? Errors : Warnings).Add(new(path, message));
     }
