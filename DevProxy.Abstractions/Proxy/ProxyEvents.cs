@@ -52,10 +52,12 @@ public class InitArgs
 {
     public required IServiceProvider ServiceProvider { get; init; }
     /// <summary>
-    /// Indicates whether the proxy command (root command) is being invoked.
-    /// When false, a CLI subcommand is being executed and plugins should
-    /// skip initialization that is only relevant for proxy operation
-    /// (e.g., opening browsers, starting listeners).
+    /// Indicates whether the command starts the proxy (the root command or
+    /// <c>devproxy run</c>). Plugins are initialized only for commands that
+    /// run them. When false, <c>devproxy stdio</c> or a command that a plugin
+    /// contributes is being executed and plugins should skip initialization
+    /// that is only relevant for proxy operation (e.g., opening browsers,
+    /// starting listeners).
     /// </summary>
     public bool IsProxyCommand { get; init; } = true;
 }
