@@ -184,7 +184,7 @@ namespace DevProxy.Tests
                 new() { Name = "OpenApiValidationPlugin", ConfigSection = "orders" }
             ]);
 
-            Assert.Equal(["OpenApiValidationPlugin-petstore", null, "OpenApiValidationPlugin-orders"], keys);
+            Assert.Equal<IEnumerable<string?>>(["OpenApiValidationPlugin-petstore", null, "OpenApiValidationPlugin-orders"], keys);
         }
 
         [Theory]
@@ -200,7 +200,7 @@ namespace DevProxy.Tests
                 new() { Name = "OpenApiValidationPlugin", ConfigSection = secondSection }
             ]);
 
-            Assert.Equal(["OpenApiValidationPlugin-1", "OpenApiValidationPlugin-2"], keys);
+            Assert.Equal<IEnumerable<string?>>(["OpenApiValidationPlugin-1", "OpenApiValidationPlugin-2"], keys);
         }
 
         // Copied without its deps.json so that, like in Dev Proxy, shared
