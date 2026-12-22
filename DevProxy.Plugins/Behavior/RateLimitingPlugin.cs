@@ -324,7 +324,18 @@ public sealed class RateLimitingPlugin(
 
         ExposeRateLimitingForCors(headers, e);
 
-        e.SessionData.Add(Name, headers);
+        // Mock plugins and this plugin's instances read the headers of all
+        // instances that matched the request from one shared key. For headers
+        // that several instances set, the instance that runs last wins.
+        if (e.SessionData.TryGetValue(Name, out var pluginData) &&
+            pluginData is List<MockResponseHeader> rateLimitingHeaders)
+        {
+            ProxyUtils.MergeHeaders(rateLimitingHeaders, headers);
+        }
+        else
+        {
+            e.SessionData[Name] = headers;
+        }
     }
 
     private void ExposeRateLimitingForCors(List<MockResponseHeader> headers, ProxyRequestArgs e)

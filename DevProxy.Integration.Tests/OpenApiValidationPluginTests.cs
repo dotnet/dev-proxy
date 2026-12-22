@@ -5,6 +5,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Proxy.Http;
 using DevProxy.Abstractions.Utils;
@@ -158,7 +159,7 @@ public sealed class OpenApiValidationPluginTests : IDisposable
         };
 
     private async Task<OpenApiValidationPlugin> CreatePluginAsync(string configJson = """{ "specFiles": [ "contoso.json" ] }""",
-        ILogger<OpenApiValidationPlugin>? logger = null)
+        ILogger<OpenApiValidationPlugin>? logger = null, string watchedHost = "api.contoso.com")
     {
         await File.WriteAllTextAsync(Path.Combine(_dir.FullName, "contoso.json"), Spec);
 
@@ -169,7 +170,7 @@ public sealed class OpenApiValidationPluginTests : IDisposable
         var plugin = new OpenApiValidationPlugin(
             TestDefaults.HttpClient,
             logger ?? NullLogger<OpenApiValidationPlugin>.Instance,
-            KestrelProxyHarness.BuildUrlsToWatch("api.contoso.com"),
+            KestrelProxyHarness.BuildUrlsToWatch(watchedHost),
             proxyConfig,
             PluginConfig.FromJson(configJson));
 
@@ -1403,6 +1404,27 @@ public sealed class OpenApiValidationPluginTests : IDisposable
         await plugin.AfterRecordingStopAsync(args, CancellationToken.None);
 
         Assert.False(reports.ContainsKey(plugin.Name));
+    }
+
+    [Fact]
+    public async Task RemovesOnlyOwnPreviousReportWhenAnotherInstanceOfThePluginIsUsed()
+    {
+        var active = await CreatePluginAsync();
+        var idle = await CreatePluginAsync(watchedHost: "api.fabrikam.com");
+        ((IReportKeyAssignable)active).AssignReportKey("OpenApiValidationPlugin-contoso");
+        ((IReportKeyAssignable)idle).AssignReportKey("OpenApiValidationPlugin-fabrikam");
+        var args = Recording([
+            await CompleteAsync(active, Get("https://api.contoso.com/v1/users/1", HttpStatusCode.OK, """{ "id": 1, "name": "Alex" }""")),
+        ]);
+        var reports = (Dictionary<string, object>)args.GlobalData[ProxyUtils.ReportsKey];
+        reports["OpenApiValidationPlugin-fabrikam"] = new OpenApiValidationPluginReport { Results = [], ValidatedRequests = 1 };
+
+        await active.AfterRecordingStopAsync(args, CancellationToken.None);
+        await idle.AfterRecordingStopAsync(args, CancellationToken.None);
+
+        var report = Assert.IsType<OpenApiValidationPluginReport>(Assert.Single(reports).Value);
+        Assert.Equal("OpenApiValidationPlugin-contoso", reports.Keys.Single());
+        Assert.Equal(1, report.ValidatedRequests);
     }
 
     [Fact]
