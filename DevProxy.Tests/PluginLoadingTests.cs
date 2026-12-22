@@ -108,7 +108,7 @@ namespace DevProxy.Tests
         {
             using var serviceProvider = new ServiceCollection().BuildServiceProvider();
 
-            var plugin = PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(HttpOnlyPlugin), new HashSet<UrlToWatch>(), configSection: null);
+            var plugin = PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(HttpOnlyPlugin), includedConfigFile: null, new HashSet<UrlToWatch>(), configSection: null);
 
             _ = Assert.IsType<HttpOnlyPlugin>(plugin);
         }
@@ -121,7 +121,7 @@ namespace DevProxy.Tests
             var configSection = new ConfigurationBuilder().Build().GetSection("section");
 
             var plugin = Assert.IsType<ConfigurableHttpPlugin>(
-                PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(ConfigurableHttpPlugin), urlsToWatch, configSection));
+                PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(ConfigurableHttpPlugin), includedConfigFile: null, urlsToWatch, configSection));
 
             Assert.Same(urlsToWatch, plugin.UrlsToWatch);
             Assert.Same(configSection, plugin.ConfigSection);

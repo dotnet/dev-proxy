@@ -15,10 +15,7 @@ on:
   workflow_dispatch:
   push:
     branches: [ main ]
-    paths-ignore: ['samples/**', '**.md', '.vscode/**', '**.svg']
   pull_request:
-    # The branches below must be a subset of the branches above
-    paths-ignore: ['samples/**', '**.md', '.vscode/**', '**.svg']
   merge_group:
   schedule:
     - cron: '20 9 * * 5'
@@ -27,8 +24,15 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: CodeQL scope
+    uses: ./.github/workflows/ci-changes.yml
+
+  # Preserve the job ID and language matrix used in CodeQL's analysis category.
   analyze:
-    name: Analyze
+    name: Scan
+    needs: changes
+    if: needs.changes.outputs.required == 'true'
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -83,3 +87,22 @@ jobs:
 
     - name: Perform CodeQL Analysis
       uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+
+  codeql:
+    name: Analyze (csharp)
+    if: always()
+    needs: [changes, analyze]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - name: Verify CodeQL analysis
+      env:
+        DETECTION: ${{ needs.changes.result }}
+        REQUIRED: ${{ needs.changes.outputs.required }}
+        SCAN: ${{ needs.analyze.result }}
+      run: |
+        case "$DETECTION:$REQUIRED:$SCAN" in
+          success:true:success) echo "CodeQL passed" ;;
+          success:false:skipped) echo "Only excluded files changed" ;;
+          *) echo "::error::Change detection or CodeQL did not complete as expected"; exit 1 ;;
+        esac
