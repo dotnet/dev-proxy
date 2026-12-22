@@ -59,7 +59,8 @@ static class PluginServiceExtensions
         var logger = serviceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("Plugins");
         using var scope = logger.BeginScope(nameof(AddPlugins));
 
-        var globallyWatchedUrls = (options.UrlsToWatch ?? configuration.GetSection("urlsToWatch").Get<List<string>>() ?? []).Select(ConvertToRegex).ToList();
+        List<PluginReference> pluginReferences;
+        var rootUrlsToWatch = (options.UrlsToWatch ?? configuration.GetSection("urlsToWatch").Get<List<string>>() ?? []).Select(ConvertToRegex).ToList();
 
         var schemaUrl = configuration.GetValue<string>("$schema");
         if (string.IsNullOrWhiteSpace(schemaUrl))
@@ -71,7 +72,20 @@ static class PluginServiceExtensions
             ProxyUtils.ValidateSchemaVersion(schemaUrl, logger);
         }
 
-        List<PluginReference> pluginReferences;
+        if (configuration is not IConfigurationRoot configurationRoot)
+        {
+            throw new InvalidOperationException("Unable to resolve config file directory.");
+        }
+
+        var rootConfigFile = ProxyConfiguration.GetConfigFilePath(configurationRoot);
+        var configFileDirectory = Path.GetDirectoryName(rootConfigFile);
+        if (string.IsNullOrEmpty(configFileDirectory))
+        {
+            throw new InvalidOperationException("Unable to resolve config file directory.");
+        }
+
+        var pluginSources = new List<PluginSource>();
+
         if (options.Discover)
         {
             logger.LogWarning("Dev Proxy is running in URL discovery mode. Configured plugins and URLs to watch will be ignored.");
@@ -81,117 +95,124 @@ static class PluginServiceExtensions
                 new() { Name = "PlainTextReporter" }
             ];
 
-            globallyWatchedUrls.Clear();
-            globallyWatchedUrls.Add(ConvertToRegex("https://*/*"));
+            rootUrlsToWatch = [ConvertToRegex("https://*/*")];
         }
         else
         {
             pluginReferences = GetPluginReferences(configuration, logger);
-        }
 
-        _ = services.AddSingleton(new EnabledPluginDeclarations(pluginReferences.Count(p => p.Enabled)));
-
-        var defaultUrlsToWatch = globallyWatchedUrls.ToHashSet();
-        var configFileDirectory = string.Empty;
-
-        if (configuration is IConfigurationRoot configurationRoot)
-        {
-            configFileDirectory = Path.GetDirectoryName(ProxyConfiguration.GetConfigFilePath(configurationRoot));
-            if (string.IsNullOrEmpty(configFileDirectory))
+            // Plugins from included config files run before the plugins from
+            // the root config file, in the order in which they're included
+            foreach (var include in ConfigComposition.LoadIncludes(configuration, rootConfigFile, options.Env))
             {
-                throw new InvalidOperationException("Unable to resolve config file directory.");
+                var includedUrls = (include.Configuration.GetSection("urlsToWatch").Get<List<string>>() ?? []).Select(ConvertToRegex).ToList();
+                pluginSources.Add(new(
+                    GetPluginReferences(include.Configuration, logger),
+                    include.Configuration,
+                    include.FilePath,
+                    [.. includedUrls],
+                    includedUrls));
+                logger.LogDebug("Loaded included config file {ConfigFile}", include.FilePath);
             }
         }
-        else
-        {
-            throw new InvalidOperationException("Unable to resolve config file directory.");
-        }
 
+        pluginSources.Add(new(pluginReferences, configuration, null, [.. rootUrlsToWatch], [.. rootUrlsToWatch]));
+
+        _ = services.AddSingleton(new EnabledPluginDeclarations(pluginSources.Sum(s => s.PluginReferences.Count(p => p.Enabled))));
+
+        // Plugin order is checked across config files, in the order in which
+        // the plugins run, and reported with each plugin's index in its own file
         var enabledPlugins = new List<PluginOrderLint.PluginInfo>();
-        for (var pluginIndex = 0; pluginIndex < pluginReferences.Count; pluginIndex++)
+        foreach (var pluginSource in pluginSources)
         {
-            var pluginRef = pluginReferences[pluginIndex];
-            if (!pluginRef.Enabled)
+            var sourceDirectory = pluginSource.ConfigFile is null ? configFileDirectory : Path.GetDirectoryName(pluginSource.ConfigFile)!;
+            for (var pluginIndex = 0; pluginIndex < pluginSource.PluginReferences.Count; pluginIndex++)
             {
-                continue;
-            }
-
-            // in discovery mode, plugin references don't come from the config file
-            var pluginSectionPath = pluginRef.SectionPath;
-            var hasInlineConfig = pluginSectionPath is not null && PluginReference.HasInlineConfig(configuration, pluginSectionPath);
-            // like the config schema, the keys conflict even when configSection is empty
-            if (hasInlineConfig && PluginReference.SectionExists(configuration, ConfigurationPath.Combine(pluginSectionPath!, "configSection")))
-            {
-                logger.LogError("Plugin {PluginName} has both config and configSection. Remove one of them to load the plugin.", pluginRef.Name);
-                continue;
-            }
-
-            var configPath = hasInlineConfig ? PluginReference.GetInlineConfigPath(pluginSectionPath!) : pluginRef.ConfigSection;
-            if (!hasInlineConfig && !string.IsNullOrEmpty(configPath) &&
-                DevProxyCommand.IsProxyCommand &&
-                !PluginReference.SectionExists(configuration, configPath))
-            {
-                logger.LogWarning("Config section {ConfigSection} for plugin {PluginName} not found. The plugin will use its default configuration.", configPath, pluginRef.Name);
-            }
-
-            // Load Handler Assembly if enabled
-            var pluginPath = PluginReference.GetPluginPath(pluginRef.PluginPath);
-            var pluginLocation = Path.GetFullPath(Path.Combine(configFileDirectory, ProxyUtils.ReplacePathTokens(pluginPath.Replace('\\', Path.DirectorySeparatorChar))));
-
-            logger.LogDebug("Loading plugin {PluginName} from: {PluginLocation}", pluginRef.Name, pluginLocation);
-            Assembly assembly;
-            try
-            {
-                var pluginLoadContext = GetPluginLoadContext(pluginLocation);
-
-                assembly = pluginLoadContext.LoadFromAssemblyName(new(Path.GetFileNameWithoutExtension(pluginLocation)));
-            }
-            catch (Exception ex) when (IsBuiltInPluginsPath(pluginLocation))
-            {
-                if (string.IsNullOrWhiteSpace(pluginRef.Name))
+                var pluginRef = pluginSource.PluginReferences[pluginIndex];
+                if (!pluginRef.Enabled)
                 {
-                    logger.LogError(ex, "Failed to load plugin {PluginName} from {PluginLocation}: {ErrorMessage}", pluginRef.Name, pluginLocation, ex.Message);
+                    continue;
                 }
-                else
+
+                var sourceConfiguration = pluginSource.Configuration;
+                // in discovery mode, plugin references don't come from the config file
+                var pluginSectionPath = pluginRef.SectionPath;
+                var hasInlineConfig = pluginSectionPath is not null && PluginReference.HasInlineConfig(sourceConfiguration, pluginSectionPath);
+                // like the config schema, the keys conflict even when configSection is empty
+                if (hasInlineConfig && PluginReference.SectionExists(sourceConfiguration, ConfigurationPath.Combine(pluginSectionPath!, "configSection")))
                 {
-                    logger.LogError(ex, "Failed to load plugin {PluginName} from {PluginLocation}: {ErrorMessage}. Docs: {DocsUrl}", pluginRef.Name, pluginLocation, ex.Message.TrimEnd().TrimEnd('.'), DocsLinks.Get(pluginRef.Name));
+                    logger.LogError("Plugin {PluginName} has both config and configSection. Remove one of them to load the plugin.", pluginRef.Name);
+                    continue;
                 }
-                throw;
-            }
 
-            var pluginUrlsList = pluginRef.UrlsToWatch?.Select(ConvertToRegex);
-            HashSet<UrlToWatch>? pluginUrls = null;
-
-            if (pluginUrlsList is not null)
-            {
-                pluginUrls = pluginUrlsList.ToHashSet();
-                globallyWatchedUrls.AddRange(pluginUrlsList);
-            }
-
-            try
-            {
-                RegisterPlugin(
-                    pluginRef,
-                    configPath,
-                    (pluginUrls != null && pluginUrls.Count > 0) ? pluginUrls : defaultUrlsToWatch,
-                    assembly,
-                    configuration,
-                    services,
-                    logger,
-                    options.IsStdioMode);
-                var pluginConfiguration = string.IsNullOrEmpty(configPath) ? null : configuration.GetSection(configPath);
-                enabledPlugins.Add(new(pluginRef.Index ?? pluginIndex, pluginRef.Name, FindPluginType(assembly, pluginRef.Name), pluginConfiguration));
-            }
-            catch (Exception ex)
-            {
-                var docsLink = !string.IsNullOrWhiteSpace(pluginRef.Name) && DocsLinks.IsBuiltInPluginAssembly(assembly) ? DocsLinks.Get(pluginRef.Name) : null;
-                if (docsLink is null)
+                var configPath = hasInlineConfig ? PluginReference.GetInlineConfigPath(pluginSectionPath!) : pluginRef.ConfigSection;
+                if (!hasInlineConfig && !string.IsNullOrEmpty(configPath) &&
+                    DevProxyCommand.IsProxyCommand &&
+                    !PluginReference.SectionExists(sourceConfiguration, configPath))
                 {
-                    logger.LogError(ex, "Failed to load plugin {PluginName}: {ErrorMessage}", pluginRef.Name, ex.Message);
+                    logger.LogWarning("Config section {ConfigSection} for plugin {PluginName} not found. The plugin will use its default configuration.", configPath, pluginRef.Name);
                 }
-                else
+
+                // Load Handler Assembly if enabled
+                var pluginPath = PluginReference.GetPluginPath(pluginRef.PluginPath);
+                var pluginLocation = Path.GetFullPath(Path.Combine(sourceDirectory, ProxyUtils.ReplacePathTokens(pluginPath.Replace('\\', Path.DirectorySeparatorChar))));
+
+                logger.LogDebug("Loading plugin {PluginName} from: {PluginLocation}", pluginRef.Name, pluginLocation);
+                Assembly assembly;
+                try
                 {
-                    logger.LogError(ex, "Failed to load plugin {PluginName}: {ErrorMessage}. Docs: {DocsUrl}", pluginRef.Name, ex.Message.TrimEnd('.'), docsLink);
+                    var pluginLoadContext = GetPluginLoadContext(pluginLocation);
+
+                    assembly = pluginLoadContext.LoadFromAssemblyName(new(Path.GetFileNameWithoutExtension(pluginLocation)));
+                }
+                catch (Exception ex) when (IsBuiltInPluginsPath(pluginLocation))
+                {
+                    if (string.IsNullOrWhiteSpace(pluginRef.Name))
+                    {
+                        logger.LogError(ex, "Failed to load plugin {PluginName} from {PluginLocation}: {ErrorMessage}", pluginRef.Name, pluginLocation, ex.Message);
+                    }
+                    else
+                    {
+                        logger.LogError(ex, "Failed to load plugin {PluginName} from {PluginLocation}: {ErrorMessage}. Docs: {DocsUrl}", pluginRef.Name, pluginLocation, ex.Message.TrimEnd().TrimEnd('.'), DocsLinks.Get(pluginRef.Name));
+                    }
+                    throw;
+                }
+
+                var pluginUrlsList = pluginRef.UrlsToWatch?.Select(ConvertToRegex);
+                HashSet<UrlToWatch>? pluginUrls = null;
+
+                if (pluginUrlsList is not null)
+                {
+                    pluginUrls = pluginUrlsList.ToHashSet();
+                    pluginSource.WatchedUrls.AddRange(pluginUrlsList);
+                }
+
+                try
+                {
+                    RegisterPlugin(
+                        pluginRef,
+                        configPath,
+                        (pluginUrls != null && pluginUrls.Count > 0) ? pluginUrls : pluginSource.DefaultUrlsToWatch,
+                        assembly,
+                        pluginSource.Configuration,
+                        pluginSource.ConfigFile,
+                        services,
+                        logger,
+                        options.IsStdioMode);
+                    var pluginConfiguration = string.IsNullOrEmpty(configPath) ? null : sourceConfiguration.GetSection(configPath);
+                    enabledPlugins.Add(new(pluginRef.Index ?? pluginIndex, pluginRef.Name, FindPluginType(assembly, pluginRef.Name), pluginConfiguration, pluginSource.ConfigFile));
+                }
+                catch (Exception ex)
+                {
+                    var docsLink = !string.IsNullOrWhiteSpace(pluginRef.Name) && DocsLinks.IsBuiltInPluginAssembly(assembly) ? DocsLinks.Get(pluginRef.Name) : null;
+                    if (docsLink is null)
+                    {
+                        logger.LogError(ex, "Failed to load plugin {PluginName}: {ErrorMessage}", pluginRef.Name, ex.Message);
+                    }
+                    else
+                    {
+                        logger.LogError(ex, "Failed to load plugin {PluginName}: {ErrorMessage}. Docs: {DocsUrl}", pluginRef.Name, ex.Message.TrimEnd('.'), docsLink);
+                    }
                 }
             }
         }
@@ -201,7 +222,7 @@ static class PluginServiceExtensions
             PluginOrderLint.LogWarnings(logger, enabledPlugins);
         }
 
-        _ = services.AddSingleton<ISet<UrlToWatch>>(globallyWatchedUrls.ToHashSet());
+        _ = services.AddSingleton<ISet<UrlToWatch>>(GetGloballyWatchedUrls(pluginSources));
 
         // Register IStdioPlugin instances - plugins that implement IStdioPlugin can participate
         // in both HTTP proxy and stdio proxy scenarios
@@ -210,6 +231,16 @@ static class PluginServiceExtensions
 
         return services;
     }
+
+    // The proxy intercepts traffic based on one stacked list of URLs, in which
+    // the first matching entry wins: the root config's URLs first, followed by
+    // the URLs of each included config file, in the order of the includes.
+    // Exclusions apply to all config files, so users resolve conflicts between
+    // included config files by adding URLs to the root config file.
+    private static HashSet<UrlToWatch> GetGloballyWatchedUrls(List<PluginSource> pluginSources) =>
+        [.. pluginSources
+            .OrderBy(s => s.ConfigFile is null ? 0 : 1)
+            .SelectMany(s => s.WatchedUrls)];
 
     private static bool IsBuiltInPluginsPath(string pluginLocation)
     {
@@ -224,6 +255,7 @@ static class PluginServiceExtensions
         HashSet<UrlToWatch> urlsToWatch,
         Assembly assembly,
         IConfiguration configuration,
+        string? includedConfigFile,
         IServiceCollection services,
         ILogger logger,
         bool isStdioMode)
@@ -257,7 +289,7 @@ static class PluginServiceExtensions
         {
             _ = services.AddSingleton(typeof(IPlugin), sp =>
             {
-                var plugin = (IPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, urlsToWatch) ??
+                var plugin = (IPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, GetPluginArguments(sp, pluginType, includedConfigFile, urlsToWatch)) ??
                     throw new InvalidOperationException($"Failed to create instance of plugin type {pluginType}");
                 InitializePlugin(plugin, sp);
                 return plugin;
@@ -271,12 +303,25 @@ static class PluginServiceExtensions
 
         _ = services.AddSingleton(typeof(IPlugin), sp =>
         {
-            var plugin = (IPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, configSection, urlsToWatch) ??
+            var plugin = (IPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, GetPluginArguments(sp, pluginType, includedConfigFile, configSection, urlsToWatch)) ??
                 throw new InvalidOperationException($"Failed to create instance of plugin type {pluginType}");
             InitializePlugin(plugin, sp);
             return plugin;
         });
         logger.LogDebug("Registered plugin {PluginName}.", pluginRef.Name);
+    }
+
+    // Plugins from an included config file resolve relative paths and validate
+    // their settings against the included config file rather than the root one.
+    private static object[] GetPluginArguments(IServiceProvider serviceProvider, Type pluginType, string? includedConfigFile, params object[] arguments)
+    {
+        if (includedConfigFile is null ||
+            !pluginType.GetConstructors().Any(c => c.GetParameters().Any(p => p.ParameterType == typeof(IProxyConfiguration))))
+        {
+            return arguments;
+        }
+
+        return [.. arguments, new IncludedProxyConfiguration(serviceProvider.GetRequiredService<IProxyConfiguration>(), includedConfigFile)];
     }
 
     private static void InitializePlugin(IPlugin plugin, IServiceProvider serviceProvider)
@@ -434,4 +479,11 @@ static class PluginServiceExtensions
             exclude
         );
     }
+
+    private sealed record PluginSource(
+        List<PluginReference> PluginReferences,
+        IConfiguration Configuration,
+        string? ConfigFile,
+        HashSet<UrlToWatch> DefaultUrlsToWatch,
+        List<UrlToWatch> WatchedUrls);
 }

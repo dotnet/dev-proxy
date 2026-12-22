@@ -89,77 +89,95 @@ public sealed class YamlConfigurationProvider : FileConfigurationProvider, IEnvi
         }
     }
 
-    private void FlattenMappingNode(YamlMappingNode mappingNode, string prefix)
+    private void FlattenMappingNode(YamlMappingNode mappingNode, string prefix) =>
+        FlattenResolvedMapping(ResolveMapping(mappingNode), prefix);
+
+    private void FlattenResolvedMapping(Dictionary<string, object> mapping, string prefix)
     {
-        // First, collect all merge key values
-        var mergedValues = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var entry in mappingNode.Children)
-        {
-            var key = GetScalarValue(entry.Key);
-            if (key is null)
-            {
-                continue;
-            }
-
-            // Handle YAML merge key (<<)
-            if (key == "<<")
-            {
-                if (entry.Value is YamlMappingNode mergeMapping)
-                {
-                    CollectMergedValues(mergeMapping, string.Empty, mergedValues);
-                }
-                else if (entry.Value is YamlSequenceNode mergeSequence)
-                {
-                    foreach (var item in mergeSequence.Children)
-                    {
-                        if (item is YamlMappingNode itemMapping)
-                        {
-                            CollectMergedValues(itemMapping, string.Empty, mergedValues);
-                        }
-                    }
-                }
-            }
-        }
-
-        // like the JSON provider, keep an empty mapping as a key without a value,
-        // so that it's listed as a child of its parent
-        if (prefix.Length > 0 && mergedValues.Count == 0 &&
-            mappingNode.Children.All(entry => GetScalarValue(entry.Key) is null or "<<"))
+        // Represent empty mappings like the JSON provider does for empty
+        // objects, so that the key exists
+        if (mapping.Count == 0 && !string.IsNullOrEmpty(prefix))
         {
             Data[prefix] = null;
+            return;
         }
 
-        // Add merged values first (they can be overridden by explicit values)
-        foreach (var kvp in mergedValues)
+        foreach (var (key, value) in mapping)
         {
-            var fullKey = string.IsNullOrEmpty(prefix)
-                ? kvp.Key
-                : $"{prefix}{ConfigurationPath.KeyDelimiter}{kvp.Key}";
-            Data[fullKey] = kvp.Value;
-        }
-
-        // Then process regular keys (they override merged values)
-        foreach (var entry in mappingNode.Children)
-        {
-            var key = GetScalarValue(entry.Key);
-            if (key is null)
-            {
-                continue;
-            }
-
-            // Skip merge key
-            if (key == "<<")
-            {
-                continue;
-            }
-
             var newPrefix = string.IsNullOrEmpty(prefix)
                 ? key
                 : $"{prefix}{ConfigurationPath.KeyDelimiter}{key}";
-
-            FlattenYamlNode(entry.Value, newPrefix);
+            if (value is Dictionary<string, object> childMapping)
+            {
+                FlattenResolvedMapping(childMapping, newPrefix);
+            }
+            else
+            {
+                FlattenYamlNode((YamlNode)value, newPrefix);
+            }
         }
+    }
+
+    // Resolves the merge keys (<<) of a mapping, including nested ones, into
+    // a tree of mappings with the other nodes as leaves. Explicit keys override
+    // merged keys, and of the merged mappings, later ones override earlier ones.
+    // Mappings are merged recursively, while a sequence or scalar replaces
+    // the value it overrides as a whole, so no items of the overridden
+    // sequence remain.
+    private static Dictionary<string, object> ResolveMapping(YamlMappingNode mappingNode)
+    {
+        var resolved = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var entry in mappingNode.Children)
+        {
+            if (GetScalarValue(entry.Key) != "<<")
+            {
+                continue;
+            }
+
+            var mergedMappings = entry.Value switch
+            {
+                YamlMappingNode mergeMapping => [mergeMapping],
+                YamlSequenceNode mergeSequence => mergeSequence.Children.OfType<YamlMappingNode>(),
+                _ => []
+            };
+            foreach (var mergedMapping in mergedMappings)
+            {
+                foreach (var (key, value) in ResolveMapping(mergedMapping))
+                {
+                    SetValue(resolved, key, value);
+                }
+            }
+        }
+
+        foreach (var entry in mappingNode.Children)
+        {
+            var key = GetScalarValue(entry.Key);
+            if (key is null || key == "<<")
+            {
+                continue;
+            }
+
+            SetValue(resolved, key, entry.Value is YamlMappingNode childMapping ? ResolveMapping(childMapping) : entry.Value);
+        }
+
+        return resolved;
+    }
+
+    private static void SetValue(Dictionary<string, object> mapping, string key, object value)
+    {
+        if (value is Dictionary<string, object> overridingMapping &&
+            mapping.TryGetValue(key, out var existing) &&
+            existing is Dictionary<string, object> existingMapping)
+        {
+            foreach (var (childKey, childValue) in overridingMapping)
+            {
+                SetValue(existingMapping, childKey, childValue);
+            }
+            return;
+        }
+
+        mapping[key] = value;
     }
 
     private static string? GetScalarValue(YamlNode node)
@@ -190,72 +208,14 @@ public sealed class YamlConfigurationProvider : FileConfigurationProvider, IEnvi
         };
     }
 
-    private void CollectMergedValues(YamlMappingNode mappingNode, string prefix, Dictionary<string, string?> values)
-    {
-        foreach (var entry in mappingNode.Children)
-        {
-            var key = GetScalarValue(entry.Key);
-            if (key is null)
-            {
-                continue;
-            }
-
-            // Handle nested merge keys recursively
-            if (key == "<<")
-            {
-                switch (entry.Value)
-                {
-                    case YamlMappingNode mergeMapping:
-                        CollectMergedValues(mergeMapping, prefix, values);
-                        break;
-                    case YamlSequenceNode mergeSequence:
-                        foreach (var child in mergeSequence.Children)
-                        {
-                            if (child is YamlMappingNode childMapping)
-                            {
-                                CollectMergedValues(childMapping, prefix, values);
-                            }
-                        }
-                        break;
-                }
-                continue;
-            }
-
-            var newPrefix = string.IsNullOrEmpty(prefix)
-                ? key
-                : $"{prefix}{ConfigurationPath.KeyDelimiter}{key}";
-
-            CollectMergedValuesFromNode(entry.Value, newPrefix, values);
-        }
-    }
-
-    private void CollectMergedValuesFromNode(YamlNode node, string prefix, Dictionary<string, string?> values)
-    {
-        switch (node)
-        {
-            case YamlMappingNode mappingNode:
-                CollectMergedValues(mappingNode, prefix, values);
-                break;
-            case YamlSequenceNode sequenceNode:
-                for (int i = 0; i < sequenceNode.Children.Count; i++)
-                {
-                    var newPrefix = $"{prefix}{ConfigurationPath.KeyDelimiter}{i}";
-                    CollectMergedValuesFromNode(sequenceNode.Children[i], newPrefix, values);
-                }
-                break;
-            case YamlScalarNode scalarNode:
-                // Later values override earlier values within merged content
-                values[prefix] = scalarNode.Value;
-                break;
-        }
-    }
-
     private void FlattenSequenceNode(YamlSequenceNode sequenceNode, string prefix)
     {
-        // like the JSON provider, keep an empty sequence as a key with an empty value
-        if (prefix.Length > 0 && sequenceNode.Children.Count == 0)
+        // Represent empty sequences like the JSON provider does for empty
+        // arrays, so that they can clear values from other config sources
+        if (sequenceNode.Children.Count == 0)
         {
             Data[prefix] = string.Empty;
+            return;
         }
 
         for (int i = 0; i < sequenceNode.Children.Count; i++)
