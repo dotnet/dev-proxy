@@ -2,10 +2,14 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
-using System.Globalization;
 using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
 using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
+using DevProxy.Proxy;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -19,18 +23,67 @@ namespace DevProxy.Integration.Tests;
 public sealed class RequestLogCompletionIntegrationTests
 {
     [Fact]
-    public async Task UnreachableUpstream_FinishesRequestLog()
+    public async Task UnreachableUpstream_ReportsOneDiagnosticAndFinishesBothRequestLogs()
     {
-        var host = $"127.0.0.1:{NetUtil.GetFreePort().ToString(CultureInfo.InvariantCulture)}";
-        var factory = new CapturingLoggerFactory();
-        await using var proxy = await KestrelProxyHarness.StartAsync(host, loggerFactory: factory);
+        using var originSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        originSocket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        var host = originSocket.LocalEndPoint!.ToString()!;
+        var factory = new CapturingLoggerFactory(captureDiagnostics: true);
+        var recorder = new RunRecorder();
+        await using var proxy = await KestrelProxyHarness.StartAsync(host, loggerFactory: factory, runRecorder: recorder);
         using var client = proxy.CreateHttpClient();
 
-        using var response = await client.GetAsync(new Uri($"http://{host}/unreachable"));
+        for (var i = 0; i < 2; i++)
+        {
+            using var response = await client.GetAsync(new Uri($"http://{host}/unreachable"));
+            Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        }
 
-        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
-        _ = Assert.Single(factory.LogsOfType(MessageType.InterceptedRequest));
-        _ = Assert.Single(factory.LogsOfType(MessageType.FinishedProcessingRequest));
+        Assert.Equal(2, factory.LogsOfType(MessageType.InterceptedRequest).Count);
+        Assert.Equal(2, factory.LogsOfType(MessageType.FinishedProcessingRequest).Count);
+        var error = Assert.Single(factory.Diagnostics, log => log.Level == LogLevel.Error);
+        Assert.Contains("127.0.0.1: Could not connect", error.Message, StringComparison.Ordinal);
+        Assert.Null(error.Exception);
+        Assert.Equal(2, factory.Diagnostics.Count(log => log.Level == LogLevel.Debug && log.Exception is HttpRequestException));
+        Assert.Equal(2, Assert.Single(recorder.GetSummary().ProxyFailures).Count);
+    }
+
+    [Fact]
+    public async Task RejectedClientCertificate_ExplainsNoTrafficInRunSummary()
+    {
+        const string host = "api.example.test";
+        var factory = new CapturingLoggerFactory(captureDiagnostics: true);
+        var recorder = new RunRecorder { FailOn = FailOn.NoTraffic };
+        await using var proxy = await KestrelProxyHarness.StartAsync(host, loggerFactory: factory, runRecorder: recorder);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, proxy.Port, timeout.Token);
+        using var stream = tcp.GetStream();
+        await stream.WriteAsync("CONNECT api.example.test:443 HTTP/1.1\r\nHost: api.example.test:443\r\n\r\n"u8.ToArray(), timeout.Token);
+        var established = "HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray();
+        var response = new byte[established.Length];
+        await stream.ReadExactlyAsync(response, timeout.Token);
+        Assert.Equal(established, response);
+
+        using var tls = new SslStream(stream, leaveInnerStreamOpen: true, (_, _, _, _) => false);
+        _ = await Assert.ThrowsAsync<AuthenticationException>(() => tls.AuthenticateAsClientAsync(
+            new SslClientAuthenticationOptions { TargetHost = host, EnabledSslProtocols = SslProtocols.Tls12 }, timeout.Token));
+
+        while (!factory.Diagnostics.Any(log => log.Exception is AuthenticationException))
+        {
+            await Task.Delay(25, timeout.Token);
+        }
+
+        var error = Assert.Single(factory.Diagnostics, log => log.Level == LogLevel.Error);
+        Assert.Contains(host, error.Message, StringComparison.Ordinal);
+        Assert.Null(error.Exception);
+        Assert.Contains(OperatingSystem.IsLinux() ? "devproxy cert export" : "devproxy cert ensure", error.Message, StringComparison.Ordinal);
+        var summary = recorder.GetSummary();
+        Assert.Equal("no-traffic", summary.Verdict);
+        Assert.Equal(4, summary.ExitCode);
+        Assert.Equal(0, summary.Faults);
+        Assert.Equal(host, Assert.Single(summary.ProxyFailures).Host);
+        Assert.Contains(error.Message, RunSummaryFormatter.FormatText(summary), StringComparison.Ordinal);
     }
 
     [Fact]

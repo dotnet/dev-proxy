@@ -189,10 +189,12 @@ Without `--fail-on`, the verdict doesn't change the exit code. In a pipeline, us
 With `--output json`, the summary is a JSONL record:
 
 ```json
-{"type":"summary","data":{"verdict":"violations","watchedRequests":4,"faults":1,"checks":2,"violations":2,"plugins":{"RateLimitingPlugin":{"faults":1,"checks":0,"violations":0},"RetryAfterPlugin":{"faults":0,"checks":2,"violations":2}},"findings":[{"type":"fault","plugin":"RateLimitingPlugin","finding":"rate limit exceeded","count":1,"exampleUrl":"https://api.contoso.com/items"},{"type":"violation","plugin":"RetryAfterPlugin","finding":"retried before the Retry-After period","count":2,"exampleUrl":"https://api.contoso.com/items"}],"exitCode":3},"timestamp":"2026-03-05T14:22:42.0000000Z"}
+{"type":"summary","data":{"verdict":"violations","watchedRequests":4,"faults":1,"checks":2,"violations":2,"plugins":{"RateLimitingPlugin":{"faults":1,"checks":0,"violations":0},"RetryAfterPlugin":{"faults":0,"checks":2,"violations":2}},"findings":[{"type":"fault","plugin":"RateLimitingPlugin","finding":"rate limit exceeded","count":1,"exampleUrl":"https://api.contoso.com/items"},{"type":"violation","plugin":"RetryAfterPlugin","finding":"retried before the Retry-After period","count":2,"exampleUrl":"https://api.contoso.com/items"}],"proxyFailures":[],"exitCode":3},"timestamp":"2026-03-05T14:22:42.0000000Z"}
 ```
 
 `findings` lists each distinct fault and violation, in the order they first occurred, with how many times it happened and the first URL (without its query string) as an example. `exampleUrl` is missing for findings that aren't about an HTTP request.
+
+`proxyFailures` lists client TLS handshake, upstream DNS, and upstream connection failures by `host` and `diagnostic`, with a `count` for each group. Dev Proxy logs the first occurrence and keeps exception details at debug level. A connection failure can explain a `no-traffic` verdict, but it doesn't change the verdict or exit code.
 
 `devproxy stop` includes the summary of each instance it stops in its output and exits with the summary's exit code. `GET /proxy/summary` returns the summary while Dev Proxy runs.
 

@@ -27,6 +27,15 @@ namespace DevProxy.Proxy.Kestrel.Internal;
 /// </summary>
 internal static class UpstreamFailure
 {
+    public static string? GetConnectivityDiagnostic(Exception exception) => exception switch
+    {
+        HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError } =>
+            "Could not resolve the upstream host. Check the hostname and DNS settings.",
+        HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError } =>
+            "Could not connect to the upstream host. Check that the service is running and reachable.",
+        _ => null
+    };
+
     /// <summary>
     /// Maps a forward exception to the status/message the client should see, or
     /// <see langword="null"/> when it is a genuine client cancellation that should be

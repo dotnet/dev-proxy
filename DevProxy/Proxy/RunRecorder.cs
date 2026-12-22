@@ -3,6 +3,7 @@
 // See the LICENSE file in the project root for more information.
 
 using DevProxy.Abstractions.Proxy;
+using DevProxy.Proxy.Kestrel;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
 
@@ -75,6 +76,10 @@ static class RunFindingType
 }
 
 #pragma warning disable CA1515 // required for the API controller
+public sealed record RunProxyFailure(string Host, string Diagnostic, long Count);
+#pragma warning restore CA1515
+
+#pragma warning disable CA1515 // required for the API controller
 public sealed class RunSummary
 #pragma warning restore CA1515
 {
@@ -89,6 +94,7 @@ public sealed class RunSummary
     /// they first occurred.
     /// </summary>
     public IReadOnlyList<RunFinding> Findings { get; init; } = [];
+    public IReadOnlyList<RunProxyFailure> ProxyFailures { get; init; } = [];
     /// <summary>
     /// The exit code Dev Proxy exits with for this verdict, given --fail-on.
     /// 0 when --fail-on isn't set or the verdict doesn't match it.
@@ -101,7 +107,7 @@ public sealed class RunSummary
 /// the whole time Dev Proxy ran.
 /// </summary>
 #pragma warning disable CA1515 // required for the API controller
-public sealed class RunRecorder : IRunRecorder
+public sealed class RunRecorder : IRunRecorder, IProxyFailureRecorder
 #pragma warning restore CA1515
 {
     // Counters are updated and read together, so that a summary never
@@ -110,6 +116,7 @@ public sealed class RunRecorder : IRunRecorder
     private long _watchedRequests;
     private readonly Dictionary<string, PluginCounters> _plugins = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Type, string Plugin, string Finding), FindingCounter> _findings = [];
+    private readonly Dictionary<(string Host, string Diagnostic), long> _proxyFailures = [];
     private volatile bool _stopRequested;
     // Registering, violating and resolving an expectation are synchronized,
     // so that each expectation counts once, as either passed or failed
@@ -170,6 +177,17 @@ public sealed class RunRecorder : IRunRecorder
         lock (_countersLock)
         {
             _watchedRequests++;
+        }
+    }
+
+    bool IProxyFailureRecorder.RecordProxyFailure(string host, string diagnostic)
+    {
+        lock (_countersLock)
+        {
+            var key = (host, diagnostic);
+            var count = _proxyFailures.GetValueOrDefault(key);
+            _proxyFailures[key] = count + 1;
+            return count == 0;
         }
     }
 
@@ -290,6 +308,7 @@ public sealed class RunRecorder : IRunRecorder
 
         Dictionary<string, PluginRunSummary> plugins;
         RunFinding[] findings;
+        RunProxyFailure[] proxyFailures;
         long watchedRequests;
         lock (_countersLock)
         {
@@ -315,6 +334,7 @@ public sealed class RunRecorder : IRunRecorder
                     ExampleUrl = f.Value.ExampleUrl
                 })];
             watchedRequests = _watchedRequests;
+            proxyFailures = [.. _proxyFailures.Select(f => new RunProxyFailure(f.Key.Host, f.Key.Diagnostic, f.Value))];
         }
         var checks = plugins.Values.Sum(p => p.Checks);
         var violations = plugins.Values.Sum(p => p.Violations);
@@ -329,6 +349,7 @@ public sealed class RunRecorder : IRunRecorder
             Violations = violations,
             Plugins = plugins,
             Findings = findings,
+            ProxyFailures = proxyFailures,
             ExitCode = GetExitCode(verdict, FailOn)
         };
     }
@@ -436,7 +457,12 @@ static class RunSummaryFormatter
         _ = sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"  Injected faults:  {summary.Faults}");
         _ = sb.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"  Checks:           {summary.Checks}");
         _ = sb.Append(System.Globalization.CultureInfo.InvariantCulture, $"  Violations:       {summary.Violations}");
-        var hint = GetHint(summary.Verdict);
+        foreach (var failure in summary.ProxyFailures)
+        {
+            _ = sb.AppendLine().Append(System.Globalization.CultureInfo.InvariantCulture,
+                $"  Proxy connection to {failure.Host}: {failure.Diagnostic} ({failure.Count}x)");
+        }
+        var hint = GetHint(summary);
         if (hint is not null)
         {
             _ = sb.AppendLine().Append("  ").Append(hint);
@@ -444,8 +470,10 @@ static class RunSummaryFormatter
         return sb.ToString();
     }
 
-    private static string? GetHint(string verdict) => verdict switch
+    private static string? GetHint(RunSummary summary) => summary.Verdict switch
     {
+        RunVerdict.NoTraffic when summary.ProxyFailures.Count > 0 =>
+            "No requests matched the URLs to watch. See the proxy connection failures above.",
         RunVerdict.NoTraffic => "No requests matched the URLs to watch. Check that your app uses Dev Proxy and that urlsToWatch matches the URLs it calls.",
         RunVerdict.NotVerified => "Dev Proxy intercepted requests but no plugin verified how your app handled them. Injected faults alone don't prove that your app handles them correctly.",
         _ => null

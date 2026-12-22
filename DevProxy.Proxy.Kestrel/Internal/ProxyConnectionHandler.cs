@@ -3,12 +3,14 @@
 // See the LICENSE file in the project root for more information.
 
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO.Pipelines;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Security.Authentication;
 using System.Text;
 using DevProxy.Abstractions.Proxy.Http;
 using DevProxy.Proxy.Kestrel.Http;
@@ -56,7 +58,8 @@ internal sealed class ProxyConnectionHandler(
     HostWatchList watchList,
     ProcessFilter processFilter,
     ILogger logger,
-    Action? onRequest = null) : ConnectionHandler
+    Action? onRequest = null,
+    IProxyFailureRecorder? failureRecorder = null) : ConnectionHandler
 {
     // Largest streamed-response body retained in memory for read-only AfterResponse
     // inspectors (e.g. OpenAI telemetry). Beyond this, inspectors simply see no body;
@@ -73,6 +76,7 @@ internal sealed class ProxyConnectionHandler(
     private static int _requestCounter;
     private readonly WebSocketRelay _webSocketRelay = new(logger);
     private readonly WebSocketMockResponder _webSocketMockResponder = new(logger);
+    private readonly ConcurrentDictionary<(string Host, string Diagnostic), byte> _reportedFailures = new();
 
     public override async Task OnConnectedAsync(ConnectionContext connection)
     {
@@ -163,14 +167,25 @@ internal sealed class ProxyConnectionHandler(
         logger.LogDebug("CONNECT {Host}:{Port} → MITM (decrypt as http/1.1)", host, port);
         var certificate = ca.GetCertificateForHost(host);
         await using var tls = new SslStream(clientStream, leaveInnerStreamOpen: false);
-        await tls.AuthenticateAsServerAsync(
-            new SslServerAuthenticationOptions
-            {
-                ServerCertificate = certificate,
-                // Advertise http/1.1 only so any h2-capable client that also offers
-                // http/1.1 downgrades and we intercept it as HTTP/1.1.
-                ApplicationProtocols = [SslApplicationProtocol.Http11],
-            }, ct).ConfigureAwait(false);
+        try
+        {
+            await tls.AuthenticateAsServerAsync(
+                new SslServerAuthenticationOptions
+                {
+                    ServerCertificate = certificate,
+                    // Advertise http/1.1 only so any h2-capable client that also offers
+                    // http/1.1 downgrades and we intercept it as HTTP/1.1.
+                    ApplicationProtocols = [SslApplicationProtocol.Http11],
+                }, ct).ConfigureAwait(false);
+        }
+        catch (AuthenticationException ex)
+        {
+            var guidance = OperatingSystem.IsLinux()
+                ? "Run 'devproxy cert export' and manually add the Dev Proxy root certificate to the client's trust store."
+                : "Run 'devproxy cert ensure' and make sure the client trusts the Dev Proxy root certificate.";
+            ReportFailure(host, $"TLS handshake with the client failed. If the client doesn't trust Dev Proxy: {guidance}", ex);
+            return;
+        }
 
         var tlsReader = new Http1ConnectionReader(tls);
         var head = await tlsReader.ReadHeadAsync(ct).ConfigureAwait(false);
@@ -522,7 +537,14 @@ internal sealed class ProxyConnectionHandler(
                 return false;
             }
 
-            logger.LogError(ex, "Error forwarding to origin {Url}", absoluteUrl);
+            if (UpstreamFailure.GetConnectivityDiagnostic(ex) is { } diagnostic)
+            {
+                ReportFailure(request.RequestUri.IdnHost, diagnostic, ex);
+            }
+            else
+            {
+                logger.LogError(ex, "Error forwarding to origin {Url}", absoluteUrl);
+            }
             await WriteErrorAsync(clientStream, outcome.Value.Status, outcome.Value.Message, ct).ConfigureAwait(false);
             return false;
         }
@@ -552,6 +574,18 @@ internal sealed class ProxyConnectionHandler(
 
             return keepAlive;
         }
+    }
+
+    private void ReportFailure(string host, string diagnostic, Exception exception)
+    {
+        host = host.ToLowerInvariant();
+        var firstOccurrence = failureRecorder?.RecordProxyFailure(host, diagnostic)
+            ?? _reportedFailures.TryAdd((host, diagnostic), 0);
+        if (firstOccurrence)
+        {
+            logger.LogError("Proxy connection to {Host}: {Diagnostic}", host, diagnostic);
+        }
+        logger.LogDebug(exception, "Proxy connection to {Host}: {Diagnostic}", host, diagnostic);
     }
 
     private static byte[] DecodeRequestBody(byte[] body, HeaderCollection headers)
