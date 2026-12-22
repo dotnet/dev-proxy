@@ -229,7 +229,16 @@ The same applies to an early retry whose request body takes more than 5 minutes 
 
 Dev Proxy starts tracking a `Retry-After` period only after it has written the whole throttled response. If your app reads `Retry-After` from the headers of a large injected `429` response, stops the download and retries right away, Dev Proxy counts the retry as another fault, not a violation, so the verdict can report a pass.
 
-`devproxy config validate` and startup warn about plugin orders that keep plugins from checking or reporting: `RetryAfterPlugin` that isn't the first enabled plugin, or a reporter before a plugin that produces a report. With `include`, they check the plugins of all files in the order in which they run, so they also warn when, for example, an included config's reporter comes before a reporting plugin in the root config.
+`devproxy config validate` and startup warn about plugin orders that keep plugins from checking, rejecting or reporting:
+
+- `RetryAfterPlugin` that isn't the first enabled plugin
+- a reporter before a plugin that produces a report
+- `OpenApiValidationPlugin` that rejects invalid requests after a mocking plugin
+- `OAuthProviderMockPlugin` after `AuthPlugin`
+- `AuthPlugin` after a mocking plugin other than `OAuthProviderMockPlugin`
+- `LatencyPlugin` after `MockStdioResponsePlugin`
+
+With `include`, both check the plugins of all files in the order in which they run: plugins from included files run first, in include order, followed by plugins from the root config. For example, you'll get a warning if an included config declares `AuthPlugin` and the root config declares `OAuthProviderMockPlugin`.
 
 ## Summary Mode
 
