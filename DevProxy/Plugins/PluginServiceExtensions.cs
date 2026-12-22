@@ -273,47 +273,51 @@ static class PluginServiceExtensions
         ISet<UrlToWatch> urlsToWatch,
         IConfigurationSection configSection)
     {
-        List<object> arguments;
-        ParameterInfo[] parameters;
+        // Plugins from an included config file resolve relative paths and validate
+        // their settings against the included config file rather than the root one.
+        IProxyConfiguration? includedProxyConfiguration(IEnumerable<ParameterInfo> parameters) =>
+            includedConfigFile is not null && parameters.Any(p => p.ParameterType == typeof(IProxyConfiguration))
+                ? new IncludedProxyConfiguration(serviceProvider.GetRequiredService<IProxyConfiguration>(), includedConfigFile)
+                : null;
+
         if (typeof(IPlugin).IsAssignableFrom(pluginType))
         {
             // Pass the same arguments as before the capability interfaces,
             // so that existing plugins resolve the same constructor
-            arguments = IsConfigurablePlugin(pluginType, out _) ? [configSection, urlsToWatch] : [urlsToWatch];
-            parameters = [.. pluginType.GetConstructors().SelectMany(c => c.GetParameters())];
-        }
-        else
-        {
-            // Pass only the arguments that the plugin's constructor accepts,
-            // so that plugins that don't use them can leave them out
-            parameters = GetActivationConstructor(pluginType)?.GetParameters() ?? [];
-            arguments = [];
-            if (parameters.Any(p => p.ParameterType == typeof(IConfigurationSection)))
+            List<object> arguments = IsConfigurablePlugin(pluginType, out _) ? [configSection, urlsToWatch] : [urlsToWatch];
+            if (includedProxyConfiguration(pluginType.GetConstructors().SelectMany(c => c.GetParameters())) is { } proxyConfiguration)
             {
-                arguments.Add(configSection);
+                arguments.Add(proxyConfiguration);
             }
-            if (parameters.Any(p => p.ParameterType == typeof(ISet<UrlToWatch>)))
-            {
-                arguments.Add(urlsToWatch);
-            }
-        }
-        // Plugins from an included config file resolve relative paths and validate
-        // their settings against the included config file rather than the root one.
-        if (includedConfigFile is not null && parameters.Any(p => p.ParameterType == typeof(IProxyConfiguration)))
-        {
-            arguments.Add(new IncludedProxyConfiguration(serviceProvider.GetRequiredService<IProxyConfiguration>(), includedConfigFile));
+            return (IProxyPlugin)ActivatorUtilities.CreateInstance(serviceProvider, pluginType, [.. arguments]);
         }
 
-        return (IProxyPlugin)ActivatorUtilities.CreateInstance(serviceProvider, pluginType, [.. arguments]);
-    }
-
-    // The constructor marked with ActivatorUtilitiesConstructor, or else the
-    // one with the most parameters, which ActivatorUtilities prefers
-    private static ConstructorInfo? GetActivationConstructor(Type pluginType)
-    {
+        // Bind each constructor parameter by its exact type, so that, for
+        // example, an IConfiguration parameter gets the root configuration
+        // from DI rather than the plugin's section
+        var isService = serviceProvider.GetService<IServiceProviderIsService>();
+        bool canResolve(ParameterInfo p) =>
+            p.ParameterType == typeof(IConfigurationSection) ||
+            p.ParameterType == typeof(ISet<UrlToWatch>) ||
+            p.HasDefaultValue ||
+            (isService?.IsService(p.ParameterType) ?? serviceProvider.GetService(p.ParameterType) is not null);
         var constructors = pluginType.GetConstructors();
-        return constructors.FirstOrDefault(c => c.IsDefined(typeof(ActivatorUtilitiesConstructorAttribute), inherit: false)) ??
-            constructors.MaxBy(c => c.GetParameters().Length);
+        var constructor = constructors.FirstOrDefault(c => c.IsDefined(typeof(ActivatorUtilitiesConstructorAttribute), inherit: false)) ??
+            constructors
+                .Where(c => c.GetParameters().All(canResolve))
+                .MaxBy(c => c.GetParameters().Length) ??
+            throw new InvalidOperationException($"No constructor of plugin type {pluginType} can be resolved.");
+
+        var parameters = constructor.GetParameters();
+        var includedConfiguration = includedProxyConfiguration(parameters);
+        var values = parameters.Select(p =>
+            p.ParameterType == typeof(IConfigurationSection) ? configSection :
+            p.ParameterType == typeof(ISet<UrlToWatch>) ? urlsToWatch :
+            p.ParameterType == typeof(IProxyConfiguration) && includedConfiguration is not null ? includedConfiguration :
+            serviceProvider.GetService(p.ParameterType) ??
+                (p.HasDefaultValue ? p.DefaultValue : serviceProvider.GetRequiredService(p.ParameterType)));
+
+        return (IProxyPlugin)constructor.Invoke(BindingFlags.DoNotWrapExceptions, binder: null, [.. values], culture: null);
     }
 
     private static void InitializePlugin(IProxyPlugin plugin, IServiceProvider serviceProvider)

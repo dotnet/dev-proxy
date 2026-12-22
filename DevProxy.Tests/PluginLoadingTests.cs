@@ -180,6 +180,30 @@ namespace DevProxy.Tests
             Assert.True(plugin.HasUrlsToWatch);
         }
 
+        [Fact]
+        public void CreatePlugin_CapabilityPluginWithRootAndSection_BindsEach()
+        {
+            var root = new ConfigurationBuilder().Build();
+            using var serviceProvider = new ServiceCollection().AddSingleton<IConfiguration>(root).BuildServiceProvider();
+
+            var plugin = Assert.IsType<RootAndSectionHttpPlugin>(
+                PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(RootAndSectionHttpPlugin), includedConfigFile: null, new HashSet<UrlToWatch>(), EmptySection));
+
+            Assert.Same(root, plugin.Root);
+            Assert.Same(EmptySection, plugin.Section);
+        }
+
+        [Fact]
+        public void CreatePlugin_CapabilityPluginWithUnresolvableOverload_UsesResolvableConstructor()
+        {
+            using var serviceProvider = new ServiceCollection().BuildServiceProvider();
+
+            var plugin = Assert.IsType<FallbackHttpPlugin>(
+                PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(FallbackHttpPlugin), includedConfigFile: null, new HashSet<UrlToWatch>(), EmptySection));
+
+            Assert.Null(plugin.Section);
+        }
+
         private static readonly IConfigurationSection EmptySection = new ConfigurationBuilder().Build().GetSection("section");
 
         [Fact]
@@ -414,6 +438,39 @@ namespace DevProxy.Tests
     {
         public IConfiguration Configuration { get; } = configuration;
         public string Name => nameof(RootConfigurationHttpPlugin);
+        public bool Enabled => true;
+        public Task BeforeRequestAsync(ProxyRequestArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task BeforeResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRequestLogAsync(RequestLogArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRecordingStopAsync(RecordingArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task MockRequestAsync(EventArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    public sealed class RootAndSectionHttpPlugin(IConfiguration root, IConfigurationSection section) : HttpPluginBase
+    {
+        public IConfiguration Root { get; } = root;
+        public IConfigurationSection Section { get; } = section;
+    }
+
+    public sealed class FallbackHttpPlugin : HttpPluginBase
+    {
+        public IConfigurationSection? Section { get; }
+
+        public FallbackHttpPlugin()
+        {
+        }
+
+        public FallbackHttpPlugin(IConfigurationSection section, string name)
+        {
+            Section = section;
+            ArgumentNullException.ThrowIfNull(name);
+        }
+    }
+
+    public abstract class HttpPluginBase : IHttpPlugin
+    {
+        public string Name => GetType().Name;
         public bool Enabled => true;
         public Task BeforeRequestAsync(ProxyRequestArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task BeforeResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
