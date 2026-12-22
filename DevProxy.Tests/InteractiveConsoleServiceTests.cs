@@ -18,6 +18,7 @@ namespace DevProxy.Tests;
 /// Verifies that shutting down the proxy (Ctrl+C, <c>devproxy stop</c>) flushes an
 /// active recording so recording plugins still run (dotnet/dev-proxy#1945).
 /// </summary>
+[Collection("console-output")]
 public sealed class InteractiveConsoleServiceTests
 {
     private static (InteractiveConsoleService service, FakeProxyStateController controller) CreateService(
