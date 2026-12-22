@@ -214,9 +214,7 @@ public sealed class RetryAfterPlugin(
             }
             try
             {
-                // Requests in a batch can omit the leading slash
-                var relativeUrl = batchRequest.Url.StartsWith('/', StringComparison.Ordinal) ? batchRequest.Url : $"/{batchRequest.Url}";
-                var url = ProxyUtils.GetAbsoluteRequestUrlFromBatch(batchUri, relativeUrl);
+                var url = ProxyUtils.GetAbsoluteRequestUrlFromBatch(batchUri, batchRequest.Url);
                 _ = batchRequests.TryAdd(batchRequest.Id, new BatchedRequest(request, url, batchRequest.Method));
             }
             catch (UriFormatException)

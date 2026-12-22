@@ -16,6 +16,14 @@ public class ProxyUtilsTests
     private readonly string _schemaUrl = $"https://schemas.example.test/{Guid.NewGuid()}.json";
     private const string Schema = """{ "properties": { "name": { "type": "string" } } }""";
 
+    [Theory]
+    [InlineData("/users?$top=1")]
+    [InlineData("users?$top=1")]
+    public void GetAbsoluteRequestUrlFromBatch_ResolvesUrlAgainstGraphVersion(string relativeUrl) =>
+        Assert.Equal(
+            new Uri("https://graph.microsoft.com/v1.0/users?$top=1"),
+            ProxyUtils.GetAbsoluteRequestUrlFromBatch(new Uri("https://graph.microsoft.com/v1.0/$batch"), relativeUrl));
+
     [Fact]
     public async Task ValidateJsonAgainstSchemaAsync_SchemaDownloadFails_ReturnsSchemaUnavailable()
     {
