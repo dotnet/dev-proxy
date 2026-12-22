@@ -11,6 +11,7 @@ using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Commands;
 using DevProxy.Logging;
+using DevProxy.Plugins;
 using DevProxy.Plugins.Mocking;
 using DevProxy.Proxy;
 using DevProxy.Proxy.Kestrel;
@@ -235,6 +236,7 @@ public sealed class MemoryRetentionTests(ITestOutputHelper output)
             var command = app.Services.GetRequiredService<DevProxyCommand>();
             var plugins = app.Services.GetServices<IPlugin>().ToArray();
             Assert.NotEmpty(plugins);
+            await app.Services.GetRequiredService<PluginInitializer>().InitializeAsync(CancellationToken.None);
             var optionsLoadedArgs = new OptionsLoadedArgs(command.Parse(args));
             foreach (var plugin in plugins.Where(p => p.Enabled))
             {
