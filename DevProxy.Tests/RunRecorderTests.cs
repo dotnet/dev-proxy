@@ -601,7 +601,7 @@ public sealed class RunRecorderTests
     }
 
     [Theory]
-    [InlineData("""{"requests":[{"id":"1","method":"GET","url":"/users"}]}""")]
+    [InlineData("""{"requests":[{"id":"1","method":"GET","url":"users"}]}""")]
     [InlineData(null)]
     public async Task RetryAfterPlugin_RetryOfRequestThrottledInGraphBatch_RecordsViolation(string? retryBatch)
     {
