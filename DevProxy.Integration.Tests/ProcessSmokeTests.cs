@@ -791,7 +791,8 @@ public sealed class ProcessSmokeTests
         }
         else
         {
-            applicationData = Path.Combine(home, ".config");
+            // ApplicationData resolves to an empty path when the folder doesn't exist
+            applicationData = Directory.CreateDirectory(Path.Combine(home, ".config")).FullName;
             environment["XDG_CONFIG_HOME"] = applicationData;
         }
         return (Path.Combine(hostDir, "devproxy"), environment, Path.Combine(applicationData, "dev-proxy", "crts"));
