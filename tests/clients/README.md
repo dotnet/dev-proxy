@@ -31,6 +31,7 @@ The suite doesn't touch your profile, the OS trust store or the system proxy, an
 | `server/server.mjs` | Zero-dependency HTTPS target server. |
 | `devproxy/` | Dev Proxy config and mocks. The target port is injected with `${SMOKE_TARGET_PORT}`. |
 | `curl/`, `node/`, `python/`, `dotnet/` | One script per client. |
+| `run-command.sh`, `run-command/` | [`devproxy run` tests](#devproxy-run-tests): orchestrator, Dev Proxy config and mocks, and one client per runtime. |
 
 ## Scenarios
 
@@ -58,3 +59,22 @@ RESULT<TAB><scenario><TAB><PASS|FAIL|SKIP><TAB><detail>
 ```
 
 A scenario with no `RESULT` line counts as a failure. A nonzero client exit also fails the run (shown as a `process` row), even when every scenario reported. To add a client, add a folder with a script that follows this contract and add a case for it in `run_client` in `run.sh`.
+
+## `devproxy run` tests
+
+`run-command.sh` checks that `devproxy run -- <command>` routes real clients through Dev Proxy without extra setup. The harness removes inherited proxy and certificate variables, so only the variables that `devproxy run` sets can route a client. Each client requests its own URL on `api.contoso.com`, and passes only if it prints the response that Dev Proxy mocks for that client. That host isn't reachable, and Dev Proxy blocks unmocked requests, so a client that bypasses Dev Proxy fails.
+
+```bash
+DEVPROXY=$PWD/DevProxy/bin/Release/net11.0/devproxy tests/clients/run-command.sh               # all clients
+DEVPROXY=$PWD/DevProxy/bin/Release/net11.0/devproxy tests/clients/run-command.sh curl node-fetch  # a subset
+```
+
+Requirements: curl, Node.js 24+, Python 3.11+ with `python/requirements.txt` installed, and Go. CI runs the tests on Linux. Go reads `SSL_CERT_FILE` only on Linux and other Unix systems except macOS, so `go-net-http` fails on macOS.
+
+| Check | What it checks |
+|---|---|
+| `curl`, `node-fetch`, `python-requests`, `python-httpx`, `go-net-http` | The client gets its mocked response, and `devproxy run` exits with `0` |
+| `no-traffic` | A command that sends no requests exits with `4`, and the summary names the likely causes |
+| `command-exit-code` | The command's non-zero exit code wins over the run verdict |
+
+Every check also fails if a process started by the test is still running afterwards. Like `run.sh`, the tests run Dev Proxy with an isolated `HOME`/`XDG_CONFIG_HOME` and don't change the OS trust store or the system proxy.
