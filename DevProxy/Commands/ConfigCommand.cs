@@ -912,6 +912,8 @@ sealed class ConfigCommand : Command
         var pluginNames = new List<string>();
         var urlPatterns = new List<string>();
         List<(string Pattern, string? Source)>? stackedUrls = null;
+        // Enabled plugins of all config files, in the order in which they run
+        var enabledPlugins = new List<PluginOrderLint.PluginInfo>();
 
         var resolvedConfigFile = ResolveConfigFile(configFilePath);
         if (resolvedConfigFile is null)
@@ -954,14 +956,17 @@ sealed class ConfigCommand : Command
             if (hasIncludes && rootConfigFile is not null)
             {
                 (hasEnabledPlugins, validateSchemas, includedSettings) = await ValidateIncludesAsync(
-                    rootConfigFile, portable, httpClient, logger, errors, warnings, pluginNames, includedUrlPatterns, cancellationToken);
+                    rootConfigFile, portable, httpClient, logger, errors, warnings, pluginNames, includedUrlPatterns, enabledPlugins, cancellationToken);
             }
 
             var requiredVersion = rootConfigFile is null ? null :
                 ConfigPortabilityChecker.GetGlobalSetting(rootConfigFile, includedSettings, VersionRequirement.ConfigKey);
             hasEnabledPlugins |= await ValidateConfigFileAsync(
                 configJson!, configDoc.RootElement, configuration, resolvedConfigFile, null, hasIncludes, validateSchemas, requiredVersion, portable,
-                httpClient, logger, errors, warnings, pluginNames, urlPatterns, cancellationToken);
+                httpClient, logger, errors, warnings, pluginNames, urlPatterns, enabledPlugins, cancellationToken);
+
+            warnings.AddRange(PluginOrderLint.GetWarnings(enabledPlugins)
+                .Select(w => new ValidationMessage($"plugins[{w.Index}]", w.Message, w.ConfigFile)));
 
             // Global settings of included config files are merged into the
             // root config file, so they're checked once for the composed configuration
@@ -1160,6 +1165,7 @@ sealed class ConfigCommand : Command
         List<ValidationMessage> warnings,
         List<string> pluginNames,
         List<(string Pattern, string Source)> includedUrlPatterns,
+        List<PluginOrderLint.PluginInfo> enabledPlugins,
         CancellationToken cancellationToken)
     {
         var (rootConfigFile, rootConfiguration) = (root.Path, root.Configuration);
@@ -1239,7 +1245,7 @@ sealed class ConfigCommand : Command
                 var urlPatterns = new List<string>();
                 hasEnabledPlugins |= await ValidateConfigFileAsync(
                     json, document.RootElement, configuration, path, path, false, validateSchemas, requiredVersion, portable,
-                    httpClient, logger, errors, warnings, pluginNames, urlPatterns, cancellationToken);
+                    httpClient, logger, errors, warnings, pluginNames, urlPatterns, enabledPlugins, cancellationToken);
                 includedUrlPatterns.AddRange(GetWatchedUrls(configuration, urlPatterns).Select(p => (p, path)));
             }
         }
@@ -1255,6 +1261,7 @@ sealed class ConfigCommand : Command
     /// <param name="hasIncludes">Whether the config file includes other config files, which can define plugins and URLs to watch instead.</param>
     /// <param name="validateSchemas">Whether to validate plugin settings against their schemas, or null to read it from the config file.</param>
     /// <param name="requiredVersion">The Dev Proxy version that the composed configuration requires.</param>
+    /// <param name="allEnabledPlugins">The enabled plugins of all config files, to which this file's enabled plugins are added to check their order.</param>
     /// <returns>True if the config file has enabled plugins.</returns>
     private static async Task<bool> ValidateConfigFileAsync(
         string configJson,
@@ -1272,6 +1279,7 @@ sealed class ConfigCommand : Command
         List<ValidationMessage> allWarnings,
         List<string> allPluginNames,
         List<string> allUrlPatterns,
+        List<PluginOrderLint.PluginInfo> allEnabledPlugins,
         CancellationToken cancellationToken)
     {
         var errors = new List<ValidationMessage>();
@@ -1331,7 +1339,7 @@ sealed class ConfigCommand : Command
             if (pluginsElement.ValueKind == JsonValueKind.Array)
             {
                 pluginEntries = GetPluginEntries(pluginsElement, configuration);
-                hasEnabledPlugins = ValidatePlugins(pluginEntries, configuration, configFileDirectory, errors, warnings, pluginNames);
+                hasEnabledPlugins = ValidatePlugins(pluginEntries, configuration, configFileDirectory, source, errors, pluginNames, allEnabledPlugins);
             }
             else
             {
@@ -1460,9 +1468,10 @@ sealed class ConfigCommand : Command
         List<PluginEntry> pluginEntries,
         IConfiguration? configuration,
         string configFileDirectory,
+        string? source,
         List<ValidationMessage> errors,
-        List<ValidationMessage> warnings,
-        List<string> pluginNames)
+        List<string> pluginNames,
+        List<PluginOrderLint.PluginInfo> allEnabledPlugins)
     {
         var hasEnabledPlugins = false;
         var enabledPlugins = new List<PluginOrderLint.PluginInfo>();
@@ -1491,7 +1500,7 @@ sealed class ConfigCommand : Command
             // Name-only checks still apply when the plugin assembly can't be loaded
             var lintIndex = enabledPlugins.Count;
             enabledPlugins.Add(new(i, name, null,
-                configSection is null ? null : configuration?.GetSection(configSection)));
+                configSection is null ? null : configuration?.GetSection(configSection), source));
 
             if (string.IsNullOrEmpty(pluginPath))
             {
@@ -1532,9 +1541,7 @@ sealed class ConfigCommand : Command
             }
         }
 
-        warnings.AddRange(PluginOrderLint.GetWarnings(enabledPlugins)
-            .Select(w => new ValidationMessage($"plugins[{w.Index}]", w.Message)));
-
+        allEnabledPlugins.AddRange(enabledPlugins);
         return hasEnabledPlugins;
     }
 

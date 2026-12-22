@@ -616,6 +616,35 @@ public sealed class ConfigValidateTests : IDisposable
         Assert.Contains(warnings, w => w.Source == includedConfigFile && w.Message.Contains("DEVPROXY_TEST_UNSET_INCLUDE_HOST", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task WarnsAboutIncludedReporterBeforeRootReportingPlugin()
+    {
+        var includedConfigFile = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} },
+                { "name": "JsonReporter", "enabled": true, "pluginPath": {{RealPluginPath}} }
+              ],
+              "urlsToWatch": ["https://api.contoso.com/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
+            {
+              "include": ["a/devproxyrc.json"],
+              "plugins": [{ "name": "ExecutionSummaryPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://api.fabrikam.com/*"]
+            }
+            """);
+
+        Assert.Equal(0, exitCode);
+        var warning = Assert.Single(result.GetProperty("warnings").EnumerateArray(),
+            w => w.GetProperty("message").GetString()!.Contains("comes before", StringComparison.Ordinal));
+        Assert.Equal("plugins[1]", warning.GetProperty("path").GetString());
+        Assert.Equal(includedConfigFile, warning.GetProperty("source").GetString());
+        Assert.Contains("ExecutionSummaryPlugin in the root config file", warning.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("http://b.example/*")]
     [InlineData("http://b.example/items/*")]

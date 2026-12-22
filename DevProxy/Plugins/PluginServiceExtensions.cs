@@ -104,12 +104,12 @@ static class PluginServiceExtensions
 
         _ = services.AddSingleton(new EnabledPluginDeclarations(pluginSources.Sum(s => s.PluginReferences.Count(p => p.Enabled))));
 
+        // Plugin order is checked across config files, in the order in which
+        // the plugins run, and reported with each plugin's index in its own file
+        var enabledPlugins = new List<PluginOrderLint.PluginInfo>();
         foreach (var pluginSource in pluginSources)
         {
             var sourceDirectory = pluginSource.ConfigFile is null ? configFileDirectory : Path.GetDirectoryName(pluginSource.ConfigFile)!;
-            // Plugin order is checked per config file, so that the reported
-            // indexes match the plugins list of that file
-            var enabledPlugins = new List<PluginOrderLint.PluginInfo>();
             for (var pluginIndex = 0; pluginIndex < pluginSource.PluginReferences.Count; pluginIndex++)
             {
                 var pluginRef = pluginSource.PluginReferences[pluginIndex];
@@ -163,7 +163,7 @@ static class PluginServiceExtensions
                         logger,
                         options.IsStdioMode);
                     var pluginConfiguration = pluginRef.ConfigSection is null ? null : pluginSource.Configuration.GetSection(pluginRef.ConfigSection);
-                    enabledPlugins.Add(new(pluginIndex, pluginRef.Name, FindPluginType(assembly, pluginRef.Name), pluginConfiguration));
+                    enabledPlugins.Add(new(pluginIndex, pluginRef.Name, FindPluginType(assembly, pluginRef.Name), pluginConfiguration, pluginSource.ConfigFile));
                 }
                 catch (Exception ex)
                 {
@@ -178,21 +178,11 @@ static class PluginServiceExtensions
                     }
                 }
             }
+        }
 
-            if (!options.Discover && DevProxyCommand.IsProxyCommand)
-            {
-                if (pluginSource.ConfigFile is null)
-                {
-                    PluginOrderLint.LogWarnings(logger, enabledPlugins);
-                }
-                else
-                {
-                    foreach (var (index, message) in PluginOrderLint.GetWarnings(enabledPlugins))
-                    {
-                        logger.LogWarning("{ConfigFile}: plugins[{Index}]: {Message}", pluginSource.ConfigFile, index, message);
-                    }
-                }
-            }
+        if (!options.Discover && DevProxyCommand.IsProxyCommand)
+        {
+            PluginOrderLint.LogWarnings(logger, enabledPlugins);
         }
 
         _ = services.AddSingleton<ISet<UrlToWatch>>(GetGloballyWatchedUrls(pluginSources));
