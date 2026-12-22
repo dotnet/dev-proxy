@@ -21,6 +21,26 @@ public sealed class JsonExtensionsTests
     }
 
     [Fact]
+    public void TryGetConfigurationSection_SparseFlatIndices_OrdersAndCompactsThemLikeTheBinder()
+    {
+        using var document = JsonDocument.Parse("""{ "config:items:5": 3, "config:items:2": 1, "config:Items:2": 2 }""");
+
+        Assert.True(document.RootElement.TryGetConfigurationSection("config", out var section));
+
+        Assert.Equal("[2,3]", section.GetProperty("items").GetRawText());
+    }
+
+    [Fact]
+    public void TryGetConfigurationSection_ColonDelimitedKeyInSection_ExpandsIt()
+    {
+        using var document = JsonDocument.Parse("""{ "config": { "apiKey:allowedKeys": ["a"] } }""");
+
+        Assert.True(document.RootElement.TryGetConfigurationSection("config", out var section));
+
+        Assert.Equal("[\"a\"]", section.GetProperty("apiKey").GetProperty("allowedKeys").GetRawText());
+    }
+
+    [Fact]
     public void TryGetConfigurationSection_SectionWithCommentsAndTrailingCommas_ReturnsIt()
     {
         using var document = JsonDocument.Parse("""

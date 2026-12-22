@@ -852,8 +852,11 @@ public sealed class ProcessSmokeTests
         }
     }
 
-    [Fact]
-    public async Task Host_LoadsMockPluginFromConfig_AndServesMock()
+    [Theory]
+    [InlineData(false)]
+    // a built-in plugin without pluginPath, with a mocks file that isn't the default one
+    [InlineData(true)]
+    public async Task Host_LoadsMockPluginFromConfig_AndServesMock(bool inlineConfig)
     {
         var hostDll = LocateHostDll();
         Assert.True(File.Exists(hostDll), $"DevProxy host not built at {hostDll}. Run `dotnet build DevProxy` first.");
@@ -861,8 +864,8 @@ public sealed class ProcessSmokeTests
         var workDir = Directory.CreateTempSubdirectory("devproxy-smoke-");
         try
         {
-            await File.WriteAllTextAsync(Path.Combine(workDir.FullName, "mocks.json"), MocksFile);
-            await File.WriteAllTextAsync(Path.Combine(workDir.FullName, "devproxyrc.json"), ConfigFile);
+            await File.WriteAllTextAsync(Path.Combine(workDir.FullName, inlineConfig ? "custom-mocks.json" : "mocks.json"), MocksFile);
+            await File.WriteAllTextAsync(Path.Combine(workDir.FullName, "devproxyrc.json"), inlineConfig ? InlineConfigFile : ConfigFile);
 
             using var process = StartHost(hostDll, workDir.FullName);
             try
@@ -1231,6 +1234,23 @@ public sealed class ProcessSmokeTests
           "mocksPlugin": {
             "mocksFile": "mocks.json"
           },
+          "logLevel": "information"
+        }
+        """;
+
+    private const string InlineConfigFile = """
+        {
+          "plugins": [
+            {
+              "name": "MockResponsePlugin",
+              "config": {
+                "mocksFile": "custom-mocks.json"
+              }
+            }
+          ],
+          "urlsToWatch": [
+            "http://api.contoso.local/*"
+          ],
           "logLevel": "information"
         }
         """;

@@ -500,6 +500,79 @@ public sealed class SchemaCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task DoesNotCommitPendingCopyOverNewerWorkingCopy()
+    {
+        using var handler = new Handler(_ => Ok(RequireNameSchema, "\"v1\""));
+        using var client = new HttpClient(handler);
+        var cache = CreateCache();
+        var pending = await LoadAsync(cache, client, checkForUpdates: false);
+        // another Dev Proxy instance commits a newer copy
+        var newerAt = _now + TimeSpan.FromMinutes(5);
+        await File.WriteAllTextAsync(cache.GetEntryPath(_schemaUri), System.Text.Json.JsonSerializer.Serialize(
+            new SchemaCache.CacheEntry(_schemaUri.AbsoluteUri, "\"v2\"", AllowAnythingSchema, newerAt, newerAt), ProxyUtils.JsonSerializerOptions));
+
+        cache.Commit(_schemaUri, pending, NullLogger.Instance);
+
+        Assert.Equal(AllowAnythingSchema, (await LoadWorkingCopyAsync(cache, client)).Contents);
+        Assert.Empty(cache.GetPendingPaths(_schemaUri));
+    }
+
+    [Fact]
+    public async Task SavesChangedRedirectChainOfUnchangedSchema()
+    {
+        var finalUri = new Uri(_schemaUri, "v1/schema.json");
+        var firstHop = new Uri("https://first.example/schema.json");
+        var secondHop = new Uri("https://second.example/schema.json");
+        var hop = firstHop;
+        using var handler = new Handler(request =>
+        {
+            if (request.RequestUri == _schemaUri || request.RequestUri == firstHop || request.RequestUri == secondHop)
+            {
+                var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+                redirect.Headers.Location = request.RequestUri == _schemaUri ? hop : finalUri;
+                return redirect;
+            }
+            return request.Headers.IfNoneMatch.Count > 0
+                ? new HttpResponseMessage(HttpStatusCode.NotModified)
+                : Ok(RequireNameSchema, "\"v1\"");
+        });
+        using var client = new HttpClient(SchemaNetworkPolicy.CreatePolicyHandler(handler, ["*"]));
+        var cache = CreateCache();
+        _ = await LoadAsync(cache, client, checkForUpdates: false);
+        hop = secondHop;
+
+        var document = await LoadAsync(cache, client, checkForUpdates: true);
+
+        Assert.Equal(SchemaSource.Downloaded, document.Source);
+        Assert.Equal([secondHop, finalUri], document.Redirects);
+        Assert.Equal(RequireNameSchema, document.Contents);
+    }
+
+    [Fact]
+    public async Task SharesUpdateCheckTimeBetweenReferencedSchemas()
+    {
+        // more references than fit in the load deadline at one update check timeout each
+        var references = Enumerable.Range(0, 20).Select(i => new Uri(_schemaUri, $"r{i}.json")).ToList();
+        var rootSchema = $$"""{ "required": ["name"], "allOf": [{{string.Join(", ", references.Select(r => $"{{ \"$ref\": \"{r}\" }}"))}}] }""";
+        using var handler = new Handler(request => Ok(request.RequestUri == _schemaUri ? rootSchema : AllowAnythingSchema, "\"v1\""));
+        using var client = new HttpClient(handler);
+        var cache = CreateCache();
+        Assert.Equal(SchemaValidationStatus.Invalid, (await ValidateAsync(cache, client)).Status);
+        handler.RespondAsync = async (_, cancellationToken) =>
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException();
+        };
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+
+        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync("{}", _schemaUri.AbsoluteUri, client, NullLogger.Instance,
+            null, "0.0.0", TimeSpan.FromSeconds(5), CancellationToken.None, schemaCache: CreateCache(), checkForUpdates: true, trustedDomains: ["example.com"]);
+
+        Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(15), $"Took {stopwatch.Elapsed}");
+    }
+
+    [Fact]
     public async Task ReadsSchemaInDeclaredCharset()
     {
         using var handler = new Handler(_ =>

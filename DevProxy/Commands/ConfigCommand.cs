@@ -1420,7 +1420,7 @@ sealed partial class ConfigCommand : Command
         // extended schemas, like the ones that add custom plugins, have no version
         if (Uri.TryCreate(schemaUrl, UriKind.Absolute, out _) && !ProxyUtils.IsVersionedSchemaUrl(schemaUrl))
         {
-            logger.LogDebug(ProxyUtils.UnversionedSchemaMessage, schemaUrl);
+            logger.LogDebug(ProxyUtils.UnversionedSchemaMessage, SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
             return;
         }
 

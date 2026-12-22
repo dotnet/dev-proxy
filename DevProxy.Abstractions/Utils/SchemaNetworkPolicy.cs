@@ -228,8 +228,9 @@ internal static class SchemaNetworkPolicy
     /// <summary>
     /// Removes credentials from a schema URL, so that it can be reported.
     /// </summary>
-    internal static string RemoveUserInfo(string url) =>
-        Uri.TryCreate(url, UriKind.Absolute, out var uri) ? RemoveUserInfo(uri) : url;
+    [return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(url))]
+    internal static string? RemoveUserInfo(string? url) =>
+        url is not null && Uri.TryCreate(url, UriKind.Absolute, out var uri) ? RemoveUserInfo(uri) : url;
 
     internal static HttpClient CreateHttpClient(IWebProxy? proxy)
     {

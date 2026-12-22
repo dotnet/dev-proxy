@@ -92,7 +92,8 @@ internal sealed class SchemaCache(string folder)
     /// </summary>
     /// <exception cref="InvalidDataException">The schema is longer than <paramref name="maxLength"/> characters,
     /// or <paramref name="mode"/> is <see cref="SchemaCacheMode.WorkingCopyOnly"/> and there's no working copy.</exception>
-    internal async Task<SchemaDocument> LoadAsync(Uri uri, HttpClient httpClient, int maxLength, SchemaCacheMode mode, ILogger logger, CancellationToken cancellationToken)
+    /// <param name="updateCheckTimeout">The time left for checking for updates, if it's shorter than <see cref="UpdateCheckTimeout"/>.</param>
+    internal async Task<SchemaDocument> LoadAsync(Uri uri, HttpClient httpClient, int maxLength, SchemaCacheMode mode, ILogger logger, CancellationToken cancellationToken, TimeSpan? updateCheckTimeout = null)
     {
         var workingCopy = await ReadWorkingCopyAsync(uri, logger, cancellationToken);
         if (mode == SchemaCacheMode.WorkingCopyOnly)
@@ -103,6 +104,13 @@ internal sealed class SchemaCache(string folder)
         }
 
         var pendingCopy = await ReadLatestPendingAsync(uri, logger, cancellationToken);
+        // for example, a copy that a check recreated after another Dev Proxy
+        // instance committed a newer copy
+        if (pendingCopy is not null && workingCopy is not null && pendingCopy.Value.Entry.DownloadedAt < workingCopy.DownloadedAt)
+        {
+            TryDelete(pendingCopy.Value.Path);
+            pendingCopy = null;
+        }
         var entry = pendingCopy?.Entry ?? workingCopy;
         var pendingPath = pendingCopy?.Path;
         if (entry is null)
@@ -122,7 +130,7 @@ internal sealed class SchemaCache(string folder)
         if (mode == SchemaCacheMode.CheckForUpdates)
         {
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(UpdateCheckTimeout);
+            timeoutCts.CancelAfter(updateCheckTimeout is { } timeLeft && timeLeft < UpdateCheckTimeout ? timeLeft : UpdateCheckTimeout);
             try
             {
                 return await CheckForUpdateAsync(uri, entry, pendingPath, httpClient, maxLength, logger, timeoutCts.Token);
@@ -153,17 +161,73 @@ internal sealed class SchemaCache(string folder)
 
         try
         {
-            var committedAt = File.GetLastWriteTimeUtc(pendingPath);
-            File.Move(pendingPath, GetEntryPath(uri), overwrite: true);
-            foreach (var olderPath in GetPendingPaths(uri).Where(path => File.GetLastWriteTimeUtc(path) <= committedAt))
+            // compared and replaced under a lock, so that Dev Proxy instances
+            // that run at the same time don't replace a newer copy with an older one
+            using var cacheLock = AcquireLock(uri);
+            var pending = ReadEntry(uri, pendingPath);
+            if (pending is null)
             {
-                File.Delete(olderPath);
+                // another instance already committed or discarded it
+                return;
+            }
+            var workingCopy = ReadEntry(uri, GetEntryPath(uri));
+            if (workingCopy is null || workingCopy.DownloadedAt <= pending.DownloadedAt)
+            {
+                File.Move(pendingPath, GetEntryPath(uri), overwrite: true);
+            }
+            foreach (var path in GetPendingPaths(uri))
+            {
+                if (path == pendingPath || ReadEntry(uri, path) is not { } other || other.DownloadedAt <= pending.DownloadedAt)
+                {
+                    TryDelete(path);
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // for example, when another Dev Proxy instance already moved it
             logger.LogDebug(ex, "Couldn't update cached schema {SchemaUrl}", uri);
+        }
+    }
+
+    // a file that only one Dev Proxy instance can open at a time
+    private FileStream AcquireLock(Uri uri)
+    {
+        _ = Directory.CreateDirectory(Folder);
+        var path = Path.Combine(Folder, GetHash(uri.AbsoluteUri) + ".lock");
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (attempt < 50)
+            {
+                Thread.Sleep(20);
+            }
+        }
+    }
+
+    private static CacheEntry? ReadEntry(Uri uri, string path)
+    {
+        try
+        {
+            var entry = JsonSerializer.Deserialize<CacheEntry>(File.ReadAllText(path), ProxyUtils.JsonSerializerOptions);
+            return entry is not null && entry.Url == uri.AbsoluteUri && entry.Contents is not null ? entry : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
         }
     }
 
@@ -265,27 +329,21 @@ internal sealed class SchemaCache(string folder)
         }
 
         var now = Now();
-        if (response.Contents is null ||
-            (response.Contents == entry.Contents && response.Uri.AbsoluteUri == retrievedFrom))
+        var redirects = GetUrls(response.Redirects);
+        // a redirect chain through other hosts is an update, because the
+        // hosts must be trusted to use the copy
+        var redirectsChanged = !(entry.RedirectedTo ?? []).SequenceEqual(redirects ?? [], StringComparer.Ordinal);
+        if ((response.Contents is null || response.Contents == entry.Contents) && !redirectsChanged)
         {
-            var checkedEntry = entry with { CheckedAt = now };
-            if (pendingPath is not null)
-            {
-                // the file is specific to the contents, so rewriting it can't replace another copy
-                _ = await WriteAsync(checkedEntry, isPending: true, logger);
-            }
-            else
-            {
-                // another Dev Proxy instance can replace the working copy in the
-                // meantime, so record the check separately for these contents
-                // instead of rewriting the working copy
-                await WriteFileAsync(GetCheckPath(uri), new CheckRecord(entry.Url, GetHash(entry.Contents), now), entry.Url, logger);
-            }
-            return CreateDocument(uri, checkedEntry, SchemaSource.Cached, now, maxLength, pendingPath);
+            // another Dev Proxy instance can replace the copy in the meantime,
+            // so record the check separately for these contents instead of
+            // rewriting the copy
+            await WriteFileAsync(GetCheckPath(uri), new CheckRecord(entry.Url, GetHash(entry.Contents), now), entry.Url, logger);
+            return CreateDocument(uri, entry with { CheckedAt = now }, SchemaSource.Cached, now, maxLength, pendingPath);
         }
 
         logger.LogDebug("Downloaded updated schema {SchemaUrl}", uri);
-        var updated = new CacheEntry(uri.AbsoluteUri, response.ETag, response.Contents, now, now) { RedirectedTo = GetUrls(response.Redirects) };
+        var updated = new CacheEntry(uri.AbsoluteUri, response.ETag ?? entry.ETag, response.Contents ?? entry.Contents, now, now) { RedirectedTo = redirects };
         return CreateDocument(uri, updated, SchemaSource.Downloaded, now, maxLength, await WriteAsync(updated, isPending: true, logger));
     }
 
@@ -371,11 +429,11 @@ internal sealed class SchemaCache(string folder)
     private async Task<CacheEntry?> ReadWorkingCopyAsync(Uri uri, ILogger logger, CancellationToken cancellationToken)
     {
         var entry = await ReadAsync(uri, GetEntryPath(uri), logger, cancellationToken);
-        if (entry is null)
-        {
-            return null;
-        }
+        return entry is null ? null : await ApplyCheckRecordAsync(uri, entry, cancellationToken);
+    }
 
+    private async Task<CacheEntry> ApplyCheckRecordAsync(Uri uri, CacheEntry entry, CancellationToken cancellationToken)
+    {
         try
         {
             await using var stream = File.OpenRead(GetCheckPath(uri));
@@ -413,7 +471,7 @@ internal sealed class SchemaCache(string folder)
                 latest = (entry, path);
             }
         }
-        return latest;
+        return latest is { } pending ? (await ApplyCheckRecordAsync(uri, pending.Entry, cancellationToken), pending.Path) : null;
     }
 
     private static async Task<CacheEntry?> ReadAsync(Uri uri, string path, ILogger logger, CancellationToken cancellationToken)

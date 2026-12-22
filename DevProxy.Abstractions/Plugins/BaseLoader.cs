@@ -153,7 +153,7 @@ public abstract class BaseLoader(HttpClient httpClient, ILogger logger, IProxyCo
         {
             if (Logger.IsEnabled(LogLevel.Warning))
             {
-                Logger.LogWarning("Skipping schema validation for {File} because the schema {SchemaUrl} could not be retrieved: {Error}", FilePath, schemaUrl, string.Join(", ", result.Errors));
+                Logger.LogWarning("Skipping schema validation for {File} because the schema {SchemaUrl} could not be retrieved: {Error}", FilePath, SchemaNetworkPolicy.RemoveUserInfo(schemaUrl), string.Join(", ", result.Errors));
             }
             return true;
         }

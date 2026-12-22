@@ -458,7 +458,7 @@ public static class ProxyUtils
     /// that the config file trusts.</param>
     internal static Task<SchemaValidationResult> ValidateJsonAgainstSchemaAsync(string? json, string? schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, TimeSpan remoteSchemaFallbackTimeout, CancellationToken cancellationToken, bool ignorePlaceholders = false, SchemaCache? schemaCache = null, bool checkForUpdates = false, IReadOnlyCollection<string>? trustedDomains = null)
     {
-        logger.LogDebug("Validating JSON against schema {SchemaUrl}", schemaUrl);
+        logger.LogDebug("Validating JSON against schema {SchemaUrl}", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
 
         if (string.IsNullOrEmpty(json))
         {
@@ -601,7 +601,7 @@ public static class ProxyUtils
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
-                logger.LogDebug(ex, "Couldn't retrieve schema {SchemaUrl}. Using the local schema validation result", schemaUrl);
+                logger.LogDebug(ex, "Couldn't retrieve schema {SchemaUrl}. Using the local schema validation result", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
                 return localResult;
             }
 
@@ -619,12 +619,12 @@ public static class ProxyUtils
         }
         catch (SchemaNotTrustedException ex)
         {
-            logger.LogDebug("Not downloading schema {SchemaUrl}: {Reason}", schemaUrl, ex.Message);
+            logger.LogDebug("Not downloading schema {SchemaUrl}: {Reason}", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl), ex.Message);
             return new(SchemaValidationStatus.SchemaNotTrusted, [ex.Message]);
         }
         catch (Exception ex)
         {
-            logger.LogDebug(ex, "Error retrieving schema {SchemaUrl}", schemaUrl);
+            logger.LogDebug(ex, "Error retrieving schema {SchemaUrl}", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
             return new(SchemaValidationStatus.SchemaUnavailable, [ex.Message]);
         }
 
@@ -641,7 +641,7 @@ public static class ProxyUtils
 
         try
         {
-            logger.LogDebug("Loading local schema {LocalSchemaPath} for {SchemaUrl}", localSchemaPath, schemaUrl);
+            logger.LogDebug("Loading local schema {LocalSchemaPath} for {SchemaUrl}", localSchemaPath, SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
             var schemaContents = await File.ReadAllTextAsync(localSchemaPath, cancellationToken);
             // referenced schemas must be shipped too, so that the result doesn't depend on the network
             var schema = await ParseSchemaAsync(schemaUrl, schemaContents, async (uri, _, ct) =>
@@ -679,7 +679,7 @@ public static class ProxyUtils
         ArgumentNullException.ThrowIfNull(json);
         ArgumentNullException.ThrowIfNull(logger);
 
-        logger.LogDebug("Validating JSON against schema {SchemaUrl}", schemaUrl);
+        logger.LogDebug("Validating JSON against schema {SchemaUrl}", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
 
         if (json.CanSeek && json.Length - json.Position == 0)
         {
@@ -746,7 +746,7 @@ public static class ProxyUtils
             (cachedSchema.CheckedForUpdates || !loadOptions.CheckForUpdates) &&
             DateTimeOffset.UtcNow - cachedSchema.ParsedAt < SchemaCache.MinimumCheckInterval)
         {
-            logger.LogDebug("Using cached schema {SchemaUrl}", schemaUrl);
+            logger.LogDebug("Using cached schema {SchemaUrl}", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
             return (cachedSchema.Schema, cachedSchema.Origin);
         }
 
@@ -758,6 +758,9 @@ public static class ProxyUtils
         // because HttpClient.Timeout doesn't cover reading a streamed response
         using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadlineCts.CancelAfter(_schemaLoadTimeout);
+        // checking the schema and the schemas it references for updates
+        // shares one time budget, after which the cached copies are used
+        var updateCheckDeadline = System.Diagnostics.Stopwatch.StartNew();
         // downloaded copies that replace the cached ones once the schema is parsed
         List<(Uri Uri, SchemaDocument Document)> pendingCopies = [];
         // schemas that use local files aren't reused, because the files can change
@@ -772,7 +775,7 @@ public static class ProxyUtils
             catch (Exception ex) when (pendingCopies.Count > 0 && ex is not SchemaNotTrustedException && !deadlineCts.IsCancellationRequested)
             {
                 // for example, a maintenance page or a schema with a broken reference
-                logger.LogDebug(ex, "Couldn't use the updated copy of schema {SchemaUrl} or the schemas it references. Using the copies that worked before", schemaUrl);
+                logger.LogDebug(ex, "Couldn't use the updated copy of schema {SchemaUrl} or the schemas it references. Using the copies that worked before", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
                 foreach (var (uri, document) in pendingCopies)
                 {
                     SchemaCache.Discard(uri, document, logger);
@@ -856,7 +859,12 @@ public static class ProxyUtils
                 return new(downloaded.Uri, downloaded.Contents!, SchemaSource.Downloaded, DateTimeOffset.UtcNow);
             }
 
-            var document = await loadOptions.Cache.LoadAsync(uri, client, maxLength, mode, logger, ct);
+            var updateCheckTimeLeft = SchemaCache.UpdateCheckTimeout - updateCheckDeadline.Elapsed;
+            if (mode == SchemaCacheMode.CheckForUpdates && updateCheckTimeLeft <= TimeSpan.Zero)
+            {
+                mode = SchemaCacheMode.CheckInBackground;
+            }
+            var document = await loadOptions.Cache.LoadAsync(uri, client, maxLength, mode, logger, ct, updateCheckTimeLeft);
             if (document.IsPending && !IsJson(document.Contents))
             {
                 // for example, a maintenance page, which mustn't replace the copy that worked
@@ -1294,7 +1302,7 @@ public static class ProxyUtils
 
         if (Uri.TryCreate(schemaUrl, UriKind.Absolute, out _) && !IsVersionedSchemaUrl(schemaUrl))
         {
-            logger.LogInformation(UnversionedSchemaMessage, schemaUrl);
+            logger.LogInformation(UnversionedSchemaMessage, SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
             return;
         }
 
