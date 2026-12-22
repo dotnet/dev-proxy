@@ -30,3 +30,8 @@ updates:
     interval: daily
   cooldown:
     default-days: 7
+  groups:
+    codeql-actions:
+      patterns:
+        - "github/codeql-action/init"
+        - "github/codeql-action/analyze"

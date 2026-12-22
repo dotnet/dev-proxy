@@ -1,0 +1,80 @@
+{
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/mockresponseplugin.mocksfile.schema.json",
+  "mocks": [
+    {
+      "request": {
+        "url": "https://api.contoso.com/devproxy-run/curl"
+      },
+      "response": {
+        "statusCode": 200,
+        "headers": [
+          {
+            "name": "Content-Type",
+            "value": "text/plain"
+          }
+        ],
+        "body": "Mocked by Dev Proxy for curl"
+      }
+    },
+    {
+      "request": {
+        "url": "https://api.contoso.com/devproxy-run/node-fetch"
+      },
+      "response": {
+        "statusCode": 200,
+        "headers": [
+          {
+            "name": "Content-Type",
+            "value": "text/plain"
+          }
+        ],
+        "body": "Mocked by Dev Proxy for node-fetch"
+      }
+    },
+    {
+      "request": {
+        "url": "https://api.contoso.com/devproxy-run/python-requests"
+      },
+      "response": {
+        "statusCode": 200,
+        "headers": [
+          {
+            "name": "Content-Type",
+            "value": "text/plain"
+          }
+        ],
+        "body": "Mocked by Dev Proxy for python-requests"
+      }
+    },
+    {
+      "request": {
+        "url": "https://api.contoso.com/devproxy-run/python-httpx"
+      },
+      "response": {
+        "statusCode": 200,
+        "headers": [
+          {
+            "name": "Content-Type",
+            "value": "text/plain"
+          }
+        ],
+        "body": "Mocked by Dev Proxy for python-httpx"
+      }
+    },
+    {
+      "request": {
+        "url": "https://api.contoso.com/devproxy-run/go-net-http"
+      },
+      "response": {
+        "statusCode": 200,
+        "headers": [
+          {
+            "name": "Content-Type",
+            "value": "text/plain"
+          }
+        ],
+        "body": "Mocked by Dev Proxy for go-net-http"
+      }
+    }
+  ]
+}
