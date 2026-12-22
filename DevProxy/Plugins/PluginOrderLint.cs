@@ -24,6 +24,10 @@ static class PluginOrderLint
 
     private const string RetryAfterPluginName = "RetryAfterPlugin";
     private const string OpenApiValidationPluginName = "OpenApiValidationPlugin";
+    private const string AuthPluginName = "AuthPlugin";
+    private const string OAuthProviderMockPluginName = "OAuthProviderMockPlugin";
+    private const string LatencyPluginName = "LatencyPlugin";
+    private const string MockStdioResponsePluginName = "MockStdioResponsePlugin";
     private const string BaseReporterTypeName = "DevProxy.Plugins.Reporters.BaseReporter";
     private const string BaseReportingPluginTypeName = "DevProxy.Abstractions.Plugins.BaseReportingPlugin";
 
@@ -44,7 +48,10 @@ static class PluginOrderLint
         RetryAfterPluginFirst,
         ReportersAfterReportingPlugins,
         ReporterForReportingPlugin,
-        RejectingOpenApiValidationBeforeMocks
+        RejectingOpenApiValidationBeforeMocks,
+        OAuthProviderMockBeforeAuth,
+        AuthBeforeMocks,
+        LatencyBeforeStdioMocks
     ];
 
     /// <summary>
@@ -118,6 +125,50 @@ static class PluginOrderLint
         var mock = plugins.Take(position).FirstOrDefault(p => _mockingPlugins.Contains(p.Name));
         return mock.Name is not null
             ? $"{OpenApiValidationPluginName} comes after {Describe(mock, plugin)}. {OpenApiValidationPluginName} can't reject invalid requests that a plugin before it already answered, so they get mocked responses. Move {OpenApiValidationPluginName} before mocking plugins.{GetIncludeOrderNote(mock, plugin)}"
+            : null;
+    }
+
+    // AuthPlugin answers requests without valid credentials with 401, so
+    // token requests to the simulated provider must reach the mock first
+    private static string? OAuthProviderMockBeforeAuth(IReadOnlyList<PluginInfo> plugins, int position)
+    {
+        var plugin = plugins[position];
+        if (plugin.Name != OAuthProviderMockPluginName)
+        {
+            return null;
+        }
+        var auth = plugins.Take(position).FirstOrDefault(p => p.Name == AuthPluginName);
+        return auth.Name is not null
+            ? $"{OAuthProviderMockPluginName} comes after {Describe(auth, plugin)}. {AuthPluginName} rejects requests to the simulated provider's endpoints that it watches, such as token requests, because they don't have the credentials it requires, so the app can't sign in. Move {OAuthProviderMockPluginName} before {AuthPluginName}.{GetIncludeOrderNote(auth, plugin)}"
+            : null;
+    }
+
+    // AuthPlugin can only reject unauthorized requests that no plugin before
+    // it answered. OAuthProviderMockPlugin is the exception, see above.
+    private static string? AuthBeforeMocks(IReadOnlyList<PluginInfo> plugins, int position)
+    {
+        var plugin = plugins[position];
+        if (plugin.Name != AuthPluginName)
+        {
+            return null;
+        }
+        var mock = plugins.Take(position).FirstOrDefault(p => p.Name != OAuthProviderMockPluginName && _mockingPlugins.Contains(p.Name));
+        return mock.Name is not null
+            ? $"{AuthPluginName} comes after {Describe(mock, plugin)}. {AuthPluginName} can't reject unauthorized requests that a plugin before it already answered, so they get mocked responses instead of 401 Unauthorized. Move {AuthPluginName} before mocking plugins.{GetIncludeOrderNote(mock, plugin)}"
+            : null;
+    }
+
+    // LatencyPlugin doesn't delay stdio messages that already have a response
+    private static string? LatencyBeforeStdioMocks(IReadOnlyList<PluginInfo> plugins, int position)
+    {
+        var plugin = plugins[position];
+        if (plugin.Name != LatencyPluginName)
+        {
+            return null;
+        }
+        var mock = plugins.Take(position).FirstOrDefault(p => p.Name == MockStdioResponsePluginName);
+        return mock.Name is not null
+            ? $"{LatencyPluginName} comes after {Describe(mock, plugin)}. {LatencyPluginName} doesn't delay stdin messages that a plugin before it already answered, so mocked responses come back without latency. Move {LatencyPluginName} before {MockStdioResponsePluginName}.{GetIncludeOrderNote(mock, plugin)}"
             : null;
     }
 
