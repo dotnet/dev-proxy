@@ -43,6 +43,12 @@ internal static class SchemaNetworkPolicy
     internal const int MaxRedirects = 5;
     internal const string DevProxySchemasUrl = "https://raw.githubusercontent.com/dotnet/dev-proxy/";
 
+    /// <summary>
+    /// The URLs that a request was redirected to, in order, which the policy
+    /// records in the options of the request that its response belongs to.
+    /// </summary>
+    internal static readonly HttpRequestOptionsKey<IReadOnlyList<Uri>> RedirectsKey = new("DevProxy.SchemaRedirects");
+
     private static readonly object _clientLock = new();
     private static HttpClient? _client;
     private static IWebProxy? _proxy;
@@ -50,7 +56,19 @@ internal static class SchemaNetworkPolicy
     /// <summary>
     /// The domains that the config file trusts, in addition to Dev Proxy's own schemas.
     /// </summary>
-    internal static IReadOnlyList<string> TrustedDomains { get; set; } = [];
+    internal static IReadOnlyList<string> TrustedDomains
+    {
+        get;
+        set
+        {
+            // passes recorded with other trusted domains don't apply anymore
+            if (!field.SequenceEqual(value, StringComparer.OrdinalIgnoreCase))
+            {
+                Plugins.SchemaValidationCache.Invalidate();
+            }
+            field = value;
+        }
+    } = [];
 
     /// <summary>
     /// Domains that are trusted regardless of the config file, which tests use
@@ -239,6 +257,7 @@ internal static class SchemaNetworkPolicy
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var uri = request.RequestUri ?? throw new InvalidOperationException("Request URI is required");
+            var redirectUris = new List<Uri>();
             for (var redirects = 0; ; redirects++)
             {
                 if (GetBlockedReason(uri, trustedDomains ?? CurrentTrustedDomains ?? GetTrustedDomains(TrustedDomains)) is { } reason)
@@ -254,6 +273,7 @@ internal static class SchemaNetworkPolicy
                 {
                     _ = attempt.Headers.TryAddWithoutValidation(header.Key, header.Value);
                 }
+                attempt.Options.Set(RedirectsKey, redirectUris.ToArray());
 
                 var response = await base.SendAsync(attempt, cancellationToken).ConfigureAwait(false);
                 var status = (int)response.StatusCode;
@@ -270,6 +290,7 @@ internal static class SchemaNetworkPolicy
                     throw new HttpRequestException($"Schema URL '{request.RequestUri}' redirected more than {MaxRedirects} times");
                 }
                 uri = location.IsAbsoluteUri ? location : new Uri(uri, location);
+                redirectUris.Add(uri);
             }
         }
     }

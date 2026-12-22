@@ -52,6 +52,18 @@ public sealed class BaseLoaderSchemaValidationCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task ValidatesUnchangedFileAgainAfterSchemaUpdate()
+    {
+        var path = await WriteFileAsync("mocks.json", """{ "$schema": "{schema}", "name": "abc" }""");
+        _ = await LoadAsync(path);
+
+        SchemaValidationCache.Invalidate();
+        _ = await LoadAsync(path);
+
+        Assert.Equal(2, _logger.ValidationCount);
+    }
+
+    [Fact]
     public async Task ValidatesChangedFileAgainWithCachedSchema()
     {
         var path = await WriteFileAsync("mocks.json", """{ "$schema": "{schema}", "name": "abc" }""");

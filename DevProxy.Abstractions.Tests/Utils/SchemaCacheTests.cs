@@ -231,7 +231,7 @@ public sealed class SchemaCacheTests : IDisposable
 
         Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
         Assert.Equal(SchemaSource.Cached, result.Origin!.Source);
-        Assert.False(File.Exists(cache.GetEntryPath(_schemaUri, isPending: true)));
+        Assert.Empty(cache.GetPendingPaths(_schemaUri));
         Assert.Equal(RequireNameSchema, (await LoadWorkingCopyAsync(cache, client)).Contents);
     }
 
@@ -247,7 +247,7 @@ public sealed class SchemaCacheTests : IDisposable
         var result = await ValidateAsync(cache, client, checkForUpdates: true);
 
         Assert.Equal(SchemaValidationStatus.Valid, result.Status);
-        Assert.False(File.Exists(cache.GetEntryPath(_schemaUri, isPending: true)));
+        Assert.Empty(cache.GetPendingPaths(_schemaUri));
         Assert.Equal(AllowAnythingSchema, (await LoadWorkingCopyAsync(cache, client)).Contents);
     }
 
@@ -281,6 +281,176 @@ public sealed class SchemaCacheTests : IDisposable
 
         Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
         Assert.Contains(result.Errors, e => e.Contains("name", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task CommitsAndDiscardsOnlyTheParsedPendingCopy()
+    {
+        using var handler = new Handler(_ => Ok(RequireNameSchema, "\"v1\""));
+        using var client = new HttpClient(handler);
+        var cache = CreateCache();
+        var first = await LoadAsync(cache, client, checkForUpdates: false);
+        handler.Respond = _ => Ok(AllowAnythingSchema, "\"v2\"");
+        _now += TimeSpan.FromMinutes(1);
+        var second = await LoadAsync(cache, client, checkForUpdates: true);
+        Assert.NotEqual(first.PendingPath, second.PendingPath);
+
+        SchemaCache.Discard(_schemaUri, first, NullLogger.Instance);
+
+        Assert.Equal([second.PendingPath!], cache.GetPendingPaths(_schemaUri));
+        cache.Commit(_schemaUri, second, NullLogger.Instance);
+        Assert.Empty(cache.GetPendingPaths(_schemaUri));
+        Assert.Equal(AllowAnythingSchema, (await LoadWorkingCopyAsync(cache, client)).Contents);
+    }
+
+    [Fact]
+    public async Task DoesNotUseCachedSchemaRedirectedToDomainThatIsNoLongerTrusted()
+    {
+        var redirectedUri = new Uri($"https://other.example/{Guid.NewGuid():N}/schema.json");
+        using var handler = new Handler(request =>
+        {
+            if (request.RequestUri == _schemaUri)
+            {
+                var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+                redirect.Headers.Location = redirectedUri;
+                return redirect;
+            }
+            return Ok(RequireNameSchema, "\"v1\"");
+        });
+        using var client = new HttpClient(SchemaNetworkPolicy.CreatePolicyHandler(handler, ["*"]));
+        var cache = CreateCache();
+        Assert.Equal(SchemaValidationStatus.Invalid, (await ValidateAsync(cache, client)).Status);
+
+        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync("{}", _schemaUri.AbsoluteUri, client, NullLogger.Instance,
+            null, "0.0.0", TimeSpan.FromSeconds(5), CancellationToken.None, schemaCache: cache, trustedDomains: ["example.com"]);
+
+        Assert.Equal(SchemaValidationStatus.SchemaNotTrusted, result.Status);
+        Assert.Contains(result.Errors, e => e.Contains("other.example", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task DownloadsSchemaAgainWhenRedirectedToAnotherUrl()
+    {
+        var firstTarget = new Uri(_schemaUri, "v1/schema.json");
+        var secondTarget = new Uri(_schemaUri, "v2/schema.json");
+        var target = firstTarget;
+        using var handler = new Handler(request =>
+        {
+            if (request.RequestUri == _schemaUri)
+            {
+                var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+                redirect.Headers.Location = target;
+                return redirect;
+            }
+            // both servers use the same ETag
+            return request.Headers.IfNoneMatch.Count > 0
+                ? new HttpResponseMessage(HttpStatusCode.NotModified)
+                : Ok(request.RequestUri == firstTarget ? RequireNameSchema : AllowAnythingSchema, "\"v1\"");
+        });
+        using var client = new HttpClient(SchemaNetworkPolicy.CreatePolicyHandler(handler, ["*"]));
+        var cache = CreateCache();
+        _ = await LoadAsync(cache, client, checkForUpdates: false);
+        target = secondTarget;
+
+        var document = await LoadAsync(cache, client, checkForUpdates: true);
+
+        Assert.Equal(SchemaSource.Downloaded, document.Source);
+        Assert.Equal(secondTarget, document.Uri);
+        Assert.Equal(AllowAnythingSchema, document.Contents);
+    }
+
+    [Fact]
+    public async Task IgnoresUnusedReferenceThatIsNotJson()
+    {
+        var extensionUri = new Uri(_schemaUri, "extension.json");
+        using var handler = new Handler(request => request.RequestUri == extensionUri
+            ? Ok("<html>Not found</html>", "\"v1\"")
+            : Ok($$"""{ "type": "object", "required": ["name"], "x-editor": { "$ref": "{{extensionUri}}" } }""", "\"v1\""));
+        using var client = new HttpClient(handler);
+        var cache = CreateCache();
+
+        var result = await ValidateAsync(cache, client);
+
+        Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
+        Assert.Empty(cache.GetPendingPaths(extensionUri));
+        Assert.False(File.Exists(cache.GetEntryPath(extensionUri)));
+    }
+
+    [Fact]
+    public async Task ResolvesRelativeIdOfRedirectedReferenceAgainstItsUrl()
+    {
+        var pluginUri = new Uri(_schemaUri, "latest/plugin.json");
+        var redirectedUri = new Uri(_schemaUri, "v4/plugin.json");
+        var definitionsUri = new Uri(_schemaUri, "v4/defs/definitions.json");
+        using var handler = new Handler(request =>
+        {
+            if (request.RequestUri == pluginUri)
+            {
+                var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+                redirect.Headers.Location = redirectedUri;
+                return redirect;
+            }
+            if (request.RequestUri == redirectedUri)
+            {
+                return Ok("""{ "$id": "defs/plugin.json", "$ref": "definitions.json" }""", "\"v1\"");
+            }
+            if (request.RequestUri == definitionsUri)
+            {
+                return Ok(RequireNameSchema, "\"v1\"");
+            }
+            return request.RequestUri == _schemaUri
+                ? Ok($$"""{ "properties": { "config": { "$ref": "{{pluginUri}}" } } }""", "\"v1\"")
+                : new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        using var client = new HttpClient(SchemaNetworkPolicy.CreatePolicyHandler(handler, ["*"]));
+
+        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync("""{ "config": {} }""", _schemaUri.AbsoluteUri, client, NullLogger.Instance,
+            null, "0.0.0", TimeSpan.FromSeconds(5), CancellationToken.None, schemaCache: CreateCache());
+
+        Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
+        Assert.Contains(result.Errors, e => e.Contains("name", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ResolvesReferencesRelativeToDraft4Id()
+    {
+        var definitionsUri = new Uri(_schemaUri, "defs/definitions.json");
+        using var handler = new Handler(request =>
+        {
+            if (request.RequestUri == definitionsUri)
+            {
+                return Ok(RequireNameSchema, "\"v1\"");
+            }
+            return request.RequestUri == _schemaUri
+                ? Ok($$"""
+                    {
+                      "$schema": "http://json-schema.org/draft-04/schema#",
+                      "properties": { "config": { "id": "{{new Uri(_schemaUri, "defs/config.json")}}", "allOf": [{ "$ref": "definitions.json" }] } }
+                    }
+                    """, "\"v1\"")
+                : new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        using var client = new HttpClient(handler);
+
+        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync("""{ "config": {} }""", _schemaUri.AbsoluteUri, client, NullLogger.Instance,
+            null, "0.0.0", TimeSpan.FromSeconds(5), CancellationToken.None, schemaCache: CreateCache());
+
+        Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
+        Assert.Contains(result.Errors, e => e.Contains("name", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task DoesNotLetDownloadedSchemaReferenceLocalFiles()
+    {
+        var localSchema = Path.Combine(_tempDir, "local.schema.json");
+        await File.WriteAllTextAsync(localSchema, RequireNameSchema);
+        using var handler = new Handler(_ => Ok($$"""{ "$ref": "{{new Uri(localSchema).AbsoluteUri}}" }""", "\"v1\""));
+        using var client = new HttpClient(handler);
+
+        var result = await ValidateAsync(CreateCache(), client);
+
+        Assert.Equal(SchemaValidationStatus.SchemaNotTrusted, result.Status);
+        Assert.Contains(result.Errors, e => e.Contains("Only local schemas can reference local files", StringComparison.Ordinal));
     }
 
     [Fact]

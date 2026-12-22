@@ -15,19 +15,29 @@ internal enum SchemaSource
 {
     Downloaded,
     Cached,
-    Installed
+    Installed,
+    /// <summary>A schema file on the local machine, which is used as-is, without caching.</summary>
+    Local
 }
 
 /// <summary>
 /// A schema document and where it came from. <see cref="Uri"/> is the URL
 /// from which it was retrieved, after redirects, which is the base URL of its
-/// references. <see cref="Date"/> is when the copy was last confirmed to match
-/// the published schema. <see cref="IsPending"/> is true for a downloaded copy
-/// that replaces the last working copy only after it's used successfully.
+/// references. <see cref="Redirects"/> are the URLs that the request was
+/// redirected to, which must be trusted to use the document. <see cref="Date"/>
+/// is when the copy was last confirmed to match the published schema.
 /// </summary>
 internal sealed record SchemaDocument(Uri Uri, string Contents, SchemaSource Source, DateTimeOffset? Date)
 {
-    internal bool IsPending { get; init; }
+    internal IReadOnlyList<Uri> Redirects { get; init; } = [];
+
+    /// <summary>
+    /// The cache file of a downloaded copy that replaces the last working copy
+    /// only after it's used successfully, or null for the working copy.
+    /// </summary>
+    internal string? PendingPath { get; init; }
+
+    internal bool IsPending => PendingPath is not null;
 }
 
 internal enum SchemaCacheMode
@@ -47,10 +57,10 @@ internal enum SchemaCacheMode
 /// checks for updates first, with a short timeout, and uses the cached copy
 /// if the check fails. Entries are written to a temporary file and renamed,
 /// so that Dev Proxy instances that run at the same time don't read partial files.
-/// A downloaded schema is stored as pending and replaces the last working copy
-/// only when it and the schemas it references are parsed successfully
-/// (<see cref="Commit"/>), so that a broken update, like a maintenance
-/// page, doesn't replace a schema that works.
+/// A downloaded schema is stored as a pending copy, in a file specific to its
+/// contents, and replaces the last working copy only when it and the schemas
+/// it references are parsed successfully (<see cref="Commit"/>), so that a
+/// broken update, like a maintenance page, doesn't replace a schema that works.
 /// </summary>
 internal sealed class SchemaCache(string folder)
 {
@@ -78,31 +88,30 @@ internal sealed class SchemaCache(string folder)
 
     /// <summary>
     /// Loads a schema from the cache, or downloads and caches it if it isn't cached.
-    /// A pending copy is used before the last working copy.
+    /// The latest pending copy is used before the last working copy.
     /// </summary>
     /// <exception cref="InvalidDataException">The schema is longer than <paramref name="maxLength"/> characters,
     /// or <paramref name="mode"/> is <see cref="SchemaCacheMode.WorkingCopyOnly"/> and there's no working copy.</exception>
     internal async Task<SchemaDocument> LoadAsync(Uri uri, HttpClient httpClient, int maxLength, SchemaCacheMode mode, ILogger logger, CancellationToken cancellationToken)
     {
-        var workingCopy = await ReadAsync(uri, isPending: false, logger, cancellationToken);
+        var workingCopy = await ReadAsync(uri, GetEntryPath(uri), logger, cancellationToken);
         if (mode == SchemaCacheMode.WorkingCopyOnly)
         {
             return workingCopy is null
                 ? throw new InvalidDataException($"Schema {uri} doesn't have a working copy")
-                : CreateDocument(uri, workingCopy, SchemaSource.Cached, workingCopy.CheckedAt, maxLength, isPending: false);
+                : CreateDocument(uri, workingCopy, SchemaSource.Cached, workingCopy.CheckedAt, maxLength, pendingPath: null);
         }
 
-        var pendingCopy = await ReadAsync(uri, isPending: true, logger, cancellationToken);
-        var entry = pendingCopy ?? workingCopy;
-        var isPending = pendingCopy is not null;
+        var pendingCopy = await ReadLatestPendingAsync(uri, logger, cancellationToken);
+        var entry = pendingCopy?.Entry ?? workingCopy;
+        var pendingPath = pendingCopy?.Path;
         if (entry is null)
         {
             logger.LogDebug("Downloading schema {SchemaUrl}", uri);
             var response = await DownloadAsync(httpClient, uri, null, maxLength, cancellationToken);
             var now = Now();
-            var downloaded = new CacheEntry(uri.AbsoluteUri, response.ETag, response.Contents!, now, now) { RetrievedFrom = response.Uri.AbsoluteUri };
-            await WriteAsync(downloaded, isPending: true, logger);
-            return CreateDocument(uri, downloaded, SchemaSource.Downloaded, now, maxLength, isPending: true);
+            var downloaded = new CacheEntry(uri.AbsoluteUri, response.ETag, response.Contents!, now, now) { RedirectedTo = GetUrls(response.Redirects) };
+            return CreateDocument(uri, downloaded, SchemaSource.Downloaded, now, maxLength, await WriteAsync(downloaded, isPending: true, logger));
         }
 
         if (entry.Contents.Length > maxLength)
@@ -116,44 +125,39 @@ internal sealed class SchemaCache(string folder)
             timeoutCts.CancelAfter(UpdateCheckTimeout);
             try
             {
-                return await CheckForUpdateAsync(uri, entry, isPending, httpClient, maxLength, logger, timeoutCts.Token);
+                return await CheckForUpdateAsync(uri, entry, pendingPath, httpClient, maxLength, logger, timeoutCts.Token);
             }
             catch (Exception ex) when (ex is not SchemaNotTrustedException && !cancellationToken.IsCancellationRequested)
             {
                 logger.LogDebug("Couldn't check schema {SchemaUrl} for updates ({ErrorMessage}). Using the copy cached on {CachedDate:u}", uri, ex.Message, entry.CheckedAt);
-                return CreateDocument(uri, entry, SchemaSource.Cached, entry.CheckedAt, maxLength, isPending);
+                return CreateDocument(uri, entry, SchemaSource.Cached, entry.CheckedAt, maxLength, pendingPath);
             }
         }
 
-        ScheduleBackgroundCheck(uri, entry, isPending, httpClient, maxLength, logger);
+        ScheduleBackgroundCheck(uri, entry, pendingPath, httpClient, maxLength, logger);
         logger.LogDebug("Using schema {SchemaUrl} cached on {CachedDate:u}", uri, entry.CheckedAt);
-        return CreateDocument(uri, entry, SchemaSource.Cached, entry.CheckedAt, maxLength, isPending);
+        return CreateDocument(uri, entry, SchemaSource.Cached, entry.CheckedAt, maxLength, pendingPath);
     }
 
     /// <summary>
-    /// Replaces the working copy of the schema with its pending copy, after
-    /// the pending copy was used successfully.
+    /// Replaces the working copy of the schema at <paramref name="uri"/> with
+    /// the pending copy <paramref name="document"/>, after it was used
+    /// successfully, and removes the pending copies that are older than it.
     /// </summary>
-    internal void Commit(Uri uri, ILogger logger) => MovePendingCopy(uri, discard: false, logger);
-
-    /// <summary>
-    /// Removes the pending copy of the schema, after it couldn't be used, so
-    /// that the working copy is used instead.
-    /// </summary>
-    internal void Discard(Uri uri, ILogger logger) => MovePendingCopy(uri, discard: true, logger);
-
-    private void MovePendingCopy(Uri uri, bool discard, ILogger logger)
+    internal void Commit(Uri uri, SchemaDocument document, ILogger logger)
     {
-        var pendingPath = GetEntryPath(uri, isPending: true);
+        if (document.PendingPath is not { } pendingPath)
+        {
+            return;
+        }
+
         try
         {
-            if (discard)
+            var committedAt = File.GetLastWriteTimeUtc(pendingPath);
+            File.Move(pendingPath, GetEntryPath(uri), overwrite: true);
+            foreach (var olderPath in GetPendingPaths(uri).Where(path => File.GetLastWriteTimeUtc(path) <= committedAt))
             {
-                File.Delete(pendingPath);
-            }
-            else
-            {
-                File.Move(pendingPath, GetEntryPath(uri), overwrite: true);
+                File.Delete(olderPath);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -163,20 +167,51 @@ internal sealed class SchemaCache(string folder)
         }
     }
 
-    private static SchemaDocument CreateDocument(Uri uri, CacheEntry entry, SchemaSource source, DateTimeOffset date, int maxLength, bool isPending) =>
-        entry.Contents.Length > maxLength
-            ? throw new InvalidDataException($"Schema {uri} is larger than {maxLength} characters")
-            : new(entry.RetrievedFrom is not null && Uri.TryCreate(entry.RetrievedFrom, UriKind.Absolute, out var retrievedFrom) ? retrievedFrom : uri, entry.Contents, source, date)
-            {
-                IsPending = isPending
-            };
+    /// <summary>
+    /// Removes the pending copy <paramref name="document"/> after it couldn't
+    /// be used, so that the working copy is used instead.
+    /// </summary>
+    internal static void Discard(Uri uri, SchemaDocument document, ILogger logger)
+    {
+        if (document.PendingPath is not { } pendingPath)
+        {
+            return;
+        }
+
+        try
+        {
+            File.Delete(pendingPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogDebug(ex, "Couldn't remove cached schema {SchemaUrl}", uri);
+        }
+    }
+
+    private static SchemaDocument CreateDocument(Uri uri, CacheEntry entry, SchemaSource source, DateTimeOffset date, int maxLength, string? pendingPath)
+    {
+        if (entry.Contents.Length > maxLength)
+        {
+            throw new InvalidDataException($"Schema {uri} is larger than {maxLength} characters");
+        }
+
+        var redirects = (entry.RedirectedTo ?? [])
+            .Select(url => Uri.TryCreate(url, UriKind.Absolute, out var redirect) ? redirect : null)
+            .OfType<Uri>()
+            .ToArray();
+        return new(redirects.Length > 0 ? redirects[^1] : uri, entry.Contents, source, date)
+        {
+            Redirects = redirects,
+            PendingPath = pendingPath
+        };
+    }
 
     /// <summary>
     /// Waits until the background checks that are running complete.
     /// </summary>
     internal Task WhenBackgroundChecksCompleteAsync() => Task.WhenAll(_backgroundChecks.Values);
 
-    private void ScheduleBackgroundCheck(Uri uri, CacheEntry entry, bool isPending, HttpClient httpClient, int maxLength, ILogger logger)
+    private void ScheduleBackgroundCheck(Uri uri, CacheEntry entry, string? pendingPath, HttpClient httpClient, int maxLength, ILogger logger)
     {
         var now = Now();
         // skip checks if one ran recently, including one that failed, for
@@ -199,7 +234,7 @@ internal sealed class SchemaCache(string folder)
             try
             {
                 using var timeoutCts = new CancellationTokenSource(_backgroundCheckTimeout);
-                var document = await CheckForUpdateAsync(uri, entry, isPending, httpClient, maxLength, logger, timeoutCts.Token);
+                var document = await CheckForUpdateAsync(uri, entry, pendingPath, httpClient, maxLength, logger, timeoutCts.Token);
                 if (document.Source == SchemaSource.Downloaded)
                 {
                     SchemaUpdated?.Invoke(this, EventArgs.Empty);
@@ -218,28 +253,39 @@ internal sealed class SchemaCache(string folder)
     }
 
     /// <returns>The updated schema, which is pending, or the cached schema if it didn't change.</returns>
-    private async Task<SchemaDocument> CheckForUpdateAsync(Uri uri, CacheEntry entry, bool isPending, HttpClient httpClient, int maxLength, ILogger logger, CancellationToken cancellationToken)
+    private async Task<SchemaDocument> CheckForUpdateAsync(Uri uri, CacheEntry entry, string? pendingPath, HttpClient httpClient, int maxLength, ILogger logger, CancellationToken cancellationToken)
     {
         logger.LogDebug("Checking schema {SchemaUrl} for updates", uri);
+        var retrievedFrom = entry.RedirectedTo is [.., var lastRedirect] ? lastRedirect : entry.Url;
         var response = await DownloadAsync(httpClient, uri, entry.ETag, maxLength, cancellationToken);
-        var now = Now();
-        if (response.Contents is null || response.Contents == entry.Contents)
+        if (response.Contents is null && response.Uri.AbsoluteUri != retrievedFrom)
         {
-            var checkedEntry = entry with { CheckedAt = now, ETag = response.ETag ?? entry.ETag };
-            await WriteAsync(checkedEntry, isPending, logger);
-            return CreateDocument(uri, checkedEntry, SchemaSource.Cached, now, maxLength, isPending);
+            // the ETag is of the schema at the URL that the request was redirected to before
+            response = await DownloadAsync(httpClient, uri, null, maxLength, cancellationToken);
+        }
+
+        var now = Now();
+        if (response.Contents is null ||
+            (response.Contents == entry.Contents && response.Uri.AbsoluteUri == retrievedFrom))
+        {
+            var checkedEntry = entry with { CheckedAt = now, ETag = response.ETag ?? entry.ETag, RedirectedTo = GetUrls(response.Redirects) };
+            _ = await WriteAsync(checkedEntry, pendingPath is not null, logger);
+            return CreateDocument(uri, checkedEntry, SchemaSource.Cached, now, maxLength, pendingPath);
         }
 
         logger.LogDebug("Downloaded updated schema {SchemaUrl}", uri);
-        var updated = new CacheEntry(uri.AbsoluteUri, response.ETag, response.Contents, now, now) { RetrievedFrom = response.Uri.AbsoluteUri };
-        await WriteAsync(updated, isPending: true, logger);
-        return CreateDocument(uri, updated, SchemaSource.Downloaded, now, maxLength, isPending: true);
+        var updated = new CacheEntry(uri.AbsoluteUri, response.ETag, response.Contents, now, now) { RedirectedTo = GetUrls(response.Redirects) };
+        return CreateDocument(uri, updated, SchemaSource.Downloaded, now, maxLength, await WriteAsync(updated, isPending: true, logger));
     }
 
+    private static List<string>? GetUrls(IReadOnlyList<Uri> uris) =>
+        uris.Count == 0 ? null : [.. uris.Select(uri => uri.AbsoluteUri)];
+
     /// <returns>The schema, or null contents if the server reports that the cached copy
-    /// is current, and the URL from which it was retrieved, after redirects.</returns>
+    /// is current, the URL from which it was retrieved, after redirects, and the URLs
+    /// that the request was redirected to.</returns>
     /// <exception cref="InvalidDataException">The schema is longer than <paramref name="maxLength"/> characters.</exception>
-    internal static async Task<(string? Contents, string? ETag, Uri Uri)> DownloadAsync(HttpClient httpClient, Uri uri, string? etag, int maxLength, CancellationToken cancellationToken)
+    internal static async Task<(string? Contents, string? ETag, Uri Uri, IReadOnlyList<Uri> Redirects)> DownloadAsync(HttpClient httpClient, Uri uri, string? etag, int maxLength, CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         if (etag is not null)
@@ -250,9 +296,13 @@ internal sealed class SchemaCache(string folder)
         using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         var responseETag = response.Headers.ETag?.ToString();
         var retrievedFrom = response.RequestMessage?.RequestUri is { IsAbsoluteUri: true } finalUri ? finalUri : uri;
+        // the policy's client records the redirects. Other clients only report where they ended up
+        IReadOnlyList<Uri> redirects = response.RequestMessage?.Options.TryGetValue(SchemaNetworkPolicy.RedirectsKey, out var recordedRedirects) == true
+            ? recordedRedirects
+            : retrievedFrom == uri ? [] : [retrievedFrom];
         if (etag is not null && response.StatusCode == HttpStatusCode.NotModified)
         {
-            return (null, responseETag, retrievedFrom);
+            return (null, responseETag, retrievedFrom, redirects);
         }
 
         _ = response.EnsureSuccessStatusCode();
@@ -276,7 +326,7 @@ internal sealed class SchemaCache(string folder)
             }
             _ = contents.Append(buffer, 0, read);
         }
-        return (contents.ToString(), responseETag, retrievedFrom);
+        return (contents.ToString(), responseETag, retrievedFrom, redirects);
     }
 
     private static Encoding GetEncoding(string? charset)
@@ -294,12 +344,44 @@ internal sealed class SchemaCache(string folder)
         return Encoding.UTF8;
     }
 
-    internal string GetEntryPath(Uri uri, bool isPending = false) =>
-        Path.Combine(Folder, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(uri.AbsoluteUri))) + (isPending ? ".pending.json" : ".json"));
+    private static string GetHash(string value) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 
-    private async Task<CacheEntry?> ReadAsync(Uri uri, bool isPending, ILogger logger, CancellationToken cancellationToken)
+    internal string GetEntryPath(Uri uri) => Path.Combine(Folder, GetHash(uri.AbsoluteUri) + ".json");
+
+    // specific to the contents and where they came from, so that committing or
+    // discarding a pending copy doesn't affect another one
+    private string GetPendingPath(CacheEntry entry) =>
+        Path.Combine(Folder, $"{GetHash(entry.Url)}.pending.{GetHash($"{entry.Contents}\n{string.Join('\n', entry.RedirectedTo ?? [])}")[..16]}.json");
+
+    internal IEnumerable<string> GetPendingPaths(Uri uri)
     {
-        var path = GetEntryPath(uri, isPending);
+        try
+        {
+            return Directory.GetFiles(Folder, $"{GetHash(uri.AbsoluteUri)}.pending.*.json");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
+
+    private async Task<(CacheEntry Entry, string Path)?> ReadLatestPendingAsync(Uri uri, ILogger logger, CancellationToken cancellationToken)
+    {
+        (CacheEntry Entry, string Path)? latest = null;
+        foreach (var path in GetPendingPaths(uri))
+        {
+            if (await ReadAsync(uri, path, logger, cancellationToken) is { } entry &&
+                (latest is null || entry.DownloadedAt > latest.Value.Entry.DownloadedAt))
+            {
+                latest = (entry, path);
+            }
+        }
+        return latest;
+    }
+
+    private static async Task<CacheEntry?> ReadAsync(Uri uri, string path, ILogger logger, CancellationToken cancellationToken)
+    {
         try
         {
             await using var stream = File.OpenRead(path);
@@ -322,9 +404,10 @@ internal sealed class SchemaCache(string folder)
         }
     }
 
-    private async Task WriteAsync(CacheEntry entry, bool isPending, ILogger logger)
+    /// <returns>The path of the entry, which is written even if it couldn't be cached.</returns>
+    private async Task<string> WriteAsync(CacheEntry entry, bool isPending, ILogger logger)
     {
-        var path = GetEntryPath(new(entry.Url), isPending);
+        var path = isPending ? GetPendingPath(entry) : GetEntryPath(new(entry.Url));
         var tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
         try
         {
@@ -347,11 +430,12 @@ internal sealed class SchemaCache(string folder)
             {
             }
         }
+        return path;
     }
 
     internal sealed record CacheEntry(string Url, string? ETag, string Contents, DateTimeOffset DownloadedAt, DateTimeOffset CheckedAt)
     {
-        // the URL after redirects, if it differs from Url
-        public string? RetrievedFrom { get; init; }
+        // the URLs that the request was redirected to, in order
+        public List<string>? RedirectedTo { get; init; }
     }
 }

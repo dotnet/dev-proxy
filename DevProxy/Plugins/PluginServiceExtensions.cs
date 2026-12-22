@@ -11,6 +11,7 @@ using DevProxy.Proxy;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 #pragma warning disable IDE0130
@@ -130,6 +131,8 @@ static class PluginServiceExtensions
         foreach (var pluginSource in pluginSources)
         {
             var sourceDirectory = pluginSource.ConfigFile is null ? configFileDirectory : Path.GetDirectoryName(pluginSource.ConfigFile)!;
+            JsonElement? rawConfig = null;
+            var rawConfigLoaded = false;
             for (var pluginIndex = 0; pluginIndex < pluginSource.PluginReferences.Count; pluginIndex++)
             {
                 var pluginRef = pluginSource.PluginReferences[pluginIndex];
@@ -150,14 +153,23 @@ static class PluginServiceExtensions
                 }
 
                 var configPath = hasInlineConfig ? PluginReference.GetInlineConfigPath(pluginSectionPath!) : pluginRef.ConfigSection;
-                // a value like "config": "fast" can't bind to the plugin's configuration
-                if (hasInlineConfig && !string.IsNullOrEmpty(sourceConfiguration.GetSection(configPath!).Value))
+                if (hasInlineConfig && !rawConfigLoaded)
+                {
+                    rawConfig = LoadRawConfig(pluginSource.ConfigFile ?? rootConfigFile, logger);
+                    rawConfigLoaded = true;
+                }
+                // a value like "config": "fast" or "config": [] can't bind to
+                // the plugin's configuration, which IConfiguration doesn't show
+                // for null or empty values, so check the value in the file
+                if (hasInlineConfig && (rawConfig is { } rawRoot && rawRoot.TryGetConfigurationSection(configPath!, out var rawInlineConfig)
+                    ? rawInlineConfig.ValueKind != JsonValueKind.Object
+                    : !string.IsNullOrEmpty(sourceConfiguration.GetSection(configPath!).Value)))
                 {
                     logger.LogError("The config of plugin {PluginName} must be an object. Fix it to load the plugin.", pluginRef.Name);
                     continue;
                 }
                 if (!hasInlineConfig && !string.IsNullOrEmpty(configPath) &&
-                    DevProxyCommand.IsProxyCommand &&
+                    (DevProxyCommand.IsProxyCommand || options.IsStdioMode) &&
                     !PluginReference.SectionExists(sourceConfiguration, configPath))
                 {
                     logger.LogWarning("Config section {ConfigSection} for plugin {PluginName} not found. The plugin will use its default configuration.", configPath, pluginRef.Name);
@@ -541,6 +553,30 @@ static class PluginServiceExtensions
             new Regex($"^{Regex.Escape(ProxyUtils.NormalizeWebSocketScheme(stringMatcher)).Replace("\\*", ".*", StringComparison.OrdinalIgnoreCase)}$", RegexOptions.Compiled | RegexOptions.IgnoreCase),
             exclude
         );
+    }
+
+    private static JsonElement? LoadRawConfig(string? configFile, ILogger logger)
+    {
+        if (string.IsNullOrEmpty(configFile))
+        {
+            return null;
+        }
+
+        try
+        {
+            var contents = File.ReadAllText(configFile);
+            if (ProxyYaml.IsYamlFile(configFile))
+            {
+                contents = ProxyYaml.ConvertConfigYamlToJson(contents);
+            }
+            using var document = JsonDocument.Parse(contents, ProxyUtils.JsonDocumentOptions);
+            return document.RootElement.Clone();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or YamlDotNet.Core.YamlException)
+        {
+            logger.LogDebug(ex, "Couldn't read config file {ConfigFile} to check inline plugin config", configFile);
+            return null;
+        }
     }
 
     private sealed record PluginSource(

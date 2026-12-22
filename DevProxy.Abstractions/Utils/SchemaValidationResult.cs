@@ -44,6 +44,19 @@ public sealed record SchemaValidationResult(SchemaValidationStatus Status, IEnum
     /// Which copy of the schema the document was validated against, or null if it wasn't validated.
     /// </summary>
     internal SchemaOrigin? Origin { get; init; }
+
+    /// <summary>
+    /// How long a pass can be reused: passes against an installed schema, which
+    /// doesn't change while Dev Proxy runs, until the document changes, and
+    /// passes against a downloaded schema until it's due for an update check.
+    /// Passes against a local schema file aren't reused, because the file can change.
+    /// </summary>
+    internal TimeSpan? PassLifetime => Origin?.Source switch
+    {
+        SchemaSource.Installed => null,
+        SchemaSource.Local => TimeSpan.Zero,
+        _ => SchemaCache.MinimumCheckInterval
+    };
 }
 
 /// <summary>

@@ -212,6 +212,7 @@ public abstract class BasePlugin<TConfiguration>(
                 Logger.LogDebug("No schema URL found in configuration file");
                 return (true, []);
             }
+            schemaUrl = ProxyUtils.ResolveSchemaUrl(schemaUrl, ProxyConfiguration.ConfigFile);
 
             var configSectionName = ConfigurationSection.Path;
             var cacheKey = SchemaValidationCache.CreateKey(ProxyConfiguration.ConfigFile, schemaUrl, configSectionName);
@@ -242,7 +243,7 @@ public abstract class BasePlugin<TConfiguration>(
             ProxyUtils.ValidateSchemaVersion(schemaUrl, Logger);
             var result = await ProxyUtils.ValidateConfigurationAgainstSchemaAsync(configSection.GetRawText(), schemaUrl, _httpClient, Logger, cancellationToken);
             // a pass without a schema isn't cached, so that the section is validated once the schema is available
-            SchemaValidationCache.SetResult(cacheKey, fileVersion, result.Status == SchemaValidationStatus.Valid);
+            SchemaValidationCache.SetResult(cacheKey, fileVersion, result.Status == SchemaValidationStatus.Valid, result.PassLifetime);
             if (result.Status == SchemaValidationStatus.SchemaUnavailable)
             {
                 if (Logger.IsEnabled(LogLevel.Warning))

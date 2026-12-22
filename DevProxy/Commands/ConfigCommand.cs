@@ -1305,7 +1305,7 @@ sealed partial class ConfigCommand : Command
         List<string> schemaErrors = [];
         if (!string.IsNullOrWhiteSpace(schemaUrl))
         {
-            var result = await schemas.ValidateAsync(configJson, schemaUrl, "$schema", source, cancellationToken);
+            var result = await schemas.ValidateAsync(configJson, schemaUrl, configFile, "$schema", source, cancellationToken);
             if (GetSkippedSchemaWarning(result) is { } skippedWarning)
             {
                 warnings.Add(new("$schema", skippedWarning));
@@ -1315,7 +1315,7 @@ sealed partial class ConfigCommand : Command
                 schemaErrors.AddRange(result.Errors);
             }
 
-            ValidateSchemaVersion(schemaUrl, logger, warnings);
+            ValidateSchemaVersion(ProxyUtils.ResolveSchemaUrl(schemaUrl, configFile), logger, warnings);
         }
         else if (schemaProp.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null or JsonValueKind.String)
         {
@@ -1356,7 +1356,7 @@ sealed partial class ConfigCommand : Command
         if (pluginEntries is not null)
         {
             inlineConfigErrors = await ValidatePluginSettingsAsync(
-                rootElement, configuration, pluginEntries, pluginTypes, urlPatterns.Count > 0, validateSchemas, schemas, errors, warnings, source, cancellationToken);
+                rootElement, configuration, pluginEntries, pluginTypes, urlPatterns.Count > 0, validateSchemas, schemas, errors, warnings, configFile, source, cancellationToken);
         }
 
         // Skip the config schema's errors in inline plugin config that were
@@ -1619,6 +1619,7 @@ sealed partial class ConfigCommand : Command
         SchemaValidator schemas,
         List<ValidationMessage> errors,
         List<ValidationMessage> warnings,
+        string configFile,
         string? source,
         CancellationToken cancellationToken)
     {
@@ -1707,7 +1708,7 @@ sealed partial class ConfigCommand : Command
             }
             try
             {
-                var result = await schemas.ValidateAsync(configSection.GetRawText(), sectionSchemaUrl, messagePath, source, cancellationToken);
+                var result = await schemas.ValidateAsync(configSection.GetRawText(), sectionSchemaUrl, configFile, messagePath, source, cancellationToken);
                 if (GetSkippedSchemaWarning(result) is { } skippedWarning)
                 {
                     warnings.Add(new($"{messagePath}.$schema", skippedWarning));
@@ -1966,7 +1967,7 @@ sealed partial class ConfigCommand : Command
     /// <param name="Path">The validated part of the config file: <c>$schema</c> for the config file, otherwise the plugin's configuration.</param>
     /// <param name="Source">The included config file, or null for the root config file.</param>
     /// <param name="Status"><c>validated</c>, <c>skipped</c> when the schema couldn't be retrieved, or <c>untrusted</c> when the domain of the schema, or of a schema it references, isn't trusted.</param>
-    /// <param name="Copy">The copy of the schema that was used: <c>downloaded</c>, <c>cached</c> or <c>installed</c>.</param>
+    /// <param name="Copy">The copy of the schema that was used: <c>downloaded</c>, <c>cached</c>, <c>installed</c>, or <c>local</c> for a schema file on the machine.</param>
     /// <param name="Date">When the copy was last confirmed to match the published schema, or for an installed copy, when it was installed.</param>
     /// <param name="Reason">Why the validation was skipped.</param>
     internal sealed record SchemaCheck(string Path, string? Source, string Url, string Status, string? Copy, DateTimeOffset? Date, string? Reason);
@@ -1984,8 +1985,10 @@ sealed partial class ConfigCommand : Command
 
         public void TrustDomains(IEnumerable<string> domains) => _trustedDomains.AddRange(domains);
 
-        public async Task<SchemaValidationResult> ValidateAsync(string json, string schemaUrl, string path, string? source, CancellationToken cancellationToken)
+        /// <param name="configFile">The file that references the schema, against which a relative schema path is resolved.</param>
+        public async Task<SchemaValidationResult> ValidateAsync(string json, string schemaUrl, string configFile, string path, string? source, CancellationToken cancellationToken)
         {
+            schemaUrl = ProxyUtils.ResolveSchemaUrl(schemaUrl, configFile);
             var result = await ProxyUtils.ValidateConfigurationAgainstSchemaAsync(
                 json, schemaUrl, httpClient, logger, checkSchemasForUpdates: true, SchemaNetworkPolicy.GetTrustedDomains(_trustedDomains), cancellationToken);
             var (status, reason) = result.Status switch

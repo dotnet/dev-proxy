@@ -109,7 +109,8 @@ public static class ProxyYaml
         {
             YamlMappingNode mappingNode => ConvertMappingNode(mappingNode, mergeRecursively),
             YamlSequenceNode sequenceNode => ConvertSequenceNode(sequenceNode, mergeRecursively),
-            YamlScalarNode scalarNode => ConvertScalarNode(scalarNode),
+            // the YAML configuration provider also reads y and n as booleans
+            YamlScalarNode scalarNode => ConvertScalarNode(scalarNode, isConfig: mergeRecursively),
             _ => null
         };
     }
@@ -224,7 +225,7 @@ public static class ProxyYaml
         return result;
     }
 
-    private static object? ConvertScalarNode(YamlScalarNode scalarNode)
+    private static object? ConvertScalarNode(YamlScalarNode scalarNode, bool isConfig)
     {
         var value = scalarNode.Value;
         
@@ -247,11 +248,11 @@ public static class ProxyYaml
         }
 
         // Check for boolean values (YAML 1.1 spec - commonly used)
-        if (IsTrueValue(value))
+        if (IsTrueValue(value) || (isConfig && value.Equals("y", StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }
-        if (IsFalseValue(value))
+        if (IsFalseValue(value) || (isConfig && value.Equals("n", StringComparison.OrdinalIgnoreCase)))
         {
             return false;
         }

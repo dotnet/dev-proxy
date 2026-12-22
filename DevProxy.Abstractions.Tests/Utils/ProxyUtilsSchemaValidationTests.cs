@@ -302,6 +302,7 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
         var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync("{}", UniqueSchemaUrl("4.0.0"), httpClient, NullLogger.Instance, _schemasFolder, CurrentVersion, TimeSpan.FromSeconds(5), CancellationToken.None);
 
         Assert.Equal(SchemaValidationStatus.SchemaUnavailable, result.Status);
+        Assert.Contains(result.Errors, e => e.Contains($"larger than {ProxyUtils.MaxSchemasLength} characters", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -337,11 +338,11 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
     private static Task<HttpResponseMessage> Ok(string content) =>
         Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(content) });
 
-    // content without a Content-Length header, which must be read to find its length
+    // a valid schema without a Content-Length header, which must be read to find its length
     private sealed class UnknownLengthContent(int length) : HttpContent
     {
         protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
-            stream.WriteAsync(Encoding.UTF8.GetBytes(new string(' ', length))).AsTask();
+            stream.WriteAsync(Encoding.UTF8.GetBytes($$"""{ "description": "{{new string('x', length)}}" }""")).AsTask();
 
         protected override bool TryComputeLength(out long length)
         {

@@ -3,6 +3,7 @@
 // See the LICENSE file in the project root for more information.
 
 using System.Globalization;
+using System.Text.Json.Nodes;
 
 #pragma warning disable IDE0130
 namespace System.Text.Json;
@@ -52,42 +53,146 @@ public static partial class JsonExtensions
     /// <summary>
     /// Resolves a configuration path, like <c>mySection</c> or
     /// <c>plugins:0:config</c>, using the same semantics as IConfiguration:
-    /// case-insensitive keys, ':' as the path separator (including literal
-    /// keys that contain ':') and numeric array indices.
+    /// case-insensitive keys, ':' as the path separator, including in keys
+    /// like <c>"plugins:0:config:minMs"</c>, and numeric array indices. Like
+    /// IConfiguration, the section combines all keys that resolve to the path
+    /// or to paths below it, and later keys override earlier ones. Values keep
+    /// their JSON types.
     /// </summary>
     public static bool TryGetConfigurationSection(this JsonElement element, string path, out JsonElement section)
     {
         ArgumentNullException.ThrowIfNull(path);
-        return TryGetConfigurationSection(element, path.Split(':'), 0, out section);
+
+        JsonNode? merged = null;
+        var found = false;
+        CollectSection(element, [], path.Split(':'), ref merged, ref found);
+        section = found ? JsonSerializer.SerializeToElement(merged) : default;
+        return found;
     }
 
-    private static bool TryGetConfigurationSection(JsonElement element, string[] segments, int start, out JsonElement section)
+    private static void CollectSection(JsonElement element, List<string> elementPath, string[] target, ref JsonNode? merged, ref bool found)
     {
-        if (start == segments.Length)
+        var compared = Math.Min(elementPath.Count, target.Length);
+        for (var i = 0; i < compared; i++)
         {
-            section = element;
-            return true;
-        }
-
-        for (var end = segments.Length; end > start; end--)
-        {
-            var key = string.Join(':', segments, start, end - start);
-            if (element.TryGetPropertyIgnoreCase(key, out var child) &&
-                TryGetConfigurationSection(child, segments, end, out section))
+            if (!string.Equals(elementPath[i], target[i], StringComparison.OrdinalIgnoreCase))
             {
-                return true;
+                return;
             }
         }
 
-        if (element.ValueKind == JsonValueKind.Array &&
-            int.TryParse(segments[start], NumberStyles.None, CultureInfo.InvariantCulture, out var index) &&
-            index < element.GetArrayLength() &&
-            TryGetConfigurationSection(element[index], segments, start + 1, out section))
+        if (elementPath.Count >= target.Length)
         {
-            return true;
+            // the section itself, or a value below it set by a key with ':'
+            merged = SetValue(merged, elementPath, target.Length, element);
+            found = true;
+            return;
         }
 
-        section = default;
-        return false;
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in element.EnumerateObject())
+            {
+                var childPath = new List<string>(elementPath);
+                childPath.AddRange(property.Name.Split(':'));
+                CollectSection(property.Value, childPath, target, ref merged, ref found);
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.Array)
+        {
+            var index = 0;
+            foreach (var item in element.EnumerateArray())
+            {
+                var childPath = new List<string>(elementPath) { index++.ToString(CultureInfo.InvariantCulture) };
+                CollectSection(item, childPath, target, ref merged, ref found);
+            }
+        }
+    }
+
+    private static JsonNode? SetValue(JsonNode? node, List<string> path, int start, JsonElement value)
+    {
+        if (start == path.Count)
+        {
+            return Merge(node, value);
+        }
+
+        var key = path[start];
+        if (node is JsonArray array &&
+            int.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var index) &&
+            index <= array.Count)
+        {
+            var child = SetValue(index < array.Count ? array[index] : null, path, start + 1, value);
+            if (index < array.Count)
+            {
+                ReplaceItem(array, index, child);
+            }
+            else
+            {
+                array.Add(child);
+            }
+            return array;
+        }
+
+        var obj = node as JsonObject ?? [];
+        var existingKey = obj.Select(property => property.Key).LastOrDefault(name => string.Equals(name, key, StringComparison.OrdinalIgnoreCase));
+        var updated = SetValue(existingKey is null ? null : obj[existingKey], path, start + 1, value);
+        obj[existingKey ?? key] = updated?.Parent is null ? updated : updated.DeepClone();
+        return obj;
+    }
+
+    // merges the value into the node like IConfiguration: objects and arrays
+    // combine their keys and indices, other values replace the node
+    private static JsonNode? Merge(JsonNode? node, JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.Object && node is JsonObject obj)
+        {
+            foreach (var property in value.EnumerateObject())
+            {
+                obj = (JsonObject)SetValue(obj, [.. property.Name.Split(':')], 0, property.Value)!;
+            }
+            return obj;
+        }
+
+        if (value.ValueKind == JsonValueKind.Array && node is JsonArray array)
+        {
+            var index = 0;
+            foreach (var item in value.EnumerateArray())
+            {
+                if (index < array.Count)
+                {
+                    ReplaceItem(array, index, Merge(array[index], item));
+                }
+                else
+                {
+                    array.Add(JsonNode.Parse(item.GetRawText()));
+                }
+                index++;
+            }
+            return array;
+        }
+
+        // an empty object or array doesn't remove the values that IConfiguration combines
+        if ((value.ValueKind == JsonValueKind.Object && node is JsonArray) ||
+            (value.ValueKind == JsonValueKind.Array && node is JsonObject))
+        {
+            if (value.EnumerateObjectOrArrayIsEmpty())
+            {
+                return node;
+            }
+        }
+
+        return JsonNode.Parse(value.GetRawText());
+    }
+
+    private static bool EnumerateObjectOrArrayIsEmpty(this JsonElement value) =>
+        value.ValueKind == JsonValueKind.Object ? !value.EnumerateObject().Any() : value.GetArrayLength() == 0;
+
+    private static void ReplaceItem(JsonArray array, int index, JsonNode? item)
+    {
+        if (ReferenceEquals(array[index], item))
+        {
+            return;
+        }
+        array[index] = item?.Parent is null ? item : item.DeepClone();
     }
 }

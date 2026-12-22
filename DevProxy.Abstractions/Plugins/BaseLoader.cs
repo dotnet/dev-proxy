@@ -131,6 +131,7 @@ public abstract class BaseLoader(HttpClient httpClient, ILogger logger, IProxyCo
             return true;
         }
 
+        schemaUrl = ProxyUtils.ResolveSchemaUrl(schemaUrl, FilePath);
         ProxyUtils.ValidateSchemaVersion(schemaUrl, Logger);
 
         var cacheKey = SchemaValidationCache.CreateKey(FilePath, schemaUrl);
@@ -146,7 +147,7 @@ public abstract class BaseLoader(HttpClient httpClient, ILogger logger, IProxyCo
         var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync(fileContents, schemaUrl, _httpClient, Logger, cancellationToken);
         fileContents.Position = 0;
         // a pass without a schema isn't cached, so that the file is validated once the schema is available
-        SchemaValidationCache.SetResult(cacheKey, fileVersion, result.Status == SchemaValidationStatus.Valid);
+        SchemaValidationCache.SetResult(cacheKey, fileVersion, result.Status == SchemaValidationStatus.Valid, result.PassLifetime);
 
         if (result.Status == SchemaValidationStatus.SchemaUnavailable)
         {

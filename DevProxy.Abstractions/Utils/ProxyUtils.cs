@@ -113,7 +113,11 @@ public static class ProxyUtils
         // convert enum values to camelCase
         JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase));
         // parse schemas again after a background check downloaded an update
-        SchemaCache.SchemaUpdated += (_, _) => _schemaCache.Clear();
+        SchemaCache.SchemaUpdated += (_, _) =>
+        {
+            _schemaCache.Clear();
+            Plugins.SchemaValidationCache.Invalidate();
+        };
     }
 
     /// <summary>
@@ -651,7 +655,9 @@ public static class ProxyUtils
         using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadlineCts.CancelAfter(_schemaLoadTimeout);
         // downloaded copies that replace the cached ones once the schema is parsed
-        List<Uri> pendingCopies = [];
+        List<(Uri Uri, SchemaDocument Document)> pendingCopies = [];
+        // schemas that use local files aren't reused, because the files can change
+        var usesLocalFiles = false;
         try
         {
             (JSchema Schema, SchemaOrigin Origin) result;
@@ -663,19 +669,22 @@ public static class ProxyUtils
             {
                 // for example, a maintenance page or a schema with a broken reference
                 logger.LogDebug(ex, "Couldn't use the updated copy of schema {SchemaUrl} or the schemas it references. Using the copies that worked before", schemaUrl);
-                foreach (var uri in pendingCopies)
+                foreach (var (uri, document) in pendingCopies)
                 {
-                    loadOptions.Cache!.Discard(uri, logger);
+                    SchemaCache.Discard(uri, document, logger);
                 }
                 pendingCopies.Clear();
                 result = await LoadAndParseAsync(SchemaCacheMode.WorkingCopyOnly, deadlineCts.Token);
             }
 
-            foreach (var uri in pendingCopies)
+            foreach (var (uri, document) in pendingCopies)
             {
-                loadOptions.Cache!.Commit(uri, logger);
+                loadOptions.Cache!.Commit(uri, document, logger);
             }
-            _schemaCache[cacheKey] = new(result.Schema, result.Origin, DateTimeOffset.UtcNow, loadOptions.CheckForUpdates);
+            if (!usesLocalFiles)
+            {
+                _schemaCache[cacheKey] = new(result.Schema, result.Origin, DateTimeOffset.UtcNow, loadOptions.CheckForUpdates);
+            }
             return result;
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && deadlineCts.IsCancellationRequested)
@@ -707,6 +716,26 @@ public static class ProxyUtils
                 return new(uri, await File.ReadAllTextAsync(installedSchemaPath, ct), SchemaSource.Installed, File.GetLastWriteTimeUtc(installedSchemaPath));
             }
 
+            // local schema files, like an extended schema that combines custom
+            // plugins, are trusted, because they're on the user's machine
+            if (uri.IsFile)
+            {
+                usesLocalFiles = true;
+                var path = uri.LocalPath;
+                // a character takes at most 4 bytes in UTF-8
+                if (new FileInfo(path).Length > maxLength * 4L)
+                {
+                    throw new InvalidDataException($"Schema {uri} is larger than {maxLength} characters");
+                }
+                var localContents = await File.ReadAllTextAsync(path, ct);
+                if (localContents.Length > maxLength)
+                {
+                    throw new InvalidDataException($"Schema {uri} is larger than {maxLength} characters");
+                }
+                logger.LogDebug("Using local schema {SchemaPath}", path);
+                return new(uri, localContents, SchemaSource.Local, File.GetLastWriteTimeUtc(path));
+            }
+
             // checked before using a cached copy too, so that the result doesn't
             // depend on what's cached
             if (SchemaNetworkPolicy.GetBlockedReason(uri, loadOptions.TrustedDomains) is { } blockedReason)
@@ -724,9 +753,24 @@ public static class ProxyUtils
             }
 
             var document = await loadOptions.Cache.LoadAsync(uri, client, maxLength, mode, logger, ct);
+            if (document.IsPending && !IsJson(document.Contents))
+            {
+                // for example, a maintenance page, which mustn't replace the copy that worked
+                logger.LogDebug("Updated copy of schema {SchemaUrl} isn't JSON. Using the copy that worked before", uri);
+                SchemaCache.Discard(uri, document, logger);
+                document = await loadOptions.Cache.LoadAsync(uri, client, maxLength, SchemaCacheMode.WorkingCopyOnly, logger, ct);
+            }
+            // a cached copy can come from redirects to domains that aren't trusted anymore
+            foreach (var redirect in document.Redirects)
+            {
+                if (SchemaNetworkPolicy.GetBlockedReason(redirect, loadOptions.TrustedDomains) is { } redirectBlockedReason)
+                {
+                    throw new SchemaNotTrustedException(redirectBlockedReason);
+                }
+            }
             if (document.IsPending)
             {
-                pendingCopies.Add(uri);
+                pendingCopies.Add((uri, document));
             }
             return document;
         }
@@ -765,6 +809,16 @@ public static class ProxyUtils
                     continue;
                 }
 
+                // a downloaded schema can't read files on the user's machine
+                if (referenceUri.IsFile && !schema.BaseUri.IsFile)
+                {
+                    if (isOptional)
+                    {
+                        continue;
+                    }
+                    throw new SchemaNotTrustedException($"Schema '{schema.BaseUri}' references the local file '{referenceUri}'. Only local schemas can reference local files");
+                }
+
                 if (++referencedSchemasCount > MaxReferencedSchemas)
                 {
                     throw new InvalidDataException($"Schema {schemaUrl} references more than {MaxReferencedSchemas} schemas");
@@ -775,6 +829,10 @@ public static class ProxyUtils
                 try
                 {
                     (retrievedFrom, contents) = await loadReferencedSchemaAsync(referenceUri, MaxSchemasLength - totalLength, cancellationToken);
+                    if (isOptional && !IsJson(contents))
+                    {
+                        continue;
+                    }
                 }
                 catch (Exception) when (isOptional && !cancellationToken.IsCancellationRequested)
                 {
@@ -799,20 +857,65 @@ public static class ProxyUtils
     // The validator resolves the references of a referenced schema relative to
     // the URL that references it. When the schema was retrieved from another
     // URL after a redirect, its references are relative to that URL instead,
-    // so declare it as the schema's base URL, unless the schema declares one.
+    // so declare it as the schema's base URL. A relative identifier that the
+    // schema declares is made absolute, because it's relative to that URL too.
     private static string SetBaseUri(string contents, Uri referenceUri, Uri retrievedFrom)
     {
         if (GetUriWithoutFragment(referenceUri) == GetUriWithoutFragment(retrievedFrom) ||
-            JToken.Parse(contents) is not JObject schema ||
-            schema.ContainsKey("$id") || schema.ContainsKey("id"))
+            JToken.Parse(contents) is not JObject schema)
         {
             return contents;
         }
 
-        // $id for draft 6 and later, id for draft 4
-        schema.AddFirst(new JProperty("id", retrievedFrom.AbsoluteUri));
-        schema.AddFirst(new JProperty("$id", retrievedFrom.AbsoluteUri));
-        return schema.ToString(Newtonsoft.Json.Formatting.None);
+        var idKeywords = GetIdKeywords(schema).Where(schema.ContainsKey).ToArray();
+        if (idKeywords.Length == 0)
+        {
+            // $id for draft 6 and later, id for draft 4
+            schema.AddFirst(new JProperty("id", retrievedFrom.AbsoluteUri));
+            schema.AddFirst(new JProperty("$id", retrievedFrom.AbsoluteUri));
+            return schema.ToString(Newtonsoft.Json.Formatting.None);
+        }
+
+        var changed = false;
+        foreach (var keyword in idKeywords)
+        {
+            if (schema[keyword] is JValue { Type: JTokenType.String } id &&
+                !Uri.TryCreate(id.Value<string>(), UriKind.Absolute, out _) &&
+                Uri.TryCreate(retrievedFrom, id.Value<string>(), out var absoluteId))
+            {
+                schema[keyword] = absoluteId.AbsoluteUri;
+                changed = true;
+            }
+        }
+        return changed ? schema.ToString(Newtonsoft.Json.Formatting.None) : contents;
+    }
+
+    private static bool IsJson(string contents)
+    {
+        try
+        {
+            _ = JToken.Parse(contents);
+            return true;
+        }
+        catch (Newtonsoft.Json.JsonException)
+        {
+            return false;
+        }
+    }
+
+    // The keywords that declare a schema's identifier, which is its base URL:
+    // id up to draft 4, $id from draft 6. If the schema doesn't declare its
+    // draft, $id is used, or id if there's no $id.
+    private static string[] GetIdKeywords(JToken schema)
+    {
+        var draft = schema is JObject root && root.TryGetValue("$schema", StringComparison.Ordinal, out var schemaToken) && schemaToken.Type == JTokenType.String
+            ? schemaToken.Value<string>() ?? string.Empty
+            : string.Empty;
+        if (draft.Contains("draft-03", StringComparison.Ordinal) || draft.Contains("draft-04", StringComparison.Ordinal))
+        {
+            return ["id"];
+        }
+        return draft.Length > 0 && draft.Contains("json-schema.org", StringComparison.Ordinal) ? ["$id"] : ["$id", "id"];
     }
 
     // Errors in subschemas that must all match, like the plugin schemas that the
@@ -859,18 +962,19 @@ public static class ProxyUtils
     private static SchemaReferences GetExternalSchemaReferences(Uri baseUri, string schemaContents)
     {
         var references = new SchemaReferences([], [], []);
-        AddExternalSchemaReferences(JToken.Parse(schemaContents), baseUri, isSchemaMap: false, isOptional: false, references);
+        var schema = JToken.Parse(schemaContents);
+        AddExternalSchemaReferences(schema, baseUri, GetIdKeywords(schema), isSchemaMap: false, isOptional: false, references);
         references.Optional.ExceptWith(references.Required);
         return references;
     }
 
-    private static void AddExternalSchemaReferences(JToken token, Uri baseUri, bool isSchemaMap, bool isOptional, SchemaReferences references)
+    private static void AddExternalSchemaReferences(JToken token, Uri baseUri, string[] idKeywords, bool isSchemaMap, bool isOptional, SchemaReferences references)
     {
         if (token is JArray array)
         {
             foreach (var item in array)
             {
-                AddExternalSchemaReferences(item, baseUri, isSchemaMap: false, isOptional, references);
+                AddExternalSchemaReferences(item, baseUri, idKeywords, isSchemaMap: false, isOptional, references);
             }
             return;
         }
@@ -884,13 +988,14 @@ public static class ProxyUtils
         {
             foreach (var property in schema.Properties())
             {
-                AddExternalSchemaReferences(property.Value, baseUri, isSchemaMap: false, isOptional, references);
+                AddExternalSchemaReferences(property.Value, baseUri, idKeywords, isSchemaMap: false, isOptional, references);
             }
             return;
         }
 
         // references are relative to the closest $id
-        if (schema.TryGetValue("$id", StringComparison.Ordinal, out var id) && id.Type == JTokenType.String &&
+        var id = idKeywords.Select(keyword => schema.TryGetValue(keyword, StringComparison.Ordinal, out var value) ? value : null).FirstOrDefault(value => value is not null);
+        if (id is not null && id.Type == JTokenType.String &&
             Uri.TryCreate(baseUri, id.Value<string>(), out var idUri))
         {
             baseUri = idUri;
@@ -911,7 +1016,7 @@ public static class ProxyUtils
             else if (!_schemaDataKeywords.Contains(property.Name))
             {
                 var isMap = _schemaMapKeywords.Contains(property.Name);
-                AddExternalSchemaReferences(property.Value, baseUri, isMap, isOptional || (!isMap && !_schemaKeywords.Contains(property.Name)), references);
+                AddExternalSchemaReferences(property.Value, baseUri, idKeywords, isMap, isOptional || (!isMap && !_schemaKeywords.Contains(property.Name)), references);
             }
         }
     }
@@ -1043,6 +1148,27 @@ public static class ProxyUtils
         }
 
         return s1;
+    }
+
+    /// <summary>
+    /// Resolves a <c>$schema</c> value that's a relative path, like
+    /// <c>schemas/devproxyrc.schema.json</c>, against the folder of the file
+    /// that contains it, and returns it as a <c>file:</c> URL. Absolute URLs,
+    /// including <c>file:</c> URLs, are returned unchanged.
+    /// </summary>
+#pragma warning disable CA1055 // schema URLs are passed around as strings, like in $schema
+    public static string ResolveSchemaUrl(string schemaUrl, string? containingFile)
+#pragma warning restore CA1055
+    {
+        ArgumentNullException.ThrowIfNull(schemaUrl);
+        if (string.IsNullOrEmpty(containingFile) || string.IsNullOrWhiteSpace(schemaUrl) ||
+            Uri.TryCreate(schemaUrl, UriKind.Absolute, out _))
+        {
+            return schemaUrl;
+        }
+
+        var folder = Path.GetDirectoryName(Path.GetFullPath(containingFile)) ?? string.Empty;
+        return new Uri(Path.GetFullPath(Path.Combine(folder, schemaUrl.Replace('\\', Path.DirectorySeparatorChar)))).AbsoluteUri;
     }
 
     public static void ValidateSchemaVersion(string schemaUrl, ILogger logger)

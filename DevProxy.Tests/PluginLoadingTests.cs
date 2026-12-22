@@ -238,7 +238,10 @@ namespace DevProxy.Tests
         [InlineData("\"fast\"")]
         [InlineData("5")]
         [InlineData("true")]
-        public void AddPlugins_ScalarConfig_DoesNotRegisterPlugin(string config)
+        [InlineData("null")]
+        [InlineData("[]")]
+        [InlineData("[1]")]
+        public void AddPlugins_NonObjectConfig_DoesNotRegisterPlugin(string config)
         {
             var services = AddPlugins($$"""
                 {
@@ -248,6 +251,19 @@ namespace DevProxy.Tests
                 """);
 
             Assert.DoesNotContain(services, d => d.ServiceType == typeof(IPlugin));
+        }
+
+        [Fact]
+        public void AddPlugins_EmptyConfig_RegistersPlugin()
+        {
+            var services = AddPlugins($$"""
+                {
+                  "plugins": [ { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": {} } ],
+                  "urlsToWatch": ["https://api.example.com/*"]
+                }
+                """);
+
+            Assert.Contains(services, d => d.ServiceType == typeof(IPlugin));
         }
 
         [Fact]
