@@ -62,10 +62,9 @@ public sealed class RetryAfterPlugin(
         Func<IHttpRequest, string, bool> matches)
     {
         var throttler = new ThrottlerInfo(key, liveCallback, resetTime) { MatchesRequest = matches };
-        // After reload the existing registration uses its own reset time, not the
-        // new plugin's counters or the old plugin's mutable rate-limit window.
+        // After reload use the captured deadline, even when early retries update ResetTime.
         throttler.ReloadCallback = (request, throttleKey) => new(
-            matches(request, throttleKey) ? (int)(throttler.ResetTime - DateTime.Now).TotalSeconds : 0,
+            matches(request, throttleKey) ? (int)(resetTime - DateTime.Now).TotalSeconds : 0,
             headerName);
         return throttler;
     }
