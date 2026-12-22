@@ -350,6 +350,8 @@ Reporter plugins format report output. Always place them AFTER reporting plugins
 | `MarkdownReporter` | Markdown files |
 | `JsonReporter` | JSON files |
 
+Reporters write one file per report, named `<plugin>_<reporter>`, for example `ExecutionSummaryPlugin_JsonReporter.json`. If the same reporting plugin is used more than once, each instance gets its own report, named after the plugin and its `configSection`, for example `OpenApiValidationPlugin-petstore_JsonReporter.json`. If the instances don't have distinct config sections that consist of letters, digits, `-` and `.`, they're numbered instead, for example `OpenApiValidationPlugin-2_JsonReporter.json`.
+
 ## Complete Analysis Recipes
 
 ### Full API Audit with Graph Permissions
