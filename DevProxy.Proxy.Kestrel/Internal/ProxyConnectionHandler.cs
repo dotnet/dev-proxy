@@ -290,6 +290,7 @@ internal sealed class ProxyConnectionHandler(
         }
 
         var requestReceivedAt = reader.HeadReceivedAt;
+        using var request = pipeline.BeginRequest(requestUri);
         var requestChecks = pipeline.BeginRequestChecks(requestUri, requestReceivedAt);
         try
         {

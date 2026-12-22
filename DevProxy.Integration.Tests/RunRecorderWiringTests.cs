@@ -141,3 +141,54 @@ public sealed class RunRecorderWiringTests
         }
     }
 }
+
+/// <summary>
+/// Checks that the engine groups the faults derived from plugins' request logs
+/// by request, through the response phase.
+/// </summary>
+public sealed class RunRecorderRequestScopeTests
+{
+    [Fact]
+    public async Task Engine_PluginLogsAndRecordsFaultInResponseHook_CountsExplicitFaultOnce()
+    {
+        await using var origin = await FakeOrigin.StartAsync(recordRequests: false);
+        var runRecorder = new RunRecorder();
+        var plugin = new LogAndRecordFaultPlugin(
+            new RunRecorderTestLogger<LogAndRecordFaultPlugin>(runRecorder),
+            KestrelProxyHarness.BuildUrlsToWatch(origin.Host),
+            runRecorder);
+        await using var proxy = await KestrelProxyHarness.StartAsync(origin.Host, [plugin], runRecorder: runRecorder);
+        using var client = proxy.CreateHttpClient();
+
+        using var response = await client.GetAsync(new Uri($"http://{origin.Host}/get"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        // The response hooks run after the request is delivered
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (runRecorder.GetSummary().Faults == 0 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20);
+        }
+        var finding = Assert.Single(runRecorder.GetSummary().Findings);
+        Assert.Equal(("delayed response", 1L), (finding.Finding, finding.Count));
+    }
+
+    // A plugin written before request logs carried structured data
+    private sealed class LogAndRecordFaultPlugin(
+        Microsoft.Extensions.Logging.ILogger<LogAndRecordFaultPlugin> logger,
+        ISet<DevProxy.Abstractions.Proxy.UrlToWatch> urlsToWatch,
+        DevProxy.Abstractions.Proxy.IRunRecorder runRecorder)
+        : DevProxy.Abstractions.Plugins.BasePlugin(logger, urlsToWatch)
+    {
+        public override string Name => nameof(LogAndRecordFaultPlugin);
+
+        public override Task BeforeResponseAsync(DevProxy.Abstractions.Proxy.ProxyResponseArgs e, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(e);
+
+            Logger.LogRequest("Delaying response for 10ms", DevProxy.Abstractions.Proxy.MessageType.Chaos, new DevProxy.Abstractions.Proxy.LoggingContext(e.ProxySession));
+            runRecorder.RecordFault(Name, "delayed response", e.ProxySession.Request.OriginalUrl);
+            return Task.CompletedTask;
+        }
+    }
+}

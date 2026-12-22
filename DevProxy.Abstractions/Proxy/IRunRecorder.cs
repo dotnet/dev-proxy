@@ -63,12 +63,20 @@ public interface IRunRecorder
     /// whose monitored interval includes when the request arrived stay pending
     /// until the returned object is disposed, so that a request that a plugin
     /// delayed, for example to simulate latency, is checked before the
-    /// expectation counts as passed. Faults and violations derived from the
-    /// request logs that plugins write in the same asynchronous flow are
-    /// recorded when the returned object is disposed.
+    /// expectation counts as passed.
     /// </summary>
     /// <param name="requestReceivedAt">UTC time when Dev Proxy received the request.</param>
     IDisposable BeginRequestChecks(DateTime requestReceivedAt);
+
+    /// <summary>
+    /// Marks the asynchronous flow that handles a watched request, from when
+    /// Dev Proxy receives it until plugins processed its response. Faults and
+    /// violations derived from the request logs that plugins write in this
+    /// flow are recorded when the returned object is disposed, so that
+    /// explicit <see cref="RecordFault"/> and <see cref="RecordViolation"/>
+    /// calls for the same request take precedence over them.
+    /// </summary>
+    IDisposable BeginRequest();
 
     /// <summary>
     /// Records that a plugin evaluated an applicable expectation and the

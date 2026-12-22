@@ -27,7 +27,7 @@ static class ILoggingBuilderExtensions
     {
         _ = builder.Services.AddSingleton<ILoggerProvider, RunRecorderLoggerProvider>();
 
-        return builder.AddFilter<RunRecorderLoggerProvider>(category: null, LogLevel.Trace);
+        return builder.AddFilter<RunRecorderLoggerProvider>(category: null, LogLevel.Information);
     }
 
     public static ILoggingBuilder ConfigureDevProxyLogging(

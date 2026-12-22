@@ -359,7 +359,7 @@ public sealed class RunRecorderTests
         await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         throttledRequests.Add(throttler);
         await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
-        using (recorder.BeginRequestChecks(DateTime.UtcNow))
+        using (recorder.BeginRequest())
         {
             await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = [] }, CancellationToken.None);
         }
@@ -427,14 +427,14 @@ public sealed class RunRecorderTests
     {
         var recorder = new RunRecorder();
 
-        using (recorder.BeginRequestChecks(DateTime.UtcNow))
+        using (recorder.BeginRequest())
         {
             recorder.RecordRequestLog("CustomPlugin", CreateRequestLog("Throttling https://api.contoso.com/items", MessageType.Chaos));
             recorder.RecordFault("CustomPlugin", "throttled", "https://api.contoso.com/items");
             recorder.RecordRequestLog("CustomPlugin", CreateRequestLog("client ignored Retry-After", MessageType.Violation));
             recorder.RecordRequestLog("OtherPlugin", CreateRequestLog("delayed", MessageType.Chaos));
         }
-        using (recorder.BeginRequestChecks(DateTime.UtcNow))
+        using (recorder.BeginRequest())
         {
             // Explicit call before the log
             recorder.RecordFault("CustomPlugin", "throttled", "https://api.contoso.com/items");
@@ -457,10 +457,11 @@ public sealed class RunRecorderTests
 
         for (var i = 0; i < 2; i++)
         {
-            using (recorder.BeginRequestChecks(DateTime.UtcNow))
+            using (recorder.BeginRequest())
             {
                 recorder.RecordRequestLog("OpenApiValidationPlugin", CreateRequestLog("missing parameter", MessageType.Violation, violation));
-                recorder.RecordRequestLog("OpenApiValidationPlugin", CreateRequestLog("invalid body", MessageType.Violation, violation));
+                // Logged without the request context, so without its URL
+                recorder.RecordRequestLog("OpenApiValidationPlugin", new RequestLog("invalid body", MessageType.Violation, context: null) { Data = violation.ToJsonElement() });
             }
         }
 

@@ -124,7 +124,7 @@ public sealed class RunRecorder : IRunRecorder
     private readonly HashSet<RequestChecks> _requestsInCheck = new(ReferenceEqualityComparer.Instance);
     // The request whose plugins are running in the current asynchronous flow,
     // so that faults and violations derived from logs can be attributed to it
-    private readonly AsyncLocal<RequestChecks?> _currentRequest = new();
+    private readonly AsyncLocal<RequestScope?> _currentRequest = new();
     private DateTime? _monitoringStoppedAt;
 
     public FailOn FailOn { get; set; }
@@ -299,32 +299,41 @@ public sealed class RunRecorder : IRunRecorder
 
     public IDisposable BeginRequestChecks(DateTime requestReceivedAt)
     {
-        var requestChecks = new RequestChecks(this, ToUtc(requestReceivedAt), _currentRequest.Value);
+        var requestChecks = new RequestChecks(this, ToUtc(requestReceivedAt));
         lock (_expectationsLock)
         {
             _ = _requestsInCheck.Add(requestChecks);
         }
-        // Set in a synchronous method, so that it flows to the caller and the
-        // plugins it runs for this request
-        _currentRequest.Value = requestChecks;
         return requestChecks;
     }
 
     private void EndRequestChecks(RequestChecks requestChecks)
     {
-        if (ReferenceEquals(_currentRequest.Value, requestChecks))
-        {
-            _currentRequest.Value = requestChecks.Previous;
-        }
-
-        foreach (var loggedFinding in requestChecks.TakeLoggedFindings())
-        {
-            RecordLoggedFindingCore(loggedFinding);
-        }
-
         lock (_expectationsLock)
         {
             _ = _requestsInCheck.Remove(requestChecks);
+        }
+    }
+
+    public IDisposable BeginRequest()
+    {
+        var request = new RequestScope(this, _currentRequest.Value);
+        // Set in a synchronous method, so that it flows to the caller and the
+        // plugins it runs for this request
+        _currentRequest.Value = request;
+        return request;
+    }
+
+    private void EndRequest(RequestScope request)
+    {
+        if (ReferenceEquals(_currentRequest.Value, request))
+        {
+            _currentRequest.Value = request.Previous;
+        }
+
+        foreach (var loggedFinding in request.TakeLoggedFindings())
+        {
+            RecordLoggedFindingCore(loggedFinding);
         }
     }
 
@@ -503,15 +512,21 @@ public sealed class RunRecorder : IRunRecorder
     private static DateTime ToUtc(DateTime value) =>
         value.Kind == DateTimeKind.Local ? value.ToUniversalTime() : value;
 
-    private sealed class RequestChecks(RunRecorder recorder, DateTime requestReceivedAt, RequestChecks? previous) : IDisposable
+    private sealed class RequestChecks(RunRecorder recorder, DateTime requestReceivedAt) : IDisposable
+    {
+        public DateTime RequestReceivedAt { get; } = requestReceivedAt;
+
+        public void Dispose() => recorder.EndRequestChecks(this);
+    }
+
+    private sealed class RequestScope(RunRecorder recorder, RequestScope? previous) : IDisposable
     {
         private readonly Lock _lock = new();
         // Plugins that recorded a fault or violation explicitly for this request
         private readonly HashSet<(string Type, string PluginName)> _recordedExplicitly = [];
         private readonly List<LoggedFinding> _loggedFindings = [];
 
-        public DateTime RequestReceivedAt { get; } = requestReceivedAt;
-        public RequestChecks? Previous { get; } = previous;
+        public RequestScope? Previous { get; } = previous;
 
         public void MarkRecordedExplicitly(string type, string pluginName)
         {
@@ -527,7 +542,9 @@ public sealed class RunRecorder : IRunRecorder
             {
                 // A request counts once for each finding, for example when a
                 // plugin logs each issue it found in the request
-                if (!_loggedFindings.Contains(loggedFinding))
+                if (!_loggedFindings.Any(f => f.Type == loggedFinding.Type &&
+                    f.PluginName == loggedFinding.PluginName &&
+                    f.Finding == loggedFinding.Finding))
                 {
                     _loggedFindings.Add(loggedFinding);
                 }
@@ -545,7 +562,7 @@ public sealed class RunRecorder : IRunRecorder
             }
         }
 
-        public void Dispose() => recorder.EndRequestChecks(this);
+        public void Dispose() => recorder.EndRequest(this);
     }
 
     private sealed record LoggedFinding(string Type, string PluginName, string Finding, string? Url);
