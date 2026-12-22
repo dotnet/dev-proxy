@@ -10,6 +10,8 @@ using Xunit;
 
 namespace DevProxy.Tests;
 
+// shares the global validation cache, which a test here invalidates, with tests that rely on it
+[Collection("schema-validation-cache")]
 public sealed class BaseLoaderSchemaValidationCacheTests : IDisposable
 {
     private const string Variable = "DEVPROXY_TEST_LOADER_SCHEMA_NAME";

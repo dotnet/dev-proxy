@@ -9,6 +9,7 @@ using DevProxy.Commands;
 using DevProxy.Plugins;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using System.CommandLine;
 using System.Text.Json;
 using Xunit;
@@ -281,6 +282,20 @@ namespace DevProxy.Tests
         }
 
         [Fact]
+        public async Task PluginInitializer_InitializesEachPluginOnce()
+        {
+            var plugins = new[] { new InitCountingPlugin(), new InitCountingPlugin() };
+            using var provider = new ServiceCollection().AddLogging().BuildServiceProvider();
+            var initializer = new PluginInitializer(plugins, provider, provider.GetRequiredService<ILoggerFactory>());
+
+            await initializer.InitializeAsync(CancellationToken.None);
+            await initializer.InitializeAsync(CancellationToken.None);
+
+            Assert.All(plugins, p => Assert.Equal(1, p.InitializeCount));
+            Assert.All(plugins, p => Assert.Same(provider, p.InitArgs?.ServiceProvider));
+        }
+
+        [Fact]
         public async Task AddPlugins_SameReportingPluginTwice_KeepsReportOfEachInstance()
         {
             var services = AddPlugins($$"""
@@ -443,6 +458,22 @@ namespace DevProxy.Tests
     }
 
     public sealed class LookupPlugin : LookupPluginBase;
+
+    public sealed class InitCountingPlugin : BasePlugin
+    {
+        public InitCountingPlugin() : base(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, new HashSet<UrlToWatch>()) { }
+
+        public override string Name => nameof(InitCountingPlugin);
+        public int InitializeCount { get; private set; }
+        public InitArgs? InitArgs { get; private set; }
+
+        public override Task InitializeAsync(InitArgs e, CancellationToken cancellationToken)
+        {
+            InitializeCount++;
+            InitArgs = e;
+            return Task.CompletedTask;
+        }
+    }
 
     public static class Outer
     {

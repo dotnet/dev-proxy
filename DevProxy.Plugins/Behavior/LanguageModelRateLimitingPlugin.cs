@@ -349,7 +349,7 @@ public sealed class LanguageModelRateLimitingPlugin(
         headers.Add(new(Configuration.HeaderRetryAfter, retryAfterSeconds.ToString(CultureInfo.InvariantCulture)));
         if (request.Headers.Any(h => h.Name.Equals("Origin", StringComparison.OrdinalIgnoreCase)))
         {
-            headers.Add(new("Access-Control-Allow-Origin", "*"));
+            ProxyUtils.AddCorsHeaders(request.Headers, headers);
             headers.Add(new("Access-Control-Expose-Headers", Configuration.HeaderRetryAfter));
         }
 

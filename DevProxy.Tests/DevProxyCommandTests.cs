@@ -3,6 +3,7 @@
 // See the LICENSE file in the project root for more information.
 
 using DevProxy.Commands;
+using Microsoft.Extensions.Logging.Abstractions;
 using System.CommandLine;
 
 using Xunit;
@@ -21,6 +22,42 @@ public class DevProxyCommandTests
         var error = DevProxyCommand.GetPluginStartupError(enabledPluginDeclarations, registeredPlugins, urlsToWatch);
 
         Assert.Equal(fails, error is not null);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(true, "--port", "1")]
+    [InlineData(true, "run")]
+    [InlineData(true, "mocks", "from-http-responses", "r.http")]
+    [InlineData(false, "status")]
+    [InlineData(false, "jwt", "create")]
+    [InlineData(false, "--help")]
+    [InlineData(false, "mocks", "from-http-responses", "r.http", "--help")]
+    [InlineData(false, "mocks", "from-http-responses")]
+    [InlineData(false, "--port", "x")]
+    public void RunsPlugins_OnlyForCommandsThatRunPlugins(bool expected, params string[] args)
+    {
+        var fromHttpResponsesCommand = new Command("from-http-responses") { new Argument<string[]>("files") { Arity = ArgumentArity.OneOrMore } };
+        var runCommand = new RunCommand(NullLogger<RunCommand>.Instance, []) { ChildArgs = ["node", "app.js"] };
+        var statusCommand = new Command("status");
+        var jwtCreateCommand = new Command("create");
+        var rootCommand = new RootCommand
+        {
+            new Option<int>(DevProxyCommand.PortOptionName),
+            statusCommand,
+            new Command("jwt") { jwtCreateCommand },
+            runCommand,
+            new Command("mocks") { fromHttpResponsesCommand }
+        };
+        foreach (var command in new Command[] { rootCommand, fromHttpResponsesCommand, runCommand, statusCommand, jwtCreateCommand })
+        {
+            command.SetAction(_ => 0);
+        }
+
+        var parseResult = rootCommand.Parse(args);
+        var isPluginCommand = parseResult.CommandResult.Command == fromHttpResponsesCommand;
+
+        Assert.Equal(expected, DevProxyCommand.RunsPlugins(parseResult, isPluginCommand));
     }
 
     [Fact]

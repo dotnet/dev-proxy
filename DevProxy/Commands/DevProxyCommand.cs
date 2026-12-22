@@ -20,6 +20,7 @@ sealed class DevProxyCommand : RootCommand
 {
     private readonly IServiceProvider _serviceProvider;
     private readonly IEnumerable<IPlugin> _plugins;
+    private readonly PluginInitializer _pluginInitializer;
     private readonly ILogger _logger;
     private readonly IProxyConfiguration _proxyConfiguration;
     private readonly ISet<UrlToWatch> _urlsToWatch;
@@ -498,6 +499,7 @@ sealed class DevProxyCommand : RootCommand
 
     public DevProxyCommand(
         IEnumerable<IPlugin> plugins,
+        PluginInitializer pluginInitializer,
         ISet<UrlToWatch> urlsToWatch,
         EnabledPluginDeclarations enabledPluginDeclarations,
         IProxyConfiguration proxyConfiguration,
@@ -509,6 +511,7 @@ sealed class DevProxyCommand : RootCommand
     {
         _serviceProvider = serviceProvider;
         _plugins = plugins;
+        _pluginInitializer = pluginInitializer;
         _urlsToWatch = urlsToWatch;
         _enabledPluginDeclarations = enabledPluginDeclarations;
         _proxyConfiguration = proxyConfiguration;
@@ -552,6 +555,10 @@ sealed class DevProxyCommand : RootCommand
         }
 
         IsPluginCommandRunning = IsPluginProvidedCommand(parseResult);
+        if (RunsPlugins(parseResult, IsPluginCommandRunning))
+        {
+            await _pluginInitializer.InitializeAsync(app.Lifetime.ApplicationStopping);
+        }
         var exitCode = await parseResult.InvokeAsync(null, app.Lifetime.ApplicationStopping);
 
         // Return exit code 2 for input validation and parse errors to distinguish
@@ -653,6 +660,21 @@ sealed class DevProxyCommand : RootCommand
         }
 
         return false;
+    }
+
+    // Plugins are constructed for every command, because they contribute options and
+    // commands, but initialized only when the command runs them: starting the proxy,
+    // devproxy run, devproxy stdio and the commands that plugins contribute.
+    // Help, version and parse errors don't run the command.
+    internal static bool RunsPlugins(ParseResult parseResult, bool isPluginCommand)
+    {
+        var command = parseResult.CommandResult.Command;
+        if (parseResult.Action is null || parseResult.Action != command.Action)
+        {
+            return false;
+        }
+
+        return isPluginCommand || command is RootCommand or RunCommand or StdioCommand;
     }
 
     internal static string? GetLeadingOptionsError(ParseResult parseResult, string[] args)

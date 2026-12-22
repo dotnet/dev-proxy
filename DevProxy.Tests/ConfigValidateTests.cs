@@ -2019,6 +2019,22 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
+    public async Task AcceptsInlineConfigThatOverridesOneSettingWithoutRestatingDefaultFiles()
+    {
+        var result = await ValidateAsync($$"""
+            {
+              "plugins": [
+                { "name": "MockResponsePlugin", "pluginPath": {{RealPluginPath}}, "config": { "blockUnmockedRequests": true } },
+                { "name": "GenericRandomErrorPlugin", "pluginPath": {{RealPluginPath}}, "config": { "rate": 50 } }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        Assert.DoesNotContain(GetMessages(result, "errors"), e => e.Message.Contains("Required properties", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task ReportsInvalidLocalSchemaPathAsSkipped()
     {
         var result = await ValidateAsync("""

@@ -12,6 +12,8 @@ using Xunit;
 
 namespace DevProxy.Tests;
 
+// relies on the global validation cache, which other tests in the collection invalidate
+[Collection("schema-validation-cache")]
 public sealed class BasePluginSchemaValidationTests : IDisposable
 {
     private const string Schema = """

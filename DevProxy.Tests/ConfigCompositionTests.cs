@@ -6,6 +6,7 @@ using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Utils;
 using DevProxy.Commands;
+using DevProxy.Plugins;
 using DevProxy.Proxy;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -27,7 +28,7 @@ public sealed class ConfigCompositionTests : IDisposable
     public void Dispose() => Directory.Delete(_tempDir, true);
 
     [Fact]
-    public void ScopesIncludedPluginsToTheirOwnUrlsSectionsAndPaths()
+    public async Task ScopesIncludedPluginsToTheirOwnUrlsSectionsAndPaths()
     {
         WriteFile("github/devproxyrc.json", $$"""
             {
@@ -63,6 +64,8 @@ public sealed class ConfigCompositionTests : IDisposable
             """);
 
         using var provider = BuildPlugins(rootConfigFile);
+        // Plugins resolve relative paths in their settings when they're initialized
+        await provider.GetRequiredService<PluginInitializer>().InitializeAsync(CancellationToken.None);
         var plugins = provider.GetServices<IPlugin>().ToList();
 
         Assert.Equal(["LatencyPlugin", "LatencyPlugin", "GenericRandomErrorPlugin"], plugins.Select(p => p.Name));
@@ -89,7 +92,7 @@ public sealed class ConfigCompositionTests : IDisposable
     }
 
     [Fact]
-    public void LoadsInlineConfigOfIncludedPlugins()
+    public async Task LoadsInlineConfigOfIncludedPlugins()
     {
         WriteFile("stripe/devproxyrc.yaml", $$"""
             plugins:
@@ -116,6 +119,8 @@ public sealed class ConfigCompositionTests : IDisposable
         var rootConfigFile = WriteFile("devproxyrc.json", """{ "include": ["stripe/devproxyrc.yaml"] }""");
 
         using var provider = BuildPlugins(rootConfigFile);
+        // Plugins resolve relative paths in their settings when they're initialized
+        await provider.GetRequiredService<PluginInitializer>().InitializeAsync(CancellationToken.None);
         var plugin = Assert.Single(provider.GetServices<IPlugin>());
 
         // the plugin with both config and configSection isn't loaded

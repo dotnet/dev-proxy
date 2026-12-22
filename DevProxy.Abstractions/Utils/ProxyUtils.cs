@@ -165,6 +165,11 @@ public static class ProxyUtils
 
         var hostName = batchRequestUri.Host;
         var graphVersion = batchRequestUri.Segments[1].TrimEnd('/');
+        // Requests in a batch can omit the leading slash
+        if (relativeRequestUrl is { Length: > 0 } && relativeRequestUrl[0] != '/')
+        {
+            relativeRequestUrl = $"/{relativeRequestUrl}";
+        }
         var absoluteRequestUrl = new Uri($"https://{hostName}/{graphVersion}{relativeRequestUrl}");
         return absoluteRequestUrl;
     }
@@ -207,11 +212,106 @@ public static class ProxyUtils
             return [];
         }
 
-        var hasOrigin = request.Headers.FirstOrDefault((h) => h.Name.Equals("Origin", StringComparison.OrdinalIgnoreCase)) is not null;
-        return BuildGraphResponseHeadersCore(hasOrigin, requestId, requestDate);
+        return BuildGraphResponseHeadersCore(request.Headers, requestId, requestDate);
     }
 
-    private static List<MockResponseHeader> BuildGraphResponseHeadersCore(bool hasOriginHeader, string requestId, string requestDate)
+    /// <summary>
+    /// Adds CORS headers for a synthesized response when the request contains an Origin header.
+    /// The Origin header is reflected because credential mode is not included in HTTP requests.
+    /// </summary>
+    /// <param name="requestHeaders">The headers from the request being answered.</param>
+    /// <param name="responseHeaders">The headers being built for the synthesized response.</param>
+    public static void AddCorsHeaders(IHeaderCollection requestHeaders, IList<MockResponseHeader> responseHeaders)
+    {
+        ArgumentNullException.ThrowIfNull(requestHeaders);
+        ArgumentNullException.ThrowIfNull(responseHeaders);
+
+        AddCorsHeadersCore(requestHeaders, responseHeaders, h => h.Name, h => h.Value, (name, value) => new(name, value));
+    }
+
+    /// <summary>
+    /// Adds CORS headers for a synthesized response when the request contains an Origin header.
+    /// The Origin header is reflected because credential mode is not included in HTTP requests.
+    /// </summary>
+    /// <param name="requestHeaders">The headers from the request being answered.</param>
+    /// <param name="responseHeaders">The headers being built for the synthesized response.</param>
+    public static void AddCorsHeaders(IHeaderCollection requestHeaders, IList<IHttpHeader> responseHeaders)
+    {
+        ArgumentNullException.ThrowIfNull(requestHeaders);
+        ArgumentNullException.ThrowIfNull(responseHeaders);
+
+        AddCorsHeadersCore(requestHeaders, responseHeaders, h => h.Name, h => h.Value, (name, value) => new HttpHeader(name, value));
+    }
+
+    /// <summary>
+    /// Adds CORS headers for a synthesized response when the request contains an Origin header.
+    /// The Origin header is reflected because credential mode is not included in HTTP requests.
+    /// </summary>
+    /// <param name="requestHeaders">The headers from the request being answered.</param>
+    /// <param name="responseHeaders">The headers being built for the synthesized response.</param>
+    public static void AddCorsHeaders(IHeaderCollection requestHeaders, IList<HttpHeader> responseHeaders)
+    {
+        ArgumentNullException.ThrowIfNull(requestHeaders);
+        ArgumentNullException.ThrowIfNull(responseHeaders);
+
+        AddCorsHeadersCore(requestHeaders, responseHeaders, h => h.Name, h => h.Value, (name, value) => new HttpHeader(name, value));
+    }
+
+    private static void AddCorsHeadersCore<THeader>(
+        IHeaderCollection requestHeaders,
+        IList<THeader> responseHeaders,
+        Func<THeader, string> getName,
+        Func<THeader, string> getValue,
+        Func<string, string, THeader> createHeader)
+    {
+        var origin = requestHeaders.FirstOrDefault(h => h.Name.Equals("Origin", StringComparison.OrdinalIgnoreCase))?.Value;
+        if (string.IsNullOrEmpty(origin))
+        {
+            return;
+        }
+
+        SetHeader(responseHeaders, "Access-Control-Allow-Origin", origin, getName, createHeader);
+        SetHeader(responseHeaders, "Access-Control-Allow-Credentials", "true", getName, createHeader);
+
+        var varyValues = responseHeaders
+            .Where(h => getName(h).Equals("Vary", StringComparison.OrdinalIgnoreCase))
+            .SelectMany(h => getValue(h).Split(','))
+            .Select(value => value.Trim())
+            .Where(value => value.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (varyValues.Contains("*"))
+        {
+            varyValues = ["*"];
+        }
+        else if (!varyValues.Contains("Origin", StringComparer.OrdinalIgnoreCase))
+        {
+            varyValues.Add("Origin");
+        }
+
+        foreach (var varyHeader in responseHeaders.Where(h => getName(h).Equals("Vary", StringComparison.OrdinalIgnoreCase)).ToArray())
+        {
+            _ = responseHeaders.Remove(varyHeader);
+        }
+        responseHeaders.Add(createHeader("Vary", string.Join(", ", varyValues)));
+    }
+
+    private static void SetHeader<THeader>(
+        IList<THeader> headers,
+        string name,
+        string value,
+        Func<THeader, string> getName,
+        Func<string, string, THeader> createHeader)
+    {
+        foreach (var matchingHeader in headers.Where(h => getName(h).Equals(name, StringComparison.OrdinalIgnoreCase)).ToArray())
+        {
+            _ = headers.Remove(matchingHeader);
+        }
+        headers.Add(createHeader(name, value));
+    }
+
+    private static List<MockResponseHeader> BuildGraphResponseHeadersCore(IHeaderCollection requestHeaders, string requestId, string requestDate)
     {
         var headers = new List<MockResponseHeader>
             {
@@ -223,9 +323,9 @@ public static class ProxyUtils
                 new ("Date", requestDate),
                 new ("Content-Type", "application/json")
             };
-        if (hasOriginHeader)
+        if (requestHeaders.FirstOrDefault(h => h.Name.Equals("Origin", StringComparison.OrdinalIgnoreCase)) is not null)
         {
-            headers.Add(new("Access-Control-Allow-Origin", "*"));
+            AddCorsHeaders(requestHeaders, headers);
             headers.Add(new("Access-Control-Expose-Headers", "ETag, Location, Preference-Applied, Content-Range, request-id, client-request-id, ReadWriteConsistencyToken, SdkVersion, WWW-Authenticate, x-ms-client-gcc-tenant, Retry-After"));
         }
         return headers;
@@ -1415,6 +1515,30 @@ public static class ProxyUtils
 
         foreach (var header in headersToAdd)
         {
+            if (header.Name.Equals("Vary", StringComparison.OrdinalIgnoreCase))
+            {
+                var varyValues = allHeaders
+                    .Where(h => h.Name.Equals("Vary", StringComparison.OrdinalIgnoreCase))
+                    .SelectMany(h => h.Value.Split(','))
+                    .Concat(header.Value.Split(','))
+                    .Select(value => value.Trim())
+                    .Where(value => value.Length > 0)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                if (varyValues.Contains("*"))
+                {
+                    varyValues = ["*"];
+                }
+
+                foreach (var varyHeader in allHeaders.Where(h => h.Name.Equals("Vary", StringComparison.OrdinalIgnoreCase)).ToArray())
+                {
+                    _ = allHeaders.Remove(varyHeader);
+                }
+                allHeaders.Add(new(header.Name, string.Join(", ", varyValues)));
+                continue;
+            }
+
             var existingHeader = allHeaders.FirstOrDefault(h => h.Name.Equals(header.Name, StringComparison.OrdinalIgnoreCase));
             if (existingHeader is not null)
             {
