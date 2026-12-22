@@ -138,7 +138,8 @@ public static partial class JsonExtensions
             var key = FindKey(obj, path[start]);
             var existing = obj[key];
             var updated = Set(existing, path, start + 1, value);
-            if (!ReferenceEquals(existing, updated))
+            // an explicit null is kept so that validation sees it
+            if (!ReferenceEquals(existing, updated) || !obj.ContainsKey(key))
             {
                 obj[key] = updated;
             }

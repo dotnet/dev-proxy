@@ -21,6 +21,17 @@ public sealed class JsonExtensionsTests
     }
 
     [Fact]
+    public void TryGetConfigurationSection_ExplicitNull_KeepsIt()
+    {
+        using var document = JsonDocument.Parse("""{ "config": { "minMs": null, "items": [null] } }""");
+
+        Assert.True(document.RootElement.TryGetConfigurationSection("config", out var section));
+
+        Assert.Equal(JsonValueKind.Null, section.GetProperty("minMs").ValueKind);
+        Assert.Equal("[null]", section.GetProperty("items").GetRawText());
+    }
+
+    [Fact]
     public void TryGetConfigurationSection_SparseFlatIndices_OrdersAndCompactsThemLikeTheBinder()
     {
         using var document = JsonDocument.Parse("""{ "config:items:5": 3, "config:items:2": 1, "config:Items:2": 2 }""");

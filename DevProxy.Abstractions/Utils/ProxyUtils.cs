@@ -717,6 +717,9 @@ public static class ProxyUtils
     internal const int MaxReferencedSchemas = 100;
     internal const int MaxSchemasLength = 10 * 1024 * 1024;
     private static readonly TimeSpan _schemaLoadTimeout = TimeSpan.FromSeconds(30);
+    // optional references share part of the load time, so that one that
+    // stalls doesn't leave too little time for the schemas the validator needs
+    private static readonly TimeSpan _optionalReferencesTimeout = TimeSpan.FromSeconds(10);
 
     /// <param name="Cache">The disk cache for downloaded schemas, or null to always download them.</param>
     /// <param name="CheckForUpdates">Whether to check cached schemas for updates before using them.</param>
@@ -910,6 +913,7 @@ public static class ProxyUtils
         var pending = new Queue<(Uri BaseUri, string Contents, bool IsOptional)>([(baseUri, schemaContents, false)]);
         var totalLength = schemaContents.Length;
         var referencedSchemasCount = 0;
+        var optionalReferencesTime = System.Diagnostics.Stopwatch.StartNew();
         while (pending.TryDequeue(out var schema))
         {
             var references = GetExternalSchemaReferences(schema.BaseUri, schema.Contents);
@@ -939,9 +943,19 @@ public static class ProxyUtils
 
                 Uri retrievedFrom;
                 string contents;
+                var optionalTimeLeft = _optionalReferencesTimeout - optionalReferencesTime.Elapsed;
+                if (isOptional && optionalTimeLeft <= TimeSpan.Zero)
+                {
+                    continue;
+                }
+                using var loadCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                if (isOptional)
+                {
+                    loadCts.CancelAfter(optionalTimeLeft);
+                }
                 try
                 {
-                    (retrievedFrom, contents) = await loadReferencedSchemaAsync(referenceUri, MaxSchemasLength - totalLength, cancellationToken);
+                    (retrievedFrom, contents) = await loadReferencedSchemaAsync(referenceUri, MaxSchemasLength - totalLength, loadCts.Token);
                     if (isOptional && !IsJson(contents))
                     {
                         continue;

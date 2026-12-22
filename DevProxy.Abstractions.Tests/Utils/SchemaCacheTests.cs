@@ -573,6 +573,30 @@ public sealed class SchemaCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task ValidatesWhenOptionalReferenceStalls()
+    {
+        var stalledUri = new Uri(_schemaUri, "docs.json");
+        var rootSchema = $$"""{ "required": ["name"], "x-docs": { "$ref": "{{stalledUri}}" } }""";
+        using var handler = new Handler(_ => Ok(rootSchema, "\"v1\""))
+        {
+            RespondAsync = async (request, cancellationToken) =>
+            {
+                if (request.RequestUri != stalledUri)
+                {
+                    return Ok(rootSchema, "\"v1\"");
+                }
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                throw new InvalidOperationException();
+            }
+        };
+        using var client = new HttpClient(handler);
+
+        var result = await ValidateAsync(CreateCache(), client);
+
+        Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
+    }
+
+    [Fact]
     public async Task ReadsSchemaInDeclaredCharset()
     {
         using var handler = new Handler(_ =>
