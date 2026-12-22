@@ -310,13 +310,23 @@ public sealed class ConfigValidateTests : IDisposable
         Assert.Contains("plugins[0].config", GetPaths(result, "errors"));
     }
 
-    [Fact]
-    public async Task ReportsPluginWithBothConfigAndConfigSection()
+    [Theory]
+    [InlineData("\"mySection\"", true, false)]
+    [InlineData("\"\"", true, false)]
+    [InlineData("null", true, false)]
+    [InlineData("\"mySection\"", false, false)]
+    [InlineData("\"\"", true, true)]
+    [InlineData("\"mySection\"", false, true)]
+    public async Task ReportsPluginWithBothConfigAndConfigSection(string configSection, bool enabled, bool withConfigSchema)
     {
+        var schema = withConfigSchema
+            ? $"\"$schema\": \"https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v{ProxyUtils.NormalizeVersion(ProxyUtils.ProductVersion)}/rc.schema.json\","
+            : string.Empty;
         var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
             {
+              {{schema}}
               "plugins": [
-                { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": {}, "configSection": "mySection" }
+                { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "enabled": {{(enabled ? "true" : "false")}}, "config": {}, "configSection": {{configSection}} }
               ],
               "urlsToWatch": ["https://api.example.com/*"],
               "mySection": {}

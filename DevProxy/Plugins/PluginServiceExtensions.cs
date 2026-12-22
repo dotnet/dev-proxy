@@ -119,7 +119,8 @@ static class PluginServiceExtensions
             // in discovery mode, plugin references don't come from the config file
             var pluginSectionPath = pluginRef.SectionPath;
             var hasInlineConfig = pluginSectionPath is not null && PluginReference.HasInlineConfig(configuration, pluginSectionPath);
-            if (hasInlineConfig && !string.IsNullOrEmpty(pluginRef.ConfigSection))
+            // like the config schema, the keys conflict even when configSection is empty
+            if (hasInlineConfig && PluginReference.SectionExists(configuration, ConfigurationPath.Combine(pluginSectionPath!, "configSection")))
             {
                 logger.LogError("Plugin {PluginName} has both config and configSection. Remove one of them to load the plugin.", pluginRef.Name);
                 continue;

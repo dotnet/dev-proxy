@@ -1057,8 +1057,15 @@ sealed partial class ConfigCommand : Command
             // Skip the config schema's errors in inline plugin config that were
             // already reported for the plugin, to report each error once and
             // only when schema validation is enabled
+            // The config schema reports both config and configSection with a
+            // generic error, which is reported for the plugin instead
+            var conflictingConfigErrorKeys = (pluginEntries ?? [])
+                .Where(p => p.HasConflictingConfig)
+                .Select(p => $"plugins[{p.Index}]")
+                .ToHashSet();
             errors.InsertRange(schemaErrorsIndex, schemaErrors
-                .Where(error => !IsReportedInlineConfigError(error, inlineConfigErrors))
+                .Where(error => !IsReportedInlineConfigError(error, inlineConfigErrors) &&
+                    !conflictingConfigErrorKeys.Any(path => GetSchemaErrorKey(error, path) == ConflictingConfigSchemaErrorKey))
                 .Select(error => new ValidationMessage("schema", error)));
 
             if (configuration is not null)
@@ -1106,7 +1113,7 @@ sealed partial class ConfigCommand : Command
                 {
                     error = $"Invalid plugin definition: '{enabledValue}' is not a valid value for 'enabled'";
                 }
-                entries.Add(new(i, plugin, pluginSection["name"], enabled, pluginSection["pluginPath"], pluginSection["configSection"], HasInlineConfig(plugin), error));
+                entries.Add(new(i, plugin, pluginSection["name"], enabled, pluginSection["pluginPath"], pluginSection["configSection"], HasInlineConfig(plugin), HasConfigSectionKey(plugin), error));
             }
             else
             {
@@ -1117,11 +1124,11 @@ sealed partial class ConfigCommand : Command
                     var pluginPath = plugin.TryGetPropertyIgnoreCase("pluginPath", out var pathProp) ? pathProp.GetString() : null;
                     var configSection = plugin.TryGetPropertyIgnoreCase("configSection", out var sectionProp) &&
                         sectionProp.ValueKind == JsonValueKind.String ? sectionProp.GetString() : null;
-                    entries.Add(new(i, plugin, name, enabled, pluginPath, configSection, HasInlineConfig(plugin), null));
+                    entries.Add(new(i, plugin, name, enabled, pluginPath, configSection, HasInlineConfig(plugin), HasConfigSectionKey(plugin), null));
                 }
                 catch (InvalidOperationException ex)
                 {
-                    entries.Add(new(i, plugin, null, false, null, null, false, $"Invalid plugin definition: {ex.Message}"));
+                    entries.Add(new(i, plugin, null, false, null, null, false, false, $"Invalid plugin definition: {ex.Message}"));
                 }
             }
             i++;
@@ -1132,6 +1139,9 @@ sealed partial class ConfigCommand : Command
 
     private static bool HasInlineConfig(JsonElement plugin) =>
         plugin.TryGetPropertyIgnoreCase(PluginReference.InlineConfigKey, out _);
+
+    private static bool HasConfigSectionKey(JsonElement plugin) =>
+        plugin.TryGetPropertyIgnoreCase("configSection", out _);
 
     /// <returns>The types of the enabled plugins that could be loaded, by plugin index.</returns>
     private static Dictionary<int, Type> ValidatePlugins(
@@ -1167,15 +1177,16 @@ sealed partial class ConfigCommand : Command
                 errors.Add(new($"plugins[{i}].{PluginReference.InlineConfigKey}", $"Expected an object but got {inlineConfig.ValueKind}"));
             }
 
-            if (!entry.Enabled)
-            {
-                continue;
-            }
-
-            // Dev Proxy doesn't load a plugin that has both
+            // Dev Proxy doesn't load a plugin that has both. Like the config
+            // schema, report it for disabled plugins too
             if (entry.HasConflictingConfig)
             {
                 errors.Add(new($"plugins[{i}]", $"Plugin '{name}' has both 'config' and 'configSection'. Remove one of them"));
+                continue;
+            }
+
+            if (!entry.Enabled)
+            {
                 continue;
             }
 
@@ -1381,6 +1392,9 @@ sealed partial class ConfigCommand : Command
         return inlineConfigErrors;
     }
 
+    // the error of the config schema's rule that a plugin can't have both config and configSection
+    private const string ConflictingConfigSchemaErrorKey = "\nJSON is valid against schema from 'not'.";
+
     private static bool IsReportedInlineConfigError(string error, Dictionary<int, HashSet<string>?> inlineConfigErrors)
     {
         foreach (var (pluginIndex, reportedErrors) in inlineConfigErrors)
@@ -1573,9 +1587,11 @@ sealed partial class ConfigCommand : Command
         string? PluginPath,
         string? ConfigSection,
         bool HasInlineConfig,
+        bool HasConfigSectionKey,
         string? Error)
     {
-        public bool HasConflictingConfig => HasInlineConfig && !string.IsNullOrEmpty(ConfigSection);
+        // like the config schema, the keys conflict even when configSection is empty
+        public bool HasConflictingConfig => HasInlineConfig && HasConfigSectionKey;
 
         public bool HasObjectConfig => Element.ValueKind == JsonValueKind.Object &&
             Element.TryGetPropertyIgnoreCase(PluginReference.InlineConfigKey, out var config) &&
