@@ -134,42 +134,6 @@ public sealed class ConfigValidateTests : IDisposable
         Assert.DoesNotContain("plugins[0].urlsToWatch", GetPaths(result, "warnings"));
     }
 
-    [Theory]
-    [InlineData("0.0.1")]
-    [InlineData("latest")]
-    public async Task ReportsUnsatisfiedOrInvalidRequiredVersion(string requiredVersion)
-    {
-        var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
-            {
-              "requiredVersion": "{{requiredVersion}}",
-              "plugins": [
-                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }
-              ],
-              "urlsToWatch": ["https://api.example.com/*"]
-            }
-            """);
-
-        Assert.Contains("requiredVersion", GetPaths(result, "errors"));
-        Assert.Equal(2, exitCode);
-    }
-
-    [Fact]
-    public async Task AcceptsSatisfiedRequiredVersion()
-    {
-        var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
-            {
-              "requiredVersion": ">=0.0.1",
-              "plugins": [
-                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }
-              ],
-              "urlsToWatch": ["https://api.example.com/*"]
-            }
-            """);
-
-        Assert.DoesNotContain("requiredVersion", GetPaths(result, "errors"));
-        Assert.Equal(0, exitCode);
-    }
-
     [Fact]
     public async Task ReportsMissingConfigSection()
     {
@@ -521,7 +485,6 @@ public sealed class ConfigValidateTests : IDisposable
         Assert.Equal(0, exitCode);
         Assert.Empty(GetPaths(result, "errors"));
         Assert.DoesNotContain(GetPaths(result, "warnings"), p => p.StartsWith("mySection", StringComparison.Ordinal));
-        Assert.DoesNotContain(VersionRequirementKey, GetPaths(result, "warnings"));
     }
 
     [Theory]
@@ -944,7 +907,6 @@ public sealed class ConfigValidateTests : IDisposable
     {
         var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
             {
-              "requiredVersion": ">=0.0.1",
               "reportsFolder": "reports",
               "plugins": [
                 { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "mySection" }
@@ -990,7 +952,6 @@ public sealed class ConfigValidateTests : IDisposable
     {
         var (exitCode, result) = await ValidateWithExitCodeAsync("""
             {
-              "requiredVersion": ">=0.0.1",
               "port": 3000,
               "apiPort": 3001,
               "ipAddress": "192.168.1.10",
@@ -1019,69 +980,66 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ReportsSchemaThatDoesNotSatisfyRequiredVersion(bool portable)
+    [InlineData("4.2.0", "4.2.0", false)]
+    [InlineData("4.2.0", "4.2.1", false)]
+    [InlineData("4.2.1", "4.2.0", true)]
+    [InlineData("4.1.0", "4.2.0", true)]
+    [InlineData("4.2.0", "5.0.0", true)]
+    [InlineData("4.2.0", "3.9.9", true)]
+    [InlineData("4.2.0", "4.2.0-beta.1", false)]
+    [InlineData("4.2.0", "4.2.0+build.1", false)]
+    [InlineData("4.2.0-beta.1", "4.2.0", false)]
+    public void WarnsWhenSchemaVersionIsNotCompatible(string schemaVersion, string installedVersion, bool warns)
+    {
+        var schemaUrl = $"https://example.com/schemas/v{schemaVersion}/rc.schema.json";
+
+        var warning = ProxyUtils.GetSchemaVersionMismatchWarning(schemaUrl, installedVersion);
+
+        if (warns)
+        {
+            Assert.Equal(
+                $"This configuration targets Dev Proxy {schemaVersion}, but version {installedVersion} is installed. Some settings might not work. Use a matching Dev Proxy version.",
+                warning);
+        }
+        else
+        {
+            Assert.Null(warning);
+        }
+    }
+
+    [Fact]
+    public async Task IgnoresLegacyRequiredVersionSetting()
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""
+            {
+              "requiredVersion": ">=99.0.0",
+              "urlsToWatch": []
+            }
+            """);
+
+        Assert.Equal(0, exitCode);
+        Assert.DoesNotContain("requiredVersion", GetPaths(result, "errors"));
+    }
+
+    [Fact]
+    public async Task ReportsSchemaVersionMismatchAsWarningEvenWhenPortable()
     {
         var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
             {
               "$schema": "https://example.com/schemas/v0.0.1/rc.schema.json",
-              "requiredVersion": ">={{ProxyUtils.NormalizeVersion(ProxyUtils.ProductVersion)}}",
               "plugins": [
                 { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "mySection" }
               ],
               "urlsToWatch": ["https://api.example.com/*"],
-              "mySection": { "$schema": "https://example.com/schemas/v0.0.1/plugin.schema.json" }
-            }
-            """, portable: portable);
-
-        Assert.Equal(portable ? 2 : 0, exitCode);
-        var messages = GetMessages(result, portable ? "errors" : "warnings");
-        Assert.Contains(messages, m => m.Path == "$schema" && m.Message.Contains("doesn't satisfy", StringComparison.Ordinal));
-        Assert.Contains(messages, m => m.Path == "mySection.$schema" && m.Message.Contains("doesn't satisfy", StringComparison.Ordinal));
-    }
-
-    [Theory]
-    [InlineData("4.2.0-beta.1")]
-    [InlineData("^4.2.0-beta.1")]
-    [InlineData("<4.2.0")]
-    public async Task AcceptsStableSchemaForPrereleaseRequiredVersion(string requiredVersion)
-    {
-        var (_, result) = await ValidateWithExitCodeAsync($$"""
-            {
-              "$schema": "https://example.com/schemas/v4.2.0/rc.schema.json",
-              "requiredVersion": "{{requiredVersion}}",
-              "urlsToWatch": []
+              "mySection": { "$schema": "{{SectionSchemaUrl}}", "rate": 1 }
             }
             """, portable: true);
 
-        Assert.DoesNotContain(GetMessages(result, "errors").Concat(GetMessages(result, "warnings")),
-            m => m.Path == "$schema" && m.Message.Contains("doesn't satisfy", StringComparison.Ordinal));
-        Assert.DoesNotContain("$schema", GetPaths(result, "errors"));
-    }
-
-    [Theory]
-    [InlineData("4.2.0", "^4.2.0")]
-    [InlineData("4.2.0-beta.1", "^4.2.0-beta.1")]
-    [InlineData("4.2.0-beta.1+abc123", "^4.2.0-beta.1")]
-    public void SuggestsRequiredVersionThatTheRunningVersionSatisfies(string productVersion, string expected)
-    {
-        var suggestion = ConfigPortabilityChecker.GetSuggestedRequiredVersion(productVersion);
-
-        Assert.Equal(expected, suggestion);
-        Assert.True(VersionRequirement.TryIsSatisfiedBy(suggestion, productVersion, out var isSatisfied));
-        Assert.True(isSatisfied);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ReportsMissingRequiredVersionOnlyWhenPortable(bool portable)
-    {
-        var (_, result) = await ValidateWithExitCodeAsync("""{ "urlsToWatch": [] }""", portable: portable);
-
-        Assert.Equal(portable, GetPaths(result, "warnings").Contains(VersionRequirementKey));
-        Assert.DoesNotContain(VersionRequirementKey, GetPaths(result, "errors"));
+        Assert.Equal(0, exitCode);
+        var warnings = GetMessages(result, "warnings");
+        Assert.Contains(warnings, m => m.Path == "$schema" && m.Message.Contains("Some settings might not work", StringComparison.Ordinal));
+        Assert.Contains(warnings, m => m.Path == "mySection.$schema" && m.Message.Contains("Some settings might not work", StringComparison.Ordinal));
+        Assert.Empty(GetPaths(result, "errors"));
     }
 
     [Theory]
@@ -1129,11 +1087,8 @@ public sealed class ConfigValidateTests : IDisposable
         return (exitCode, doc.RootElement.Clone());
     }
 
-    private const string VersionRequirementKey = "requiredVersion";
-
     private static string GetPluginConfig(string section) => $$"""
         {
-          "requiredVersion": ">=0.0.1",
           "plugins": [
             { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "mySection" }
           ],
@@ -1151,7 +1106,6 @@ public sealed class ConfigValidateTests : IDisposable
         File.WriteAllText(Path.Combine(folder, ".devproxy", "mocks", "mocks.json").EnsureFolder(), """{ "mocks": [] }""");
         File.WriteAllText(Path.Combine(folder, ".devproxy", "devproxyrc.json"), $$"""
             {
-              "requiredVersion": ">=0.0.1",
               "plugins": [
                 { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "mySection" }
               ],
@@ -1178,14 +1132,12 @@ public sealed class ConfigValidateTests : IDisposable
         section is null
             ? $$"""
                 {
-                  "requiredVersion": ">=0.0.1",
                   "plugins": [{ "name": "{{pluginName}}", "enabled": true, "pluginPath": {{RealPluginPath}} }],
                   "urlsToWatch": ["https://api.example.com/*"]
                 }
                 """
             : $$"""
                 {
-                  "requiredVersion": ">=0.0.1",
                   "plugins": [{ "name": "{{pluginName}}", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "mySection" }],
                   "urlsToWatch": ["https://api.example.com/*"],
                   "mySection": {{section}}

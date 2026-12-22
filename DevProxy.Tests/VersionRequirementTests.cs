@@ -78,49 +78,5 @@ public class VersionRequirementTests
     public void RejectsInvalidRange(string range)
     {
         Assert.False(VersionRequirement.TryIsSatisfiedBy(range, "4.1.0", out _));
-        Assert.Contains("is not a valid value for 'requiredVersion'", VersionRequirement.GetError(range, "4.1.0"), StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData("4.2.0-beta.1", "4.2.0", true)]
-    [InlineData("^4.2.0-beta.1", "4.2.0", true)]
-    [InlineData("<4.2.0", "4.2.0", true)]
-    [InlineData(">=4.1.0 <4.2.0-beta.2", "4.2.0", true)]
-    [InlineData("^4.2.0", "4.2.0", true)]
-    [InlineData(">4.2.0", "4.2.0", false)]
-    [InlineData("<4.2.0-0", "4.2.0", false)]
-    [InlineData("^4.2.1-beta.1", "4.2.0", false)]
-    [InlineData("4.1.0-beta.1", "4.2.0", false)]
-    [InlineData("^4.1.0", "4.2.0", true)]
-    [InlineData("^4.2.0", "4.1.0", false)]
-    [InlineData("4.1.0 || 4.2.0-rc.1", "4.2.0", true)]
-    [InlineData("4.2.0", "not-a-version", false)]
-    public void ChecksIfAnyBuildOfVersionSatisfiesRange(string range, string version, bool expected)
-    {
-        Assert.True(VersionRequirement.TryIsSatisfiedByAnyBuildOf(range, version, out var isSatisfied));
-        Assert.Equal(expected, isSatisfied);
-    }
-
-    [Theory]
-    [InlineData("4.2.0 || latest")]
-    [InlineData("")]
-    public void RejectsInvalidRangeForAnyBuildOfVersion(string range) =>
-        Assert.False(VersionRequirement.TryIsSatisfiedByAnyBuildOf(range, "4.2.0", out _));
-
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("4.1.0")]
-    public void ReturnsNoErrorWhenNotRequiredOrSatisfied(string? requiredVersion) =>
-        Assert.Null(VersionRequirement.GetError(requiredVersion, "4.1.0"));
-
-    [Fact]
-    public void ReturnsErrorWithRequiredAndInstalledVersion()
-    {
-        var error = VersionRequirement.GetError("^5.0.0", "4.1.0");
-
-        Assert.NotNull(error);
-        Assert.Contains("requires Dev Proxy ^5.0.0", error, StringComparison.Ordinal);
-        Assert.Contains("version 4.1.0 is installed", error, StringComparison.Ordinal);
     }
 }
