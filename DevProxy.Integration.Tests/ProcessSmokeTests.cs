@@ -359,6 +359,122 @@ public sealed class ProcessSmokeTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task JsonOutput_RecordingIndicator_IsLoggedAsJsonLines(bool summary)
+    {
+        var hostDll = LocateHostDll();
+        Assert.True(File.Exists(hostDll), $"DevProxy host not built at {hostDll}. Run `dotnet build DevProxy` first.");
+
+        var workDir = Directory.CreateTempSubdirectory("devproxy-recording-");
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(workDir.FullName, "mocks.json"), MocksFile);
+            await File.WriteAllTextAsync(Path.Combine(workDir.FullName, "devproxyrc.json"), ConfigFile);
+            var logFile = Path.Combine(workDir.FullName, "devproxy.log");
+            string[] args = summary
+                ? ["--output", "json", "--summary", "--log-file", logFile]
+                : ["--output", "json"];
+
+            using var process = StartHost(hostDll, workDir.FullName,
+                new Dictionary<string, string> { ["DEV_PROXY_API_TOKEN"] = SyntheticApiToken }, args);
+            try
+            {
+                var stdout = new System.Text.StringBuilder();
+                using var cts = new CancellationTokenSource(s_startupTimeout);
+
+                // The result record (or the startup record in summary mode) carries the API URL.
+                string? apiUrl = null;
+                while (apiUrl is null)
+                {
+                    var line = await ReadLineAsync(process.StandardOutput, cts.Token);
+                    Assert.True(line is not null, $"Dev Proxy didn't print the API URL.\nSTDOUT:\n{stdout}");
+                    _ = stdout.AppendLine(line);
+                    using var record = JsonDocument.Parse(line);
+                    if (record.RootElement.TryGetProperty("data", out var data) &&
+                        data.ValueKind == JsonValueKind.Object &&
+                        data.TryGetProperty("apiUrl", out var url))
+                    {
+                        apiUrl = url.GetString();
+                    }
+                }
+
+                using (var client = new HttpClient())
+                {
+                    client.DefaultRequestHeaders.Authorization = new("Bearer", SyntheticApiToken);
+                    foreach (var recording in new[] { "true", "false" })
+                    {
+                        using var content = new StringContent($"{{\"recording\":{recording}}}", System.Text.Encoding.UTF8, "application/json");
+                        using var response = await client.PostAsync(new Uri($"{apiUrl}/proxy"), content, cts.Token);
+                        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                    }
+                }
+
+                if (summary)
+                {
+                    while (!(File.Exists(logFile) && ReadShared(logFile).Contains("Recording stopped", StringComparison.Ordinal)))
+                    {
+                        Assert.False(cts.IsCancellationRequested, $"The full log didn't record the indicator.\nLOG:\n{(File.Exists(logFile) ? ReadShared(logFile) : "")}");
+                        await Task.Delay(200, CancellationToken.None);
+                    }
+                }
+                else
+                {
+                    while (!stdout.ToString().Contains("Recording stopped", StringComparison.Ordinal))
+                    {
+                        var line = await ReadLineAsync(process.StandardOutput, cts.Token);
+                        Assert.True(line is not null, $"Dev Proxy didn't log the recording indicator.\nSTDOUT:\n{stdout}");
+                        _ = stdout.AppendLine(line);
+                    }
+                }
+
+                StopHost(process);
+                _ = stdout.Append(await process.StandardOutput.ReadToEndAsync(CancellationToken.None));
+                var stderr = await process.StandardError.ReadToEndAsync(CancellationToken.None);
+                var console = stdout + stderr;
+
+                foreach (var line in console.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    var exception = Record.Exception(() => JsonDocument.Parse(line).Dispose());
+                    Assert.True(exception is null, $"Console output isn't JSONL: {line}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+                }
+
+                var indicatorOutput = summary ? ReadShared(logFile) : console;
+                var messages = indicatorOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(line =>
+                    {
+                        using var record = JsonDocument.Parse(line);
+                        var root = record.RootElement;
+                        return root.GetProperty("type").GetString() == "log" ? root.GetProperty("message").GetString() : null;
+                    })
+                    .ToArray();
+                Assert.Contains("Recording started", messages);
+                Assert.Contains("Recording stopped", messages);
+                if (summary)
+                {
+                    Assert.DoesNotContain("Recording started", console, StringComparison.Ordinal);
+                    Assert.DoesNotContain("Recording stopped", console, StringComparison.Ordinal);
+                }
+            }
+            finally
+            {
+                StopHost(process);
+            }
+        }
+        finally
+        {
+            DeleteWorkDir(workDir);
+        }
+    }
+
+    private static string ReadShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
+    [Theory]
     [InlineData("text")]
     [InlineData("json")]
     public async Task Detach_WithCapturedOutput_ParentOutputReachesEofWhileDaemonKeepsRunning(string output)
