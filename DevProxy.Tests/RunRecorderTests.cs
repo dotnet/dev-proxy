@@ -6,6 +6,7 @@ using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Proxy.Http;
 using DevProxy.Commands;
+using DevProxy.Logging;
 using DevProxy.Plugins;
 using DevProxy.Plugins.Behavior;
 using DevProxy.Plugins.Mocking;
@@ -18,6 +19,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Globalization;
 using System.Reflection;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Xunit;
 
@@ -99,6 +101,31 @@ public sealed class RunRecorderTests
             f => Assert.Equal(("violation", "RetryAfterPlugin", "retried early", 1L, "https://api.contoso.com/orders"), (f.Type, f.Plugin, f.Finding, f.Count, f.ExampleUrl)),
             f => Assert.Equal(("GenericRandomErrorPlugin", "500 InternalServerError"), (f.Plugin, f.Finding)),
             f => Assert.Equal(("LatencyPlugin", (string?)null), (f.Plugin, f.ExampleUrl)));
+    }
+
+    [Fact]
+    public void JsonSummaryRecord_IncludesProxyFailuresAndOverflowCount()
+    {
+        var recorder = new RunRecorder();
+        IProxyFailureRecorder failures = recorder;
+        const string diagnostic = "Could not resolve the upstream host.";
+        for (var i = 0; i < 100; i++)
+        {
+            _ = failures.RecordProxyFailure($"host{i.ToString(CultureInfo.InvariantCulture)}.example.test", diagnostic);
+        }
+        _ = failures.RecordProxyFailure("host0.example.test", diagnostic);
+        _ = failures.RecordProxyFailure("overflow.example.test", diagnostic);
+
+        using var record = JsonDocument.Parse(JsonOutputRecord.Format("summary", recorder.GetSummary()));
+
+        Assert.Equal("summary", record.RootElement.GetProperty("type").GetString());
+        var data = record.RootElement.GetProperty("data");
+        var first = data.GetProperty("proxyFailures")[0];
+        Assert.Equal("host0.example.test", first.GetProperty("host").GetString());
+        Assert.Equal(diagnostic, first.GetProperty("diagnostic").GetString());
+        Assert.Equal(2, first.GetProperty("count").GetInt64());
+        Assert.Equal(100, data.GetProperty("proxyFailures").GetArrayLength());
+        Assert.Equal(1, data.GetProperty("additionalProxyFailures").GetInt64());
     }
 
     [Fact]

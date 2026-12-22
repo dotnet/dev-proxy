@@ -134,16 +134,32 @@ public sealed class RequestLogCompletionIntegrationTests
 
     private static async Task<NetworkStream> ConnectTunnelAsync(int proxyPort, string host, CancellationToken cancellationToken)
     {
-        var tcp = new TcpClient();
-        await tcp.ConnectAsync(IPAddress.Loopback, proxyPort, cancellationToken);
-        var stream = new NetworkStream(tcp.Client, ownsSocket: true);
-        await stream.WriteAsync(Encoding.ASCII.GetBytes(
-            $"CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n"), cancellationToken);
-        var established = "HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray();
-        var response = new byte[established.Length];
-        await stream.ReadExactlyAsync(response, cancellationToken);
-        Assert.Equal(established, response);
-        return stream;
+        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        NetworkStream? stream = null;
+        try
+        {
+            await socket.ConnectAsync(IPAddress.Loopback, proxyPort, cancellationToken);
+            stream = new NetworkStream(socket, ownsSocket: true);
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(
+                $"CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n"), cancellationToken);
+            var established = "HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray();
+            var response = new byte[established.Length];
+            await stream.ReadExactlyAsync(response, cancellationToken);
+            Assert.Equal(established, response);
+            return stream;
+        }
+        catch
+        {
+            if (stream is null)
+            {
+                socket.Dispose();
+            }
+            else
+            {
+                await stream.DisposeAsync();
+            }
+            throw;
+        }
     }
 
     private static async Task AssertCertificateRejectionReportedAsync(
