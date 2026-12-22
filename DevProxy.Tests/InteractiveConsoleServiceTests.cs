@@ -2,10 +2,13 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
+using DevProxy.Abstractions.Plugins;
+using DevProxy.Abstractions.Proxy;
 using DevProxy.Proxy;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -17,7 +20,10 @@ namespace DevProxy.Tests;
 /// </summary>
 public sealed class InteractiveConsoleServiceTests
 {
-    private static (InteractiveConsoleService service, FakeProxyStateController controller) CreateService()
+    private static (InteractiveConsoleService service, FakeProxyStateController controller) CreateService(
+        IEnumerable<IPlugin>? plugins = null,
+        RunRecorder? runRecorder = null,
+        ILogger<InteractiveConsoleService>? logger = null)
     {
         var controller = new FakeProxyStateController();
         var service = new InteractiveConsoleService(
@@ -26,8 +32,17 @@ public sealed class InteractiveConsoleServiceTests
             new RecordingConsole { IsInputRedirected = true },
             new FakeServer(),
             new FakeLifetime(),
-            NullLogger<InteractiveConsoleService>.Instance);
+            plugins ?? [],
+            runRecorder ?? new(),
+            logger ?? NullLogger<InteractiveConsoleService>.Instance);
         return (service, controller);
+    }
+
+    private static RunRecorder StartedRunRecorder()
+    {
+        var runRecorder = new RunRecorder();
+        runRecorder.MarkStarted(OutputFormat.Text);
+        return runRecorder;
     }
 
     [Fact]
@@ -49,6 +64,53 @@ public sealed class InteractiveConsoleServiceTests
         await service.StopAsync(CancellationToken.None);
 
         Assert.Equal(0, controller.StopRecordingCalls);
+    }
+
+    [Fact]
+    public async Task StopAsync_ReportingPluginWithoutRecording_Warns()
+    {
+        var logger = new RecordingLogger<InteractiveConsoleService>();
+        var (service, _) = CreateService([new TestReportingPlugin(), new TestPlugin()], StartedRunRecorder(), logger);
+
+        await service.StopAsync(CancellationToken.None);
+
+        var (level, _, message) = Assert.Single(logger.Entries);
+        Assert.Equal(LogLevel.Warning, level);
+        Assert.StartsWith($"Recording never started, so {nameof(TestReportingPlugin)} didn't produce a report.", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task StopAsync_ReportingPluginAfterRecording_DoesNotWarn()
+    {
+        var logger = new RecordingLogger<InteractiveConsoleService>();
+        var runRecorder = StartedRunRecorder();
+        runRecorder.MarkRecordingStarted();
+        var (service, _) = CreateService([new TestReportingPlugin()], runRecorder, logger);
+
+        await service.StopAsync(CancellationToken.None);
+
+        Assert.Empty(logger.Entries);
+    }
+
+    [Fact]
+    public async Task StopAsync_NoReportingPluginWithoutRecording_DoesNotWarn()
+    {
+        var logger = new RecordingLogger<InteractiveConsoleService>();
+        var (service, _) = CreateService([new TestPlugin()], StartedRunRecorder(), logger);
+
+        await service.StopAsync(CancellationToken.None);
+
+        Assert.Empty(logger.Entries);
+    }
+
+    private sealed class TestReportingPlugin() : BaseReportingPlugin(NullLogger.Instance, new HashSet<UrlToWatch>())
+    {
+        public override string Name => nameof(TestReportingPlugin);
+    }
+
+    private sealed class TestPlugin() : BasePlugin(NullLogger.Instance, new HashSet<UrlToWatch>())
+    {
+        public override string Name => nameof(TestPlugin);
     }
 
     private sealed class FakeServer : IServer

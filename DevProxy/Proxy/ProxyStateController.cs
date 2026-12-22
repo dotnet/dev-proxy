@@ -12,6 +12,7 @@ sealed class ProxyStateController(
     IProxyState proxyState,
     IEnumerable<IPlugin> plugins,
     IHostApplicationLifetime hostApplicationLifetime,
+    RunRecorder runRecorder,
     ILogger<ProxyStateController> logger) : IProxyStateController
 {
     private static readonly Lock consoleLock = new();
@@ -31,6 +32,7 @@ sealed class ProxyStateController(
         }
 
         ProxyState.IsRecording = true;
+        runRecorder.MarkRecordingStarted();
         PrintRecordingIndicator(ProxyState.IsRecording);
     }
 

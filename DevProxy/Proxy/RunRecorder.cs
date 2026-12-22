@@ -111,6 +111,7 @@ public sealed class RunRecorder : IRunRecorder
     private readonly Dictionary<string, PluginCounters> _plugins = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Type, string Plugin, string Finding), FindingCounter> _findings = [];
     private volatile bool _stopRequested;
+    private volatile bool _recordingStarted;
     // Registering, violating and resolving an expectation are synchronized,
     // so that each expectation counts once, as either passed or failed
     private readonly Lock _expectationsLock = new();
@@ -138,6 +139,14 @@ public sealed class RunRecorder : IRunRecorder
     public bool StopRequested => _stopRequested;
 
     public void MarkStopRequested() => _stopRequested = true;
+
+    /// <summary>
+    /// True once recording started, in any run since Dev Proxy started.
+    /// Reporting plugins only produce reports for recorded requests.
+    /// </summary>
+    public bool RecordingStarted => _recordingStarted;
+
+    public void MarkRecordingStarted() => _recordingStarted = true;
 
     /// <summary>
     /// Marks when Dev Proxy stopped accepting requests, for example on
