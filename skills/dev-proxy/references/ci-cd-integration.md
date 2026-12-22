@@ -286,7 +286,7 @@ steps:
 
   - script: |
       mkdir -p ~/.config/dev-proxy
-      CI=true ./devproxy/devproxy --config-file .devproxy/config.json > $(LOG_FILE) 2>&1 &
+      CI=true ./devproxy/devproxy --config-file .devproxy/config.json --as-system-proxy false --install-cert false > $(LOG_FILE) 2>&1 &
       echo "Waiting for Dev Proxy to start..."
       while true; do
         if grep -q "Dev Proxy listening on" $(LOG_FILE); then break; fi
@@ -346,7 +346,7 @@ bash -c "$(curl -sL https://aka.ms/devproxy/setup.sh)" -- v4.0.0
 
 ```bash
 mkdir -p ~/.config/dev-proxy
-CI=true ./devproxy/devproxy > devproxy.log 2>&1 &
+CI=true ./devproxy/devproxy --as-system-proxy false --install-cert false > devproxy.log 2>&1 &
 ```
 
 ### 3. Wait for Startup
@@ -374,7 +374,7 @@ With v4.0.0 and earlier, extract the certificate with OpenSSL:
 openssl pkcs12 -in ~/.config/dev-proxy/rootCert.pfx -clcerts -nokeys -out dev-proxy-ca.crt -passin pass:""
 ```
 
-Then add the certificate to the system trust store:
+Pass the certificate only to the processes that call the API, for example `NODE_EXTRA_CA_CERTS=dev-proxy-ca.crt`, `SSL_CERT_FILE` (a bundle with the system roots and the Dev Proxy certificate) or `CURL_CA_BUNDLE`. Only for clients that don't read these variables, add the certificate to the trust store of the ephemeral runner:
 
 ```bash
 sudo cp dev-proxy-ca.crt /usr/local/share/ca-certificates/
@@ -450,7 +450,7 @@ LOG_FILE=${LOG_FILE:-devproxy.log}
 CONFIG_FILE=${CONFIG_FILE:-.devproxy/devproxyrc.json}
 
 mkdir -p ~/.config/dev-proxy
-CI=true ./devproxy/devproxy --config-file "$CONFIG_FILE" > "$LOG_FILE" 2>&1 &
+CI=true ./devproxy/devproxy --config-file "$CONFIG_FILE" --as-system-proxy false --install-cert false > "$LOG_FILE" 2>&1 &
 
 while true; do
   if grep -q "Dev Proxy listening on" "$LOG_FILE"; then break; fi

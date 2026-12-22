@@ -10,7 +10,7 @@ A configuration file follows a specific property order: `$schema`, then `plugins
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
     {
       "name": "RetryAfterPlugin",
@@ -28,7 +28,7 @@ A configuration file follows a specific property order: `$schema`, then `plugins
     "https://jsonplaceholder.typicode.com/*"
   ],
   "genericRandomErrorPlugin": {
-    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/genericrandomerrorplugin.schema.json",
+    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/genericrandomerrorplugin.schema.json",
     "errorsFile": "devproxy-errors.json",
     "rate": 50
   },
@@ -303,7 +303,7 @@ Detached mode runs Dev Proxy in the background as a separate process. Use it for
 ### Starting in Detached Mode
 
 ```bash
-devproxy --detach
+devproxy --detach --as-system-proxy false --install-cert false --port 0 --api-port 0
 ```
 
 Output includes PID, proxy URL, API URL, and log file path. Use `devproxy api token --pid <PID>` to get the API token:
@@ -320,7 +320,7 @@ Dev Proxy started in background.
 For machine-readable output (useful in CI/CD), combine with `--output json`:
 
 ```bash
-devproxy --detach --output json
+devproxy --detach --output json --as-system-proxy false --install-cert false --port 0 --api-port 0
 ```
 
 ```json
@@ -329,16 +329,16 @@ devproxy --detach --output json
 
 ### Common Detached Mode Patterns
 
-Run detached without modifying system proxy settings and with OS-assigned ports:
+Run detached without modifying system proxy settings or trusting the certificate, and with OS-assigned ports:
 
 ```bash
-devproxy --detach --as-system-proxy false --port 0 --api-port 0
+devproxy --detach --as-system-proxy false --install-cert false --port 0 --api-port 0
 ```
 
 Run detached with a specific config:
 
 ```bash
-devproxy --detach --config-file .devproxy/devproxyrc.json
+devproxy --detach --config-file .devproxy/devproxyrc.json --as-system-proxy false --install-cert false --port 0 --api-port 0
 ```
 
 ### Managing Detached Instances
@@ -361,6 +361,8 @@ You can run multiple detached instances simultaneously when using `--as-system-p
 
 ## Common Commands
 
+Add `--as-system-proxy false --install-cert false --port 0 --api-port 0` to every command that starts Dev Proxy, unless the user asks to register it as the system proxy or trust its certificate. The table omits them for brevity.
+
 | Command | Description |
 |---------|-------------|
 | `devproxy` | Start with default/local config |
@@ -382,9 +384,9 @@ You can run multiple detached instances simultaneously when using `--as-system-p
 Limit interception to specific processes:
 
 ```bash
-devproxy --watch-process-names msedge node
-devproxy --watch-pids 1234 5678
-devproxy --watch-process-names code --watch-process-tree
+devproxy --watch-process-names msedge node --as-system-proxy false --install-cert false --port 0 --api-port 0
+devproxy --watch-pids 1234 5678 --as-system-proxy false --install-cert false --port 0 --api-port 0
+devproxy --watch-process-names code --watch-process-tree --as-system-proxy false --install-cert false --port 0 --api-port 0
 ```
 
 Or filter by request headers:
