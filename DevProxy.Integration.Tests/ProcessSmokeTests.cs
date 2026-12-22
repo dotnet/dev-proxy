@@ -220,13 +220,11 @@ public sealed class ProcessSmokeTests
     [InlineData("information")]
     public async Task ConfigReload_KeepsRecordingStartedThroughApi(string reloadedLogLevel)
     {
-        var host = Path.Combine(Path.GetDirectoryName(LocateHostDll())!,
-            OperatingSystem.IsWindows() ? "devproxy.exe" : "devproxy");
-        Assert.True(File.Exists(host), "Build DevProxy before running process smoke tests.");
-
         var workDir = Directory.CreateTempSubdirectory("devproxy-reload-recording-");
         var managementDir = workDir.CreateSubdirectory("management");
-        var environment = new Dictionary<string, string> { ["DEV_PROXY_API_TOKEN"] = SyntheticApiToken };
+        var (host, environment, _) = GetIsolatedCommandHost(workDir.FullName);
+        Assert.True(File.Exists(host), "Build DevProxy before running process smoke tests.");
+        environment["DEV_PROXY_API_TOKEN"] = SyntheticApiToken;
         int? pid = null;
         string? logFile = null;
         try
@@ -255,7 +253,7 @@ public sealed class ProcessSmokeTests
             logFile = started.GetProperty("logFile").GetString();
             var pidArg = pid.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
-            var status = GetResultData((await RunCommandAsync(host, managementDir.FullName, ["status", "--pid", pidArg, "--output", "json"])).Output);
+            var status = GetResultData((await RunCommandAsync(host, managementDir.FullName, ["status", "--pid", pidArg, "--output", "json"], environment)).Output);
             using (var client = new HttpClient { BaseAddress = new(status.GetProperty("apiUrl").GetString()!) })
             {
                 client.DefaultRequestHeaders.Authorization = new("Bearer", SyntheticApiToken);
@@ -272,7 +270,7 @@ public sealed class ProcessSmokeTests
             while (true)
             {
                 await Task.Delay(100, reloadTimeout.Token);
-                var reloadedStatus = await RunCommandAsync(host, managementDir.FullName, ["status", "--pid", pidArg, "--output", "json"]);
+                var reloadedStatus = await RunCommandAsync(host, managementDir.FullName, ["status", "--pid", pidArg, "--output", "json"], environment);
                 if (reloadedStatus.ExitCode != 0)
                 {
                     continue;
@@ -293,7 +291,7 @@ public sealed class ProcessSmokeTests
                 if (pid.HasValue)
                 {
                     var stopped = await RunCommandAsync(host, managementDir.FullName,
-                        ["stop", "--pid", pid.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
+                        ["stop", "--pid", pid.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)], environment);
                     Assert.Equal(0, stopped.ExitCode);
                 }
             }
