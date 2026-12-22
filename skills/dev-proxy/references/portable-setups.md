@@ -49,6 +49,8 @@ The project is the nearest folder above the config file that contains `.git`. Wi
 
 With `include`, global settings (`watchPids`, `port`, `apiPort`, `ipAddress`, `apiIpAddress`, `reportsFolder`) are checked once for the composed configuration, like Dev Proxy uses them: a value in the root config wins, so an included config's value that the root overrides isn't reported. A value that only an included config sets is reported with that file as its source. Plugins, their config sections and `$schema` are checked per file.
 
+Symbolic link checks also cover files and subfolders inside `apiSpecsFolderPath` and `specsFolder`. The folder path is relative to the config file that sets it. Findings identify the affected entry under the folder setting and report the included file as the source when applicable.
+
 These are always warnings, also with `--portable`:
 
 - `port`, `apiPort`, `ipAddress` and `apiIpAddress` set to values other than the defaults.
