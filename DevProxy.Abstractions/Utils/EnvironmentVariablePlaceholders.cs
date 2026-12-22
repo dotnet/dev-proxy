@@ -32,6 +32,12 @@ public static partial class EnvironmentVariablePlaceholders
         !string.IsNullOrEmpty(value) && PlaceholderRegex().IsMatch(value);
 
     /// <summary>
+    /// Returns true if the value contains a placeholder that isn't escaped.
+    /// </summary>
+    internal static bool ContainsUnescapedPlaceholder(string? value) =>
+        !string.IsNullOrEmpty(value) && PlaceholderRegex().Matches(value).Any(m => !m.Groups["escape"].Success);
+
+    /// <summary>
     /// Resolves placeholders in a string value using process environment variables.
     /// </summary>
     public static string Resolve(string value, ICollection<string>? unresolvedVariables = null) =>

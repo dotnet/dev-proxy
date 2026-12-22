@@ -420,8 +420,10 @@ public static class ProxyUtils
             try
             {
                 logger.LogDebug("Validating JSON");
-                var isValid = token!.IsValid(schema, out IList<ValidationError> errors);
-                return new(isValid ? SchemaValidationStatus.Valid : SchemaValidationStatus.Invalid, [.. errors.SelectMany(GetErrorMessages)]);
+                var document = token!;
+                _ = document.IsValid(schema, out IList<ValidationError> errors);
+                List<string> messages = [.. errors.SelectMany(error => GetErrorMessages(error, document))];
+                return new(messages.Count == 0 ? SchemaValidationStatus.Valid : SchemaValidationStatus.Invalid, messages);
             }
             catch (Exception ex)
             {
@@ -670,13 +672,29 @@ public static class ProxyUtils
 
     // Errors in subschemas that must all match, like the plugin schemas that the
     // config schema applies to inline plugin config, are reported as a single
-    // error without details, so report the underlying errors instead
-    private static IEnumerable<string> GetErrorMessages(ValidationError error) =>
+    // error without details, so report the underlying errors instead.
+    // Values with environment variable placeholders are only known when the
+    // proxy runs, so they're assumed to be valid.
+    private static IEnumerable<string> GetErrorMessages(ValidationError error, JToken document) =>
         error.ErrorType is (ErrorType.AllOf or ErrorType.Then or ErrorType.Else or ErrorType.Ref) && error.ChildErrors.Count > 0
-            ? error.ChildErrors.SelectMany(GetErrorMessages)
+            ? error.ChildErrors.SelectMany(childError => GetErrorMessages(childError, document))
+            : IsPlaceholderValue(document, error.Path) ? []
             : [error.LineNumber > 0
                 ? string.Format(CultureInfo.InvariantCulture, "{0} Path '{1}', line {2}, position {3}.", error.Message, error.Path, error.LineNumber, error.LinePosition)
                 : string.Format(CultureInfo.InvariantCulture, "{0} Path '{1}'.", error.Message, error.Path)];
+
+    private static bool IsPlaceholderValue(JToken document, string path)
+    {
+        try
+        {
+            return document.SelectToken(path) is JValue { Type: JTokenType.String } value &&
+                EnvironmentVariablePlaceholders.ContainsUnescapedPlaceholder(value.Value<string>());
+        }
+        catch (Newtonsoft.Json.JsonException)
+        {
+            return false;
+        }
+    }
 
     // keywords whose values are data, not schemas, so a $ref in them isn't a reference
     private static readonly HashSet<string> _schemaDataKeywords = new(["const", "default", "enum", "example", "examples"], StringComparer.Ordinal);

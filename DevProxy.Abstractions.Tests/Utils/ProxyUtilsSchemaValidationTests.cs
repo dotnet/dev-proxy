@@ -259,6 +259,22 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
         Assert.Equal(SchemaValidationStatus.SchemaUnavailable, result.Status);
     }
 
+    [Theory]
+    [InlineData("${MIN_DELAY}", true)]
+    [InlineData("${env:MIN_DELAY}", true)]
+    [InlineData("$${MIN_DELAY}", false)]
+    [InlineData("fast", false)]
+    public async Task ValidateJsonAgainstSchemaAsync_ValueWithPlaceholder_IsAssumedValid(string value, bool expectedIsValid)
+    {
+        WriteLocalSchema("""{ "type": "object", "properties": { "config": { "type": "object", "properties": { "minMs": { "type": "integer" } } } } }""");
+        using var handler = new FakeHandler(_ => throw new HttpRequestException("offline"));
+
+        var (isValid, errors) = await ValidateAsync($$"""{ "config": { "minMs": "{{value}}" } }""", UniqueSchemaUrl(), handler);
+
+        Assert.Equal(expectedIsValid, isValid);
+        Assert.Equal(expectedIsValid, !errors.Any());
+    }
+
     private void WriteLocalSchema(string contents) =>
         File.WriteAllText(Path.Combine(_schemasFolder, _schemaFile), contents);
 

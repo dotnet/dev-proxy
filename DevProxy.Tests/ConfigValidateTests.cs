@@ -238,6 +238,23 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
+    public async Task AcceptsPlaceholderForNonStringValueInInlinePluginConfig()
+    {
+        var schemaUrl = $"https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v{ProxyUtils.NormalizeVersion(ProxyUtils.ProductVersion)}/rc.schema.json";
+        var result = await ValidateAsync($$"""
+            {
+              "$schema": "{{schemaUrl}}",
+              "plugins": [
+                { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": { "minMs": "${MIN_DELAY}", "maxMs": 100 } }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        Assert.DoesNotContain(GetMessages(result, "errors"), e => e.Path == "schema" || e.Path.StartsWith("plugins", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task SkipsInlinePluginConfigChecksOfConfigSchemaWhenSchemaValidationIsDisabled()
     {
         var schemaUrl = $"https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v{ProxyUtils.NormalizeVersion(ProxyUtils.ProductVersion)}/rc.schema.json";
