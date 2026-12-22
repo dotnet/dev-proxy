@@ -461,6 +461,363 @@ public sealed class ConfigValidateTests : IDisposable
         Assert.NotEmpty(parseResult.Errors);
     }
 
+    [Fact]
+    public async Task AcceptsComposedConfiguration()
+    {
+        WriteIncludedConfig("github/devproxyrc.json", $$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "latency" }
+              ],
+              "urlsToWatch": ["https://api.github.com/*"],
+              "latency": { "$schema": "{{SectionSchemaUrl}}", "rate": 1 }
+            }
+            """);
+        WriteIncludedConfig("stripe/devproxyrc.json", $$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "latency" }
+              ],
+              "urlsToWatch": ["https://api.stripe.com/*"],
+              "latency": { "$schema": "{{SectionSchemaUrl}}", "rate": 2 }
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""
+            {
+              "include": ["github/devproxyrc.json", "stripe/devproxyrc.json"]
+            }
+            """);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+        Assert.DoesNotContain(GetPaths(result, "warnings"), p => !p.EndsWith("$schema", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ReportsIncludedConfigErrorsWithTheirSource()
+    {
+        var includedConfig = WriteIncludedConfig("api/devproxyrc.json", $$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "latency" }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"],
+              "latency": { "$schema": "{{SectionSchemaUrl}}", "rate": "fast" }
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""{ "include": ["api/devproxyrc.json"] }""");
+
+        Assert.Equal(2, exitCode);
+        var error = Assert.Single(result.GetProperty("errors").EnumerateArray());
+        Assert.StartsWith("latency", error.GetProperty("path").GetString(), StringComparison.Ordinal);
+        Assert.Equal(includedConfig, error.GetProperty("source").GetString());
+    }
+
+    [Fact]
+    public async Task ResolvesIncludedPluginPathsWithRootEnv()
+    {
+        _ = WriteIncludedConfig("a/devproxyrc.json", """
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": "${DEVPROXY_TEST_PLUGIN_PATH}" }],
+              "urlsToWatch": ["https://api.contoso.com/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
+            { "include": ["a/devproxyrc.json"], "env": { "DEVPROXY_TEST_PLUGIN_PATH": {{RealPluginPath}} } }
+            """);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(result.GetProperty("errors").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task DoesNotResolveIncludedPluginPathsWithEnvFromOtherIncludes()
+    {
+        _ = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            { "env": { "DEVPROXY_TEST_PLUGIN_PATH": {{RealPluginPath}} } }
+            """);
+        _ = WriteIncludedConfig("b/devproxyrc.json", """
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": "${DEVPROXY_TEST_PLUGIN_PATH}" }],
+              "urlsToWatch": ["https://api.contoso.com/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""{ "include": ["a/devproxyrc.json", "b/devproxyrc.json"] }""");
+
+        Assert.NotEqual(0, exitCode);
+        Assert.NotEmpty(result.GetProperty("errors").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task WarnsAboutUnresolvedPlaceholdersInRootAndIncludedConfigs()
+    {
+        var includedConfigFile = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://${DEVPROXY_TEST_UNSET_INCLUDE_HOST}/*", "https://${DEVPROXY_TEST_ROOT_HOST}/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""
+            {
+              "include": ["a/devproxyrc.json"],
+              "env": { "DEVPROXY_TEST_ROOT_HOST": "api.contoso.com" },
+              "urlsToWatch": ["https://${DEVPROXY_TEST_UNSET_ROOT_HOST}/*"]
+            }
+            """);
+
+        Assert.Equal(0, exitCode);
+        var warnings = result.GetProperty("warnings").EnumerateArray()
+            .Where(w => w.GetProperty("path").GetString() == "env")
+            .Select(w => (Source: w.TryGetProperty("source", out var source) ? source.GetString() : null, Message: w.GetProperty("message").GetString()!))
+            .ToList();
+        Assert.Equal(2, warnings.Count);
+        Assert.Contains(warnings, w => w.Source is null && w.Message.Contains("DEVPROXY_TEST_UNSET_ROOT_HOST", StringComparison.Ordinal));
+        Assert.Contains(warnings, w => w.Source == includedConfigFile && w.Message.Contains("DEVPROXY_TEST_UNSET_INCLUDE_HOST", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task WarnsAboutIncludedReporterBeforeRootReportingPlugin()
+    {
+        var includedConfigFile = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} },
+                { "name": "JsonReporter", "enabled": true, "pluginPath": {{RealPluginPath}} }
+              ],
+              "urlsToWatch": ["https://api.contoso.com/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
+            {
+              "include": ["a/devproxyrc.json"],
+              "plugins": [{ "name": "ExecutionSummaryPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://api.fabrikam.com/*"]
+            }
+            """);
+
+        Assert.Equal(0, exitCode);
+        var warning = Assert.Single(result.GetProperty("warnings").EnumerateArray(),
+            w => w.GetProperty("message").GetString()!.Contains("comes before", StringComparison.Ordinal));
+        Assert.Equal("plugins[1]", warning.GetProperty("path").GetString());
+        Assert.Equal(includedConfigFile, warning.GetProperty("source").GetString());
+        Assert.Contains("ExecutionSummaryPlugin in the root config file", warning.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("http://b.example/*")]
+    [InlineData("http://b.example/items/*")]
+    [InlineData("ws://b.example/*")]
+    public async Task DoesNotWarnAboutExcludedUrlsThatAnEarlierEntryWatches(string rootUrl)
+    {
+        _ = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["!http://b.example/*", "http://a.example/*"]
+            }
+            """);
+        _ = WriteIncludedConfig("b/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["http://b.example/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
+            { "include": ["a/devproxyrc.json", "b/devproxyrc.json"], "urlsToWatch": ["{{rootUrl}}"] }
+            """);
+
+        Assert.Equal(0, exitCode);
+        Assert.DoesNotContain(result.GetProperty("warnings").EnumerateArray(), w => w.GetProperty("path").GetString() == "urlsToWatch");
+    }
+
+    [Fact]
+    public async Task DoesNotWarnAboutExcludedUrlsThatOverlapWithAnEarlierWildcardEntry()
+    {
+        _ = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["!http://b.example/*", "http://a.example/*"]
+            }
+            """);
+        _ = WriteIncludedConfig("b/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["http://b.example/*/items"]
+            }
+            """);
+
+        // http://b.example/private/items matches the root entry and the second include
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""
+            { "include": ["a/devproxyrc.json", "b/devproxyrc.json"], "urlsToWatch": ["http://*.example/private/*"] }
+            """);
+
+        Assert.Equal(0, exitCode);
+        Assert.DoesNotContain(result.GetProperty("warnings").EnumerateArray(), w => w.GetProperty("path").GetString() == "urlsToWatch");
+    }
+
+    [Theory]
+    [InlineData("!ws://b.example/*", "http://b.example/*")]
+    [InlineData("!https://b.example/*", "wss://b.example/*")]
+    public async Task WarnsAboutUrlsShadowedByAnExclusionWithAnotherWebSocketScheme(string exclusion, string url)
+    {
+        _ = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["{{exclusion}}", "http://a.example/*"]
+            }
+            """);
+        var second = WriteIncludedConfig("b/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["{{url}}"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""
+            { "include": ["a/devproxyrc.json", "b/devproxyrc.json"] }
+            """);
+
+        Assert.Equal(0, exitCode);
+        var warning = Assert.Single(result.GetProperty("warnings").EnumerateArray(), w => w.GetProperty("path").GetString() == "urlsToWatch");
+        Assert.Equal(second, warning.GetProperty("source").GetString());
+        Assert.Contains(exclusion, warning.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ReportsStackedUrlsAndWarnsAboutUrlsShadowedByAnotherFile()
+    {
+        _ = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["!https://api.stripe.com/*", "https://api.contoso.com/*"]
+            }
+            """);
+        var second = WriteIncludedConfig("b/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://api.stripe.com/v1/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""
+            { "include": ["a/devproxyrc.json", "b/devproxyrc.json"], "urlsToWatch": ["https://api.fabrikam.com/*"] }
+            """);
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal(
+            ["https://api.fabrikam.com/*", "!https://api.stripe.com/*", "https://api.contoso.com/*", "https://api.stripe.com/v1/*"],
+            result.GetProperty("urlsToWatch").EnumerateArray().Select(u => u.GetString()));
+        var warning = Assert.Single(result.GetProperty("warnings").EnumerateArray(), w => w.GetProperty("path").GetString() == "urlsToWatch");
+        Assert.Equal(second, warning.GetProperty("source").GetString());
+        Assert.Contains("!https://api.stripe.com/*", warning.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ResolvesEnvironmentPlaceholdersWhenWarningAboutShadowedUrls()
+    {
+        _ = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["!https://${API_HOST}/*", "https://api.contoso.com/*"]
+            }
+            """);
+        var second = WriteIncludedConfig("b/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://api.stripe.com/v1/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""
+            { "include": ["a/devproxyrc.json", "b/devproxyrc.json"], "env": { "API_HOST": "api.stripe.com" } }
+            """);
+
+        Assert.Equal(0, exitCode);
+        Assert.Contains("!https://api.stripe.com/*", result.GetProperty("urlsToWatch").EnumerateArray().Select(u => u.GetString()));
+        var warning = Assert.Single(result.GetProperty("warnings").EnumerateArray(), w => w.GetProperty("path").GetString() == "urlsToWatch");
+        Assert.Equal(second, warning.GetProperty("source").GetString());
+    }
+
+    [Fact]
+    public async Task IgnoresLegacyRequiredVersionSettingInIncludedConfig()
+    {
+        _ = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "requiredVersion": ">=99.0.0",
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://a.example.com/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""{ "include": ["a/devproxyrc.json"] }""", portable: true);
+
+        Assert.Equal(0, exitCode);
+        Assert.DoesNotContain("requiredVersion", GetPaths(result, "errors"));
+        Assert.DoesNotContain("requiredVersion", GetPaths(result, "warnings"));
+    }
+
+    [Fact]
+    public async Task ReportsAbsoluteIncludePathAsMachineDependent()
+    {
+        var included = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://a.example.com/*"]
+            }
+            """);
+        var config = $$"""{ "include": [{{JsonSerializer.Serialize(included)}}] }""";
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync(config);
+        var (portableExitCode, portableResult) = await ValidateWithExitCodeAsync(config, portable: true);
+
+        Assert.Equal(0, exitCode);
+        Assert.Contains("include[0]", GetPaths(result, "warnings"));
+        Assert.Equal(2, portableExitCode);
+        Assert.Equal(["include[0]"], GetPaths(portableResult, "errors"));
+    }
+
+    [Fact]
+    public async Task DoesNotReportIncludedGlobalSettingsThatRootOverrides()
+    {
+        _ = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "watchPids": [1234],
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://a.example.com/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync(
+            """{ "include": ["a/devproxyrc.json"], "watchPids": [] }""", portable: true);
+
+        Assert.Equal(0, exitCode);
+        Assert.DoesNotContain("watchPids", GetPaths(result, "warnings"));
+    }
+
+    [Fact]
+    public async Task ReportsGlobalSettingsThatOnlyAnIncludeSetsWithTheirSource()
+    {
+        var included = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "watchPids": [1234],
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://a.example.com/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""{ "include": ["a/devproxyrc.json"] }""", portable: true);
+
+        Assert.Equal(2, exitCode);
+        var error = Assert.Single(result.GetProperty("errors").EnumerateArray(), e => e.GetProperty("path").GetString() == "watchPids");
+        Assert.Equal(included, error.GetProperty("source").GetString());
+    }
+
     [Theory]
     [InlineData(new[] { "validate" }, false)]
     [InlineData(new[] { "validate", "--portable" }, true)]
@@ -608,6 +965,114 @@ public sealed class ConfigValidateTests : IDisposable
 
         Assert.Equal(0, exitCode);
         Assert.Empty(GetPaths(result, "errors"));
+    }
+
+    [Fact]
+    public async Task StacksUrlsOfEnabledPluginsAfterTheUrlsOfTheirConfigFile()
+    {
+        _ = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "urlsToWatch": ["https://api.fabrikam.com/*"] },
+                { "name": "LatencyPlugin", "enabled": false, "pluginPath": {{RealPluginPath}}, "urlsToWatch": ["https://api.northwind.com/*"] }
+              ],
+              "urlsToWatch": ["!https://api.stripe.com/*"]
+            }
+            """);
+        _ = WriteIncludedConfig("b/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://api.stripe.com/v1/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
+            {
+              "include": ["a/devproxyrc.json", "b/devproxyrc.json"],
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "urlsToWatch": ["https://api.stripe.com/*"] }],
+              "urlsToWatch": ["https://api.contoso.com/*"]
+            }
+            """);
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal(
+            ["https://api.contoso.com/*", "https://api.stripe.com/*", "!https://api.stripe.com/*", "https://api.fabrikam.com/*", "https://api.stripe.com/v1/*"],
+            result.GetProperty("urlsToWatch").EnumerateArray().Select(u => u.GetString()));
+        Assert.DoesNotContain(result.GetProperty("warnings").EnumerateArray(), w => w.GetProperty("path").GetString() == "urlsToWatch");
+    }
+
+    [Fact]
+    public async Task ValidatesIncludedPluginSettingsWithRootValidateSchemas()
+    {
+        WriteIncludedConfig("api/devproxyrc.json", $$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "latency" }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"],
+              "latency": { "$schema": "{{SectionSchemaUrl}}", "rate": "fast" }
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""{ "include": ["api/devproxyrc.json"], "validateSchemas": false }""");
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+    }
+
+    [Fact]
+    public async Task ReportsConflictingIncludedSettingsUnlessRootSetsThem()
+    {
+        var first = WriteIncludedConfig("a/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://a.example.com/*"],
+              "logLevel": "debug"
+            }
+            """);
+        var second = WriteIncludedConfig("b/devproxyrc.json", $$"""
+            {
+              "plugins": [{ "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}} }],
+              "urlsToWatch": ["https://b.example.com/*"],
+              "logLevel": "error"
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""{ "include": ["a/devproxyrc.json", "b/devproxyrc.json"] }""");
+
+        Assert.Equal(2, exitCode);
+        var error = Assert.Single(result.GetProperty("errors").EnumerateArray());
+        Assert.Equal("logLevel", error.GetProperty("path").GetString());
+        Assert.Contains(first, error.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Contains(second, error.GetProperty("message").GetString(), StringComparison.Ordinal);
+
+        (exitCode, result) = await ValidateWithExitCodeAsync("""
+            { "include": ["a/devproxyrc.json", "b/devproxyrc.json"], "logLevel": "information" }
+            """);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+    }
+
+    [Theory]
+    [InlineData("""{ "include": ["missing.json"] }""")]
+    [InlineData("""{ "include": ["nested/devproxyrc.json"] }""")]
+    public async Task ReportsInvalidIncludes(string config)
+    {
+        WriteIncludedConfig("nested/devproxyrc.json", """{ "include": ["../other.json"], "plugins": [] }""");
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync(config);
+
+        Assert.Equal(2, exitCode);
+        Assert.Contains(GetPaths(result, "errors"), p => p.StartsWith("include", StringComparison.Ordinal));
+    }
+
+    private string WriteIncludedConfig(string relativePath, string config)
+    {
+        var path = Path.GetFullPath(Path.Combine(_tempDir, relativePath));
+        _ = Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, config);
+        return path;
     }
 
     [Fact]
@@ -854,6 +1319,32 @@ public sealed class ConfigValidateTests : IDisposable
             Assert.Contains(Path.Combine("specs", "nested", "entry"), message.Message, StringComparison.Ordinal);
             Assert.Contains(expectedMessage, message.Message, StringComparison.Ordinal);
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReportsNestedFolderLinkRelativeToIncludedConfig(bool portable)
+    {
+        var rootConfig = Path.Combine(_tempDir, "devproxyrc.json");
+        var includedConfig = Path.Combine(_tempDir, "api", "devproxyrc.json");
+        var nestedFolder = Directory.CreateDirectory(Path.Combine(_tempDir, "api", "specs", "nested")).FullName;
+        // A folder with the same name next to the root config must not be checked instead.
+        _ = Directory.CreateDirectory(Path.Combine(_tempDir, "specs"));
+        _ = File.CreateSymbolicLink(Path.Combine(nestedFolder, "entry.json"), "missing.json");
+        await WriteFileAsync(rootConfig, """{"include":["api/devproxyrc.json"]}""");
+        await WriteFileAsync(includedConfig,
+            GetDefaultInputConfig("OpenApiValidationPlugin", """{"specsFolder":"specs"}"""));
+
+        var (exitCode, result) = await ValidateFileAsync(rootConfig, portable);
+
+        Assert.Equal(portable ? 2 : 0, exitCode);
+        var finding = Assert.Single(result.GetProperty(portable ? "errors" : "warnings").EnumerateArray(),
+            entry => entry.GetProperty("path").GetString() == "mySection.specsFolder");
+        Assert.Equal(includedConfig, finding.GetProperty("source").GetString());
+        var message = finding.GetProperty("message").GetString();
+        Assert.Contains(Path.Combine("specs", "nested", "entry.json"), message, StringComparison.Ordinal);
+        Assert.Contains("doesn't exist", message, StringComparison.Ordinal);
     }
 
     [Theory]
