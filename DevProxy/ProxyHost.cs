@@ -106,6 +106,7 @@ static class ProxyHost
         _ = builder.Logging.ConfigureDevProxyLogging(builder.Configuration, options);
         var allowedOrigins = ApiSecurity.GetAllowedOrigins(builder.Configuration);
         _ = builder.Services.AddSingleton(systemProxySession);
+        _ = builder.Services.AddSingleton(proxyEnvironment);
         // Process-wide so that the run summary covers hot reloads
         runRecorder ??= new();
         _ = builder.Services.AddSingleton(runRecorder);

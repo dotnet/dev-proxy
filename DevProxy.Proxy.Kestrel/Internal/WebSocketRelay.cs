@@ -43,7 +43,7 @@ namespace DevProxy.Proxy.Kestrel.Internal;
 /// them to plugins for inspection/mocking. Until then this is a transparent relay.
 /// </para>
 /// </summary>
-internal sealed class WebSocketRelay(ILogger logger)
+internal sealed class WebSocketRelay(ILogger logger, UpstreamConnection? upstream = null)
 {
     private const int MaxResponseHeadBytes = 64 * 1024;
 
@@ -80,21 +80,20 @@ internal sealed class WebSocketRelay(ILogger logger)
         var useTls = string.Equals(origin.Scheme, "https", StringComparison.OrdinalIgnoreCase)
             || string.Equals(origin.Scheme, "wss", StringComparison.OrdinalIgnoreCase);
 
-        using var tcp = new TcpClient();
+        Stream network;
         try
         {
-            await tcp.ConnectAsync(origin.Host, origin.Port, ct).ConfigureAwait(false);
+            network = upstream is null
+                ? await UpstreamConnection.ConnectDirectAsync(origin, ct).ConfigureAwait(false)
+                : await upstream.ConnectAsync(origin, ct).ConfigureAwait(false);
         }
-        catch (SocketException ex)
+        catch (Exception ex) when (ex is SocketException or HttpRequestException)
         {
             logger.LogDebug(ex, "WebSocket connect to {Host}:{Port} failed", origin.Host, origin.Port);
             return false;
         }
 
-        // leaveInnerStreamOpen: false on the SslStream disposes the NetworkStream; the
-        // NetworkStream is also owned by the `using` TcpClient. `await using` here
-        // disposes whichever stream we end up relaying over.
-        await using var originStream = await OpenOriginStreamAsync(tcp, origin, useTls, ct).ConfigureAwait(false);
+        await using var originStream = await OpenOriginStreamAsync(network, origin, useTls, ct).ConfigureAwait(false);
 
         await WriteHandshakeAsync(originStream, request, origin, ct).ConfigureAwait(false);
 
@@ -184,9 +183,8 @@ internal sealed class WebSocketRelay(ILogger logger)
     /// policy) for <c>wss</c>. On a TLS failure the half-built <see cref="SslStream"/> is
     /// disposed before the exception propagates.
     /// </summary>
-    private static async Task<Stream> OpenOriginStreamAsync(TcpClient tcp, Uri origin, bool useTls, CancellationToken ct)
+    private static async Task<Stream> OpenOriginStreamAsync(Stream network, Uri origin, bool useTls, CancellationToken ct)
     {
-        var network = tcp.GetStream();
         if (!useTls)
         {
             return network;

@@ -189,5 +189,5 @@ For Node.js apps, set `NODE_EXTRA_CA_CERTS` to the exported certificate and `NOD
 
 ## Limitations
 
-- **Unmocked requests:** Dev Proxy connects to upstream hosts directly and doesn't use the sandbox's `HTTPS_PROXY`. In sandboxes that send all outbound traffic through their own proxy, requests that Dev Proxy doesn't mock fail under `devproxy run`. Mock every API the command calls, or run commands that need the network outside `devproxy run`, so they keep the sandbox's proxy settings. Adding a host to `NO_PROXY` before `devproxy run` only helps when the sandbox allows direct connections to it, because the command then bypasses both Dev Proxy and the sandbox's proxy. Support for chaining to an upstream proxy is tracked in [#2268](https://github.com/dotnet/dev-proxy/issues/2268).
+- **Unmocked requests:** Dev Proxy reads `HTTP_PROXY` and `HTTPS_PROXY` at startup and uses them to forward traffic, including HTTPS CONNECT tunnels. `devproxy run` sets the child's proxy variables to point to Dev Proxy without changing the proxy Dev Proxy uses. Set `NO_PROXY` only for destinations that the sandbox allows the client or Dev Proxy to reach directly.
 - **Clients that ignore proxy variables:** see [`devproxy run`](ci-cd-integration.md#run-a-command-through-dev-proxy-devproxy-run) for the variables it sets and the clients that need their own configuration.

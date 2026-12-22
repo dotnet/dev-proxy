@@ -69,7 +69,10 @@ static class IServiceCollectionExtensions
             sp.GetRequiredService<IRootCertificateTrust>(),
             sp.GetRequiredService<ISystemProxyManager>(),
             sp.GetRequiredService<IHostApplicationLifetime>(),
-            sp.GetService<IRunRecorder>()));
+            sp.GetService<IRunRecorder>())
+        {
+            OutboundProxy = sp.GetService<HttpProxyEnvironment>()?.CreateOutboundProxy(),
+        });
 
         return services;
     }

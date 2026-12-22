@@ -56,6 +56,7 @@ internal sealed class ProxyConnectionHandler(
     HostWatchList watchList,
     ProcessFilter processFilter,
     ILogger logger,
+    UpstreamConnection? upstream,
     Action? onRequest = null) : ConnectionHandler
 {
     // Largest streamed-response body retained in memory for read-only AfterResponse
@@ -71,7 +72,7 @@ internal sealed class ProxyConnectionHandler(
     private const int InMemoryInspectionCapBytes = 4 * 1024 * 1024;
 
     private static int _requestCounter;
-    private readonly WebSocketRelay _webSocketRelay = new(logger);
+    private readonly WebSocketRelay _webSocketRelay = new(logger, upstream);
     private readonly WebSocketMockResponder _webSocketMockResponder = new(logger);
 
     public override async Task OnConnectedAsync(ConnectionContext connection)
@@ -225,21 +226,25 @@ internal sealed class ProxyConnectionHandler(
     /// </summary>
     private async Task BlindTunnelAsync(Stream clientStream, string host, int port, CancellationToken ct)
     {
-        using var tcp = new TcpClient();
+        var destination = new UriBuilder("https", host, port).Uri;
+        Stream origin;
         try
         {
-            await tcp.ConnectAsync(host, port, ct).ConfigureAwait(false);
+            origin = upstream is null
+                ? await UpstreamConnection.ConnectDirectAsync(destination, ct).ConfigureAwait(false)
+                : await upstream.ConnectAsync(destination, ct).ConfigureAwait(false);
         }
-        catch (SocketException ex)
+        catch (Exception ex) when (ex is SocketException or HttpRequestException)
         {
             logger.LogDebug(ex, "Blind-tunnel connect to {Host}:{Port} failed", host, port);
             return;
         }
 
-        await using var origin = tcp.GetStream();
-
         // Relay both directions (still-encrypted bytes) until either side closes.
-        await StreamRelay.RelayBidirectionalAsync(clientStream, origin, ct).ConfigureAwait(false);
+        await using (origin.ConfigureAwait(false))
+        {
+            await StreamRelay.RelayBidirectionalAsync(clientStream, origin, ct).ConfigureAwait(false);
+        }
     }
 
     /// <summary>

@@ -49,6 +49,11 @@ public sealed class KestrelProxyEngine(
     /// </summary>
     public Task<bool> Started => _started.Task;
 
+    /// <summary>
+    /// Explicit upstream policy for forwarded traffic. When unset, no system proxy is used.
+    /// </summary>
+    public IWebProxy? OutboundProxy { get; init; }
+
     private static bool IsAddressInUse(Exception? ex)
     {
         for (var current = ex; current is not null; current = current.InnerException)
@@ -84,9 +89,13 @@ public sealed class KestrelProxyEngine(
         // Entra mock plugin, and the cert-download API) — do NOT dispose it here.
         var ca = certificateAuthority;
         rootCertificateTrust?.EnsureTrusted(ca.RootCertificate);
+        Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions? listenOptions = null;
+        using var upstream = OutboundProxy is null ? null : new UpstreamConnection(OutboundProxy, () => listenOptions?.IPEndPoint);
         using var httpHandler = new SocketsHttpHandler
         {
-            UseProxy = false,
+            UseProxy = OutboundProxy is not null,
+            Proxy = OutboundProxy,
+            ConnectCallback = upstream is null ? null : upstream.ConnectHttpAsync,
             AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.All,
         };
@@ -117,13 +126,12 @@ public sealed class KestrelProxyEngine(
             })
             : null;
         var handler = new ProxyConnectionHandler(
-            ca, forwarder, pipeline, watchList, processFilter, _logger,
+            ca, forwarder, pipeline, watchList, processFilter, _logger, upstream,
             inactivityTimer is null ? null : inactivityTimer.Reset);
 
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
         _ = builder.WebHost.UseKestrelCore();
         _ = builder.Services.AddSingleton(handler);
-        Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions? listenOptions = null;
         builder.WebHost.ConfigureKestrel(options =>
             options.Listen(ipAddress, port, listen =>
             {

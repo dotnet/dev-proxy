@@ -31,6 +31,8 @@ Environment variables set for the command:
 | `NODE_USE_ENV_PROXY` | `1`, so Node.js v24+ `fetch` uses the proxy variables |
 | `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` | A bundle with the trusted roots and the Dev Proxy root certificate. It starts from the file in an existing `SSL_CERT_FILE`, or from the system root store |
 
+Dev Proxy keeps the original startup proxy settings for its own forwarding. Use `HTTP_PROXY` for HTTP and `HTTPS_PROXY` for HTTPS and blind CONNECT tunnels. Both accept `http://` or `https://` proxy URLs. Lowercase variables take precedence on case-sensitive platforms. `NO_PROXY` (or `no_proxy`) bypasses the upstream proxy for matching destinations; use comma-separated domains, IP addresses, or CIDR ranges, or `*` to bypass all. Changes require a full restart. An upstream proxy must permit CONNECT to the destination port for blind tunnels and WebSocket relays.
+
 Exit codes: when the command exits with a non-zero exit code, `devproxy run` exits with it. Otherwise it applies the run verdict. `devproxy run` uses `--fail-on violations,no-traffic` by default, so a run without traffic to `urlsToWatch` fails with `4`. Pass `--fail-on` to replace the default. When the command can't start, `devproxy run` exits with `127`.
 
 On Windows, `devproxy run` resolves the command through `PATH` and `PATHEXT`, so `devproxy run -- npm test` runs `npm.cmd`. Batch files (`.cmd`, `.bat`) run through `cmd.exe`. Their arguments can't contain `^ & | < > % !` or `"`, because `cmd.exe` would interpret them; `devproxy run` exits with `2` instead. To use `cmd.exe` syntax, run it explicitly: `devproxy run -- cmd /d /c "npm test > out.txt"`.
