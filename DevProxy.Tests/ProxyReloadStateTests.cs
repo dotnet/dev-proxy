@@ -18,6 +18,7 @@ public sealed class ProxyReloadStateTests
     [InlineData("configuration")]
     [InlineData("urls")]
     [InlineData("disabled")]
+    [InlineData("configFile")]
     public void ResumeFrom_KeepsOnlyUnchangedPluginsRegistrationsAndPendingChecks(string edit)
     {
         var previous = new ProxyReloadState();
@@ -28,14 +29,16 @@ public sealed class ProxyReloadStateTests
         var previousConfig = GetConfiguration("30", "1");
         var nextConfig = GetConfiguration(edit == "configuration" ? "60" : "30", "2");
         UrlToWatch[] urls = [new(new Regex(".*"))];
-        var retained = previous.AddPlugin(typeof(GraphRandomErrorPlugin), previousConfig, urls);
-        var removed = previous.AddPlugin(typeof(GenericRandomErrorPlugin), previousConfig, urls);
-        var monitor = previous.AddPlugin(typeof(RetryAfterPlugin), null, urls);
-        var nextMonitor = next.AddPlugin(typeof(RetryAfterPlugin), null, urls);
-        var nextRetained = next.AddPlugin(typeof(GraphRandomErrorPlugin), GetConfiguration("30", "2"), urls);
+        var retained = previous.AddPlugin(typeof(GraphRandomErrorPlugin), null, previousConfig, urls);
+        var removed = previous.AddPlugin(typeof(GenericRandomErrorPlugin), null, previousConfig, urls);
+        var monitor = previous.AddPlugin(typeof(RetryAfterPlugin), null, null, urls);
+        var nextMonitor = next.AddPlugin(typeof(RetryAfterPlugin), null, null, urls);
+        var nextRetained = next.AddPlugin(typeof(GraphRandomErrorPlugin), null, GetConfiguration("30", "2"), urls);
         if (edit != "disabled")
         {
-            _ = next.AddPlugin(typeof(GenericRandomErrorPlugin), nextConfig,
+            _ = next.AddPlugin(typeof(GenericRandomErrorPlugin),
+                edit == "configFile" ? Path.Combine(Path.GetTempPath(), "included.json") : null,
+                nextConfig,
                 edit == "urls" ? [new(new Regex("other"))] : urls);
         }
 

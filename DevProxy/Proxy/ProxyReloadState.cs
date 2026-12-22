@@ -15,9 +15,9 @@ internal sealed class ProxyReloadState
 
     internal bool WasRecording { get; private set; }
 
-    internal PluginRegistration AddPlugin(Type type, IConfigurationSection? configuration, IEnumerable<UrlToWatch> urls)
+    internal PluginRegistration AddPlugin(Type type, string? configFile, IConfigurationSection? configuration, IEnumerable<UrlToWatch> urls)
     {
-        var key = new PluginConfiguration(type, configuration?.Path,
+        var key = new PluginConfiguration(type, configFile, configuration?.Path,
             JsonSerializer.Serialize(configuration?.AsEnumerable(makePathsRelative: true)
                 .OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase)),
             JsonSerializer.Serialize(urls.Select(u => (u.Exclude ? "!" : "") + u.Url)));
@@ -95,7 +95,7 @@ internal sealed class ProxyReloadState
         }
     }
 
-    private sealed record PluginConfiguration(Type Type, string? Section, string Configuration, string Urls);
+    private sealed record PluginConfiguration(Type Type, string? ConfigFile, string? Section, string Configuration, string Urls);
 
     internal sealed class PluginRegistration
     {
