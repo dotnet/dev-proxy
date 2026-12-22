@@ -7,6 +7,7 @@ using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Plugins.Behavior;
@@ -808,6 +809,88 @@ public sealed class BehaviorPluginsIntegrationTests
         {
             Assert.Equal(["first", "second"], environments.Order());
         }
+    }
+
+    [Fact]
+    public async Task OpenAITelemetry_TwoInstances_ExportOnlyTheirOwnTelemetryToTheirOwnCollector()
+    {
+        await using var origin = await FakeOrigin.StartAsync();
+        await using var alphaCollector = await FakeOtlpCollector.StartAsync();
+        await using var bravoCollector = await FakeOtlpCollector.StartAsync();
+        using var host = new PluginTestHost(ProxyConfig);
+        var stopped = 0;
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "DevProxy.OpenAI",
+            ActivityStopped = activity =>
+            {
+                if (activity.GetTagItem("http.url") is string url && url.Contains(origin.Host, StringComparison.Ordinal))
+                {
+                    _ = Interlocked.Increment(ref stopped);
+                }
+            }
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        async Task<OpenAITelemetryPlugin> CreatePluginAsync(string name, FakeOtlpCollector collector)
+        {
+            var plugin = new OpenAITelemetryPlugin(
+                SharedHttpClient,
+                NullLogger<OpenAITelemetryPlugin>.Instance,
+                new HashSet<UrlToWatch> { new(new Regex($"^http://{Regex.Escape(origin.Host)}/echo\\?{name}$")) },
+                ProxyConfig,
+                PluginConfig.FromJson($$"""
+                    { "environment": "env-{{name}}", "exporterEndpoint": "{{collector.Endpoint}}", "includeCosts": false }
+                    """));
+            await plugin.InitializeAsync(host.CreateInitArgs(), CancellationToken.None);
+            return plugin;
+        }
+
+        using var alpha = await CreatePluginAsync("alpha", alphaCollector);
+        using var bravo = await CreatePluginAsync("bravo", bravoCollector);
+
+        await using (var proxy = await KestrelProxyHarness.StartAsync(origin.Host, [alpha, bravo]))
+        {
+            using var client = proxy.CreateHttpClient();
+            foreach (var name in new[] { "alpha", "bravo" })
+            {
+                // /echo returns the body, so the response carries the model and usage
+                using var content = new StringContent(
+                    $$"""
+                    {
+                      "model": "model-{{name}}",
+                      "messages": [ { "role": "user", "content": "Hi" } ],
+                      "usage": { "prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8 }
+                    }
+                    """,
+                    Encoding.UTF8,
+                    "application/json");
+                using var response = await client.PostAsync(new Uri($"http://{origin.Host}/echo?{name}"), content);
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            }
+
+            // plugins can process the response after the client received it
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < deadline && Volatile.Read(ref stopped) < 2)
+            {
+                await Task.Delay(50);
+            }
+        }
+
+        // disposing flushes the exporters
+        alpha.Dispose();
+        bravo.Dispose();
+
+        Assert.True(alphaCollector.Received("/v1/traces", "env-alpha"));
+        Assert.True(alphaCollector.Received("/v1/traces", "service.name"));
+        Assert.True(alphaCollector.Received("/v1/metrics", "model-alpha"));
+        Assert.False(alphaCollector.Received("/v1/traces", "env-bravo"));
+        Assert.False(alphaCollector.Received("/v1/metrics", "model-bravo"));
+
+        Assert.True(bravoCollector.Received("/v1/traces", "env-bravo"));
+        Assert.True(bravoCollector.Received("/v1/metrics", "model-bravo"));
+        Assert.False(bravoCollector.Received("/v1/traces", "env-alpha"));
+        Assert.False(bravoCollector.Received("/v1/metrics", "model-alpha"));
     }
 
     [Fact]

@@ -228,43 +228,40 @@ public sealed class OpenAITelemetryPlugin(
         {
             var baseExporterUri = new Uri(Configuration.ExporterEndpoint);
 
-            void configureTracesOtlpExporter(OtlpExporterOptions options)
-            {
-                // We use protobuf to allow intercepting Dev Proxy's own LLM traffic
-                options.Protocol = OtlpExportProtocol.HttpProtobuf;
-                options.Endpoint = new Uri(baseExporterUri, "/v1/traces");
-            }
-
-            void configureMetricsOtlpExporter(OtlpExporterOptions options)
-            {
-                // We use protobuf to allow intercepting Dev Proxy's own LLM traffic
-                options.Protocol = OtlpExportProtocol.HttpProtobuf;
-                options.Endpoint = new Uri(baseExporterUri, "/v1/metrics");
-            }
-
             var resourceBuilder = ResourceBuilder
                 .CreateDefault()
                 .AddService(serviceName: "DevProxy.OpenAI", serviceVersion: ProxyUtils.ProductVersion);
 
+            // Every instance uses the same source and meter name, so each provider
+            // listens to the telemetry of all instances. Export only this instance's
+            // telemetry, so that instances from different config files don't send
+            // telemetry to each other's endpoints.
+            // the tracer provider owns and disposes the processor and the exporter
+#pragma warning disable CA2000
             _tracerProvider = Sdk.CreateTracerProviderBuilder()
                 .SetResourceBuilder(resourceBuilder)
                 .AddSource(ActivitySourceName)
-                .AddOtlpExporter(configureTracesOtlpExporter)
+                .AddProcessor(new BatchActivityExportProcessor(new ActivitySourceFilteringExporter(
+                    _activitySource,
+                    new()
+                    {
+                        // We use protobuf to allow intercepting Dev Proxy's own LLM traffic
+                        Protocol = OtlpExportProtocol.HttpProtobuf,
+                        Endpoint = new Uri(baseExporterUri, "/v1/traces")
+                    })))
                 .Build();
+#pragma warning restore CA2000
 
             _meterProvider = Sdk.CreateMeterProviderBuilder()
                 .SetResourceBuilder(resourceBuilder)
                 .AddMeter(ActivitySourceName)
-                .AddView(SemanticConvention.GEN_AI_METRIC_CLIENT_TOKEN_USAGE, new ExplicitBucketHistogramConfiguration
+                .AddView(GetMetricStreamConfiguration)
+                .AddOtlpExporter(options =>
                 {
-                    Boundaries = [1, 4, 16, 64, 256, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 16777216, 67108864]
+                    // We use protobuf to allow intercepting Dev Proxy's own LLM traffic
+                    options.Protocol = OtlpExportProtocol.HttpProtobuf;
+                    options.Endpoint = new Uri(baseExporterUri, "/v1/metrics");
                 })
-                .AddView(SemanticConvention.GEN_AI_USAGE_COST, new ExplicitBucketHistogramConfiguration
-                {
-                    Boundaries = [0.0001, 0.0005, 0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10, 50, 100]
-                })
-                .AddView(SemanticConvention.GEN_AI_USAGE_TOTAL_COST, new MetricStreamConfiguration())
-                .AddOtlpExporter(configureMetricsOtlpExporter)
                 .Build();
 
             _tokenUsageMetric = _meter.CreateHistogram<long>(
@@ -286,6 +283,27 @@ public sealed class OpenAITelemetryPlugin(
         }
 
         Logger.LogTrace("InitializeOpenTelemetryExporter() finished");
+    }
+
+    private MetricStreamConfiguration? GetMetricStreamConfiguration(Instrument instrument)
+    {
+        if (!ReferenceEquals(instrument.Meter, _meter))
+        {
+            return MetricStreamConfiguration.Drop;
+        }
+
+        return instrument.Name switch
+        {
+            SemanticConvention.GEN_AI_METRIC_CLIENT_TOKEN_USAGE => new ExplicitBucketHistogramConfiguration
+            {
+                Boundaries = [1, 4, 16, 64, 256, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 16777216, 67108864]
+            },
+            SemanticConvention.GEN_AI_USAGE_COST => new ExplicitBucketHistogramConfiguration
+            {
+                Boundaries = [0.0001, 0.0005, 0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10, 50, 100]
+            },
+            _ => null
+        };
     }
 
     private void ProcessErrorResponse(Activity activity, ProxyResponseArgs e)
@@ -1110,5 +1128,27 @@ public sealed class OpenAITelemetryPlugin(
             _meter.Dispose();
         }
         base.Dispose(disposing);
+    }
+
+    // Subclasses the OTLP exporter rather than wrapping it, so that the tracer
+    // provider sets itself as the exporter's parent provider and the exported
+    // spans keep the provider's resource
+    private sealed class ActivitySourceFilteringExporter(ActivitySource source, OtlpExporterOptions options) : OtlpTraceExporter(options)
+    {
+        public override ExportResult Export(in Batch<Activity> batch)
+        {
+            var activities = new List<Activity>();
+            foreach (var activity in batch)
+            {
+                if (ReferenceEquals(activity.Source, source))
+                {
+                    activities.Add(activity);
+                }
+            }
+
+            return activities.Count == 0
+                ? ExportResult.Success
+                : base.Export(new Batch<Activity>([.. activities], activities.Count));
+        }
     }
 }
