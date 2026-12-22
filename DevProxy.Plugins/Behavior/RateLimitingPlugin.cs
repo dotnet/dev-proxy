@@ -284,7 +284,7 @@ public sealed class RateLimitingPlugin(
             headers.Add(new(Configuration.HeaderRetryAfter, ((int)(_resetTime - DateTime.Now).TotalSeconds).ToString(CultureInfo.InvariantCulture)));
             if (request.Headers.Any(h => h.Name.Equals("Origin", StringComparison.OrdinalIgnoreCase)))
             {
-                headers.Add(new("Access-Control-Allow-Origin", "*"));
+                ProxyUtils.AddCorsHeaders(request.Headers, headers);
                 headers.Add(new("Access-Control-Expose-Headers", Configuration.HeaderRetryAfter));
             }
 
@@ -335,7 +335,7 @@ public sealed class RateLimitingPlugin(
             return;
         }
 
-        headers.Add(new("Access-Control-Allow-Origin", "*"));
+        ProxyUtils.AddCorsHeaders(request.Headers, headers);
         headers.Add(new("Access-Control-Expose-Headers", $"{Configuration.HeaderLimit}, {Configuration.HeaderRemaining}, {Configuration.HeaderReset}, {Configuration.HeaderRetryAfter}"));
     }
 

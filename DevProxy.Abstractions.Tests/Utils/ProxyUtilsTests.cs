@@ -4,6 +4,8 @@
 
 using System.Net;
 using System.Text.Json;
+using DevProxy.Abstractions.Models;
+using DevProxy.Abstractions.Proxy.Http;
 using DevProxy.Abstractions.Utils;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -15,6 +17,64 @@ public class ProxyUtilsTests
     // unique per test, because downloaded schemas are cached per process
     private readonly string _schemaUrl = $"https://schemas.example.test/{Guid.NewGuid()}.json";
     private const string Schema = """{ "properties": { "name": { "type": "string" } } }""";
+
+    [Fact]
+    public void AddCorsHeaders_OriginPresent_ReflectsOriginAndAllowsCredentials()
+    {
+        const string origin = "https://app.example.test";
+        var responseHeaders = new List<MockResponseHeader>
+        {
+            new("Vary", "Accept-Encoding"),
+            new("Access-Control-Allow-Origin", "*"),
+            new("Access-Control-Allow-Credentials", "false")
+        };
+        var requestHeaders = new HeaderCollection([new HttpHeader("Origin", origin)]);
+
+        ProxyUtils.AddCorsHeaders(requestHeaders, responseHeaders);
+
+        Assert.Equal(origin, responseHeaders.Single(h => h.Name.Equals("Access-Control-Allow-Origin", StringComparison.OrdinalIgnoreCase)).Value);
+        Assert.Equal("true", responseHeaders.Single(h => h.Name.Equals("Access-Control-Allow-Credentials", StringComparison.OrdinalIgnoreCase)).Value);
+        Assert.Equal("Accept-Encoding, Origin", responseHeaders.Single(h => h.Name.Equals("Vary", StringComparison.OrdinalIgnoreCase)).Value);
+    }
+
+    [Fact]
+    public void AddCorsHeaders_HttpHeaders_ReflectsOriginAndMergesVary()
+    {
+        const string origin = "https://app.example.test";
+        var responseHeaders = new List<IHttpHeader> { new HttpHeader("vary", "Origin, Accept-Encoding") };
+        var requestHeaders = new HeaderCollection([new HttpHeader("origin", origin)]);
+
+        ProxyUtils.AddCorsHeaders(requestHeaders, responseHeaders);
+
+        Assert.Equal(origin, responseHeaders.Single(h => h.Name.Equals("Access-Control-Allow-Origin", StringComparison.OrdinalIgnoreCase)).Value);
+        Assert.Equal("true", responseHeaders.Single(h => h.Name.Equals("Access-Control-Allow-Credentials", StringComparison.OrdinalIgnoreCase)).Value);
+        Assert.Equal("Origin, Accept-Encoding", responseHeaders.Single(h => h.Name.Equals("Vary", StringComparison.OrdinalIgnoreCase)).Value);
+    }
+
+    [Fact]
+    public void AddCorsHeaders_HttpHeaderList_ReflectsOrigin()
+    {
+        const string origin = "https://app.example.test";
+        var responseHeaders = new List<HttpHeader>();
+
+        ProxyUtils.AddCorsHeaders(new HeaderCollection([new HttpHeader("Origin", origin)]), responseHeaders);
+
+        Assert.Equal(origin, responseHeaders.Single(h => h.Name.Equals("Access-Control-Allow-Origin", StringComparison.OrdinalIgnoreCase)).Value);
+        Assert.Equal("true", responseHeaders.Single(h => h.Name.Equals("Access-Control-Allow-Credentials", StringComparison.OrdinalIgnoreCase)).Value);
+        Assert.Contains(responseHeaders, h => h.Name.Equals("Vary", StringComparison.OrdinalIgnoreCase) && h.Value == "Origin");
+    }
+
+    [Fact]
+    public void AddCorsHeaders_OriginMissing_LeavesResponseHeadersUnchanged()
+    {
+        var responseHeaders = new List<MockResponseHeader> { new("Content-Type", "application/json") };
+
+        ProxyUtils.AddCorsHeaders(new HeaderCollection(), responseHeaders);
+
+        var header = Assert.Single(responseHeaders);
+        Assert.Equal("Content-Type", header.Name);
+        Assert.Equal("application/json", header.Value);
+    }
 
     [Fact]
     public async Task ValidateJsonAgainstSchemaAsync_SchemaDownloadFails_ReturnsSchemaUnavailable()

@@ -350,7 +350,7 @@ public sealed class RetryAfterPlugin(
             // ProxyUtils.BuildGraphResponseHeaders already includes CORS headers
             if (request.Headers.Any(h => h.Name.Equals("Origin", StringComparison.OrdinalIgnoreCase)))
             {
-                headers.Add(new("Access-Control-Allow-Origin", "*"));
+                ProxyUtils.AddCorsHeaders(request.Headers, headers);
                 headers.Add(new("Access-Control-Expose-Headers", throttlingInfo.RetryAfterHeaderName));
             }
         }
