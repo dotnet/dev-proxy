@@ -264,24 +264,28 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
     [InlineData("${env:MIN_DELAY}", true)]
     [InlineData("$${MIN_DELAY}", false)]
     [InlineData("fast", false)]
-    public async Task ValidateJsonAgainstSchemaAsync_ValueWithPlaceholder_IsAssumedValid(string value, bool expectedIsValid)
+    public async Task ValidateJsonAgainstSchemaAsync_ConfigurationValueWithPlaceholder_IsAssumedValid(string value, bool expectedIsValid)
     {
         WriteLocalSchema("""{ "type": "object", "properties": { "config": { "type": "object", "properties": { "minMs": { "type": "integer" } } } } }""");
         using var handler = new FakeHandler(_ => throw new HttpRequestException("offline"));
+        var json = $$"""{ "config": { "minMs": "{{value}}" } }""";
 
-        var (isValid, errors) = await ValidateAsync($$"""{ "config": { "minMs": "{{value}}" } }""", UniqueSchemaUrl(), handler);
+        var (isValid, errors) = await ValidateAsync(json, UniqueSchemaUrl(), handler, ignorePlaceholders: true);
+        // data files are validated after placeholders are resolved, so a placeholder there is invalid
+        var (isDataValid, _) = await ValidateAsync(json, UniqueSchemaUrl(), handler);
 
         Assert.Equal(expectedIsValid, isValid);
         Assert.Equal(expectedIsValid, !errors.Any());
+        Assert.False(isDataValid);
     }
 
     private void WriteLocalSchema(string contents) =>
         File.WriteAllText(Path.Combine(_schemasFolder, _schemaFile), contents);
 
-    private async Task<(bool IsValid, IEnumerable<string> ValidationErrors)> ValidateAsync(string json, string schemaUrl, FakeHandler handler, TimeSpan? timeout = null)
+    private async Task<(bool IsValid, IEnumerable<string> ValidationErrors)> ValidateAsync(string json, string schemaUrl, FakeHandler handler, TimeSpan? timeout = null, bool ignorePlaceholders = false)
     {
         using var httpClient = new HttpClient(handler, false);
-        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync(json, schemaUrl, httpClient, NullLogger.Instance, _schemasFolder, CurrentVersion, timeout ?? TimeSpan.FromSeconds(5), CancellationToken.None);
+        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync(json, schemaUrl, httpClient, NullLogger.Instance, _schemasFolder, CurrentVersion, timeout ?? TimeSpan.FromSeconds(5), CancellationToken.None, ignorePlaceholders);
         return (result.Status == SchemaValidationStatus.Valid, result.Errors);
     }
 

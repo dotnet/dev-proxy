@@ -319,7 +319,17 @@ public static class ProxyUtils
     public static Task<SchemaValidationResult> ValidateJsonAgainstSchemaAsync(string? json, string? schemaUrl, HttpClient httpClient, ILogger logger, CancellationToken cancellationToken) =>
         ValidateJsonAgainstSchemaAsync(json, schemaUrl, httpClient, logger, Path.Combine(AppFolder ?? string.Empty, "schemas"), NormalizeVersion(ProductVersion), remoteSchemaFallbackTimeout, cancellationToken);
 
-    internal static Task<SchemaValidationResult> ValidateJsonAgainstSchemaAsync(string? json, string? schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, TimeSpan remoteSchemaFallbackTimeout, CancellationToken cancellationToken)
+    /// <summary>
+    /// Validates Dev Proxy configuration, such as a config file or a plugin's
+    /// configuration, against the schema at <paramref name="schemaUrl"/>, like
+    /// <see cref="ValidateJsonAgainstSchemaAsync(string?, string?, HttpClient, ILogger, CancellationToken)"/>.
+    /// Values with environment variable placeholders are assumed to be valid,
+    /// because they're only resolved when the proxy runs.
+    /// </summary>
+    public static Task<SchemaValidationResult> ValidateConfigurationAgainstSchemaAsync(string? json, string? schemaUrl, HttpClient httpClient, ILogger logger, CancellationToken cancellationToken) =>
+        ValidateJsonAgainstSchemaAsync(json, schemaUrl, httpClient, logger, Path.Combine(AppFolder ?? string.Empty, "schemas"), NormalizeVersion(ProductVersion), remoteSchemaFallbackTimeout, cancellationToken, ignorePlaceholders: true);
+
+    internal static Task<SchemaValidationResult> ValidateJsonAgainstSchemaAsync(string? json, string? schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, TimeSpan remoteSchemaFallbackTimeout, CancellationToken cancellationToken, bool ignorePlaceholders = false)
     {
         logger.LogDebug("Validating JSON against schema {SchemaUrl}", schemaUrl);
 
@@ -334,7 +344,7 @@ public static class ProxyUtils
             return Task.FromResult(new SchemaValidationResult(SchemaValidationStatus.Valid, []));
         }
 
-        return ValidateAgainstSchemaAsync(() => JToken.Parse(json), schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, remoteSchemaFallbackTimeout, cancellationToken);
+        return ValidateAgainstSchemaAsync(() => JToken.Parse(json), schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, remoteSchemaFallbackTimeout, ignorePlaceholders, cancellationToken);
     }
 
     /// <summary>
@@ -389,7 +399,7 @@ public static class ProxyUtils
         return null;
     }
 
-    private static async Task<SchemaValidationResult> ValidateAgainstSchemaAsync(Func<JToken> parseJson, string schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, TimeSpan remoteSchemaFallbackTimeout, CancellationToken cancellationToken)
+    private static async Task<SchemaValidationResult> ValidateAgainstSchemaAsync(Func<JToken> parseJson, string schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, TimeSpan remoteSchemaFallbackTimeout, bool ignorePlaceholders, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -422,7 +432,7 @@ public static class ProxyUtils
                 logger.LogDebug("Validating JSON");
                 var document = token!;
                 _ = document.IsValid(schema, out IList<ValidationError> errors);
-                List<string> messages = [.. errors.SelectMany(error => GetErrorMessages(error, document))];
+                List<string> messages = [.. errors.SelectMany(error => GetErrorMessages(error, ignorePlaceholders ? document : null))];
                 return new(messages.Count == 0 ? SchemaValidationStatus.Valid : SchemaValidationStatus.Invalid, messages);
             }
             catch (Exception ex)
@@ -539,7 +549,7 @@ public static class ProxyUtils
             return Task.FromResult(new SchemaValidationResult(SchemaValidationStatus.Valid, []));
         }
 
-        return ValidateAgainstSchemaAsync(() => ParseJson(json), schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, remoteSchemaFallbackTimeout, cancellationToken);
+        return ValidateAgainstSchemaAsync(() => ParseJson(json), schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, remoteSchemaFallbackTimeout, ignorePlaceholders: false, cancellationToken);
     }
 
     private static JToken ParseJson(Stream json)
@@ -563,7 +573,7 @@ public static class ProxyUtils
     // schema can't stall validation or use excessive memory
     internal const int MaxReferencedSchemas = 100;
     internal const int MaxSchemasLength = 10 * 1024 * 1024;
-    private static readonly TimeSpan _referencedSchemasTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan _schemaLoadTimeout = TimeSpan.FromSeconds(30);
 
     private static async Task<JSchema> GetSchemaAsync(string schemaUrl, HttpClient httpClient, ILogger logger, CancellationToken cancellationToken)
     {
@@ -576,12 +586,23 @@ public static class ProxyUtils
             return cachedSchema;
         }
 
-        logger.LogDebug("Downloading schema from {SchemaUrl}", schemaUrl);
-        var schemaContents = await DownloadSchemaAsync(httpClient, new Uri(schemaUrl), MaxSchemasLength, cancellationToken);
+        // one deadline for downloading the schema and the schemas it references,
+        // because HttpClient.Timeout doesn't cover reading a streamed response
+        using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadlineCts.CancelAfter(_schemaLoadTimeout);
+        try
+        {
+            logger.LogDebug("Downloading schema from {SchemaUrl}", schemaUrl);
+            var schemaContents = await DownloadSchemaAsync(httpClient, new Uri(schemaUrl), MaxSchemasLength, deadlineCts.Token);
 
-        logger.LogDebug("Parsing schema");
-        var schema = await ParseSchemaAsync(schemaUrl, schemaContents, (uri, maxLength, ct) => DownloadSchemaAsync(httpClient, uri, maxLength, ct), cancellationToken);
-        return _schemaCache.GetOrAdd(schemaUrl, schema);
+            logger.LogDebug("Parsing schema");
+            var schema = await ParseSchemaAsync(schemaUrl, schemaContents, (uri, maxLength, ct) => DownloadSchemaAsync(httpClient, uri, maxLength, ct), deadlineCts.Token);
+            return _schemaCache.GetOrAdd(schemaUrl, schema);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && deadlineCts.IsCancellationRequested)
+        {
+            throw new InvalidDataException($"Loading schema {schemaUrl} and the schemas it references took longer than {_schemaLoadTimeout.TotalSeconds} seconds", ex);
+        }
     }
 
     /// <exception cref="InvalidDataException">The schema is longer than <paramref name="maxLength"/> characters.</exception>
@@ -617,7 +638,7 @@ public static class ProxyUtils
     /// configuration. References are resolved relative to <paramref name="schemaUrl"/>
     /// or the <c>$id</c> of the schema that contains them.
     /// </summary>
-    /// <exception cref="InvalidDataException">The referenced schemas exceed the limits for their number, size or loading time.</exception>
+    /// <exception cref="InvalidDataException">The referenced schemas exceed the limits for their number or size.</exception>
     private static async Task<JSchema> ParseSchemaAsync(string schemaUrl, string schemaContents, Func<Uri, int, CancellationToken, Task<string>> loadReferencedSchemaAsync, CancellationToken cancellationToken)
     {
         if (!Uri.TryCreate(schemaUrl, UriKind.Absolute, out var baseUri))
@@ -629,42 +650,34 @@ public static class ProxyUtils
         var loaded = new HashSet<string>(StringComparer.Ordinal) { GetUriWithoutFragment(baseUri).AbsoluteUri };
         var pending = new Queue<(Uri BaseUri, string Contents)>([(baseUri, schemaContents)]);
         var totalLength = schemaContents.Length;
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(_referencedSchemasTimeout);
-        try
+        var referencedSchemasCount = 0;
+        while (pending.TryDequeue(out var schema))
         {
-            while (pending.TryDequeue(out var schema))
+            var (references, resourceIds) = GetExternalSchemaReferences(schema.BaseUri, schema.Contents);
+            // schemas embedded in a loaded schema with their own $id don't need to be loaded
+            loaded.UnionWith(resourceIds.Select(id => id.AbsoluteUri));
+            foreach (var referenceUri in references)
             {
-                var (references, resourceIds) = GetExternalSchemaReferences(schema.BaseUri, schema.Contents);
-                // schemas embedded in a loaded schema with their own $id don't need to be loaded
-                loaded.UnionWith(resourceIds.Select(id => id.AbsoluteUri));
-                foreach (var referenceUri in references)
+                if (!loaded.Add(referenceUri.AbsoluteUri))
                 {
-                    if (!loaded.Add(referenceUri.AbsoluteUri))
-                    {
-                        continue;
-                    }
-
-                    if (loaded.Count - 1 > MaxReferencedSchemas)
-                    {
-                        throw new InvalidDataException($"Schema {schemaUrl} references more than {MaxReferencedSchemas} schemas");
-                    }
-
-                    var contents = await loadReferencedSchemaAsync(referenceUri, MaxSchemasLength - totalLength, timeoutCts.Token);
-                    totalLength += contents.Length;
-                    if (totalLength > MaxSchemasLength)
-                    {
-                        throw new InvalidDataException($"Schema {schemaUrl} and the schemas it references are larger than {MaxSchemasLength} characters");
-                    }
-
-                    resolver.Add(referenceUri, contents);
-                    pending.Enqueue((referenceUri, contents));
+                    continue;
                 }
+
+                if (++referencedSchemasCount > MaxReferencedSchemas)
+                {
+                    throw new InvalidDataException($"Schema {schemaUrl} references more than {MaxReferencedSchemas} schemas");
+                }
+
+                var contents = await loadReferencedSchemaAsync(referenceUri, MaxSchemasLength - totalLength, cancellationToken);
+                totalLength += contents.Length;
+                if (totalLength > MaxSchemasLength)
+                {
+                    throw new InvalidDataException($"Schema {schemaUrl} and the schemas it references are larger than {MaxSchemasLength} characters");
+                }
+
+                resolver.Add(referenceUri, contents);
+                pending.Enqueue((referenceUri, contents));
             }
-        }
-        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
-        {
-            throw new InvalidDataException($"Loading the schemas that {schemaUrl} references took longer than {_referencedSchemasTimeout.TotalSeconds} seconds", ex);
         }
 
         return JSchema.Parse(schemaContents, new JSchemaReaderSettings { Resolver = resolver, BaseUri = baseUri });
@@ -673,12 +686,12 @@ public static class ProxyUtils
     // Errors in subschemas that must all match, like the plugin schemas that the
     // config schema applies to inline plugin config, are reported as a single
     // error without details, so report the underlying errors instead.
-    // Values with environment variable placeholders are only known when the
-    // proxy runs, so they're assumed to be valid.
-    private static IEnumerable<string> GetErrorMessages(ValidationError error, JToken document) =>
+    // Errors in values of placeholderDocument that have environment variable
+    // placeholders are skipped, because the values are only known when the proxy runs
+    private static IEnumerable<string> GetErrorMessages(ValidationError error, JToken? placeholderDocument) =>
         error.ErrorType is (ErrorType.AllOf or ErrorType.Then or ErrorType.Else or ErrorType.Ref) && error.ChildErrors.Count > 0
-            ? error.ChildErrors.SelectMany(childError => GetErrorMessages(childError, document))
-            : IsPlaceholderValue(document, error.Path) ? []
+            ? error.ChildErrors.SelectMany(childError => GetErrorMessages(childError, placeholderDocument))
+            : placeholderDocument is not null && IsPlaceholderValue(placeholderDocument, error.Path) ? []
             : [error.LineNumber > 0
                 ? string.Format(CultureInfo.InvariantCulture, "{0} Path '{1}', line {2}, position {3}.", error.Message, error.Path, error.LineNumber, error.LinePosition)
                 : string.Format(CultureInfo.InvariantCulture, "{0} Path '{1}'.", error.Message, error.Path)];

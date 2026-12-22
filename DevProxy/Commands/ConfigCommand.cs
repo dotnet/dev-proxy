@@ -1001,7 +1001,7 @@ sealed partial class ConfigCommand : Command
             List<string> schemaErrors = [];
             if (!string.IsNullOrWhiteSpace(schemaUrl))
             {
-                var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync(
+                var result = await ProxyUtils.ValidateConfigurationAgainstSchemaAsync(
                     configJson, schemaUrl, httpClient, logger, cancellationToken);
                 if (result.Status == SchemaValidationStatus.SchemaUnavailable)
                 {
@@ -1113,7 +1113,11 @@ sealed partial class ConfigCommand : Command
                 {
                     error = $"Invalid plugin definition: '{enabledValue}' is not a valid value for 'enabled'";
                 }
-                entries.Add(new(i, plugin, pluginSection["name"], enabled, pluginSection["pluginPath"], pluginSection["configSection"], HasInlineConfig(plugin), HasConfigSectionKey(plugin), error));
+                // like at startup, the keys can also come from root keys like "plugins:0:configSection"
+                entries.Add(new(i, plugin, pluginSection["name"], enabled, pluginSection["pluginPath"], pluginSection["configSection"],
+                    HasInlineConfig(plugin) || PluginReference.HasInlineConfig(configuration, pluginSection.Path),
+                    HasConfigSectionKey(plugin) || PluginReference.SectionExists(configuration, ConfigurationPath.Combine(pluginSection.Path, "configSection")),
+                    error));
             }
             else
             {
@@ -1353,7 +1357,7 @@ sealed partial class ConfigCommand : Command
             }
             try
             {
-                var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync(
+                var result = await ProxyUtils.ValidateConfigurationAgainstSchemaAsync(
                     configSection.GetRawText(), sectionSchemaUrl, httpClient, logger, cancellationToken);
                 if (result.Status == SchemaValidationStatus.SchemaUnavailable)
                 {

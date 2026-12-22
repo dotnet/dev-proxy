@@ -340,6 +340,25 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
+    public async Task ReportsPluginWithConfigAndConfigSectionFromRootKey()
+    {
+        var result = await ValidateAsync($$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": {} }
+              ],
+              "plugins:0:configSection": "mySection",
+              "urlsToWatch": ["https://api.example.com/*"],
+              "mySection": {}
+            }
+            """);
+
+        var error = Assert.Single(GetMessages(result, "errors"));
+        Assert.Equal("plugins[0]", error.Path);
+        Assert.Contains("'config' and 'configSection'", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task UsesBuiltInPluginsAssemblyWhenPluginPathIsOmitted()
     {
         var result = await ValidateAsync("""

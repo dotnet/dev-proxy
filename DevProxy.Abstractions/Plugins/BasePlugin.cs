@@ -240,7 +240,7 @@ public abstract class BasePlugin<TConfiguration>(
             }
 
             ProxyUtils.ValidateSchemaVersion(schemaUrl, Logger);
-            var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync(configSection.GetRawText(), schemaUrl, _httpClient, Logger, cancellationToken);
+            var result = await ProxyUtils.ValidateConfigurationAgainstSchemaAsync(configSection.GetRawText(), schemaUrl, _httpClient, Logger, cancellationToken);
             // a pass without a schema isn't cached, so that the section is validated once the schema is available
             SchemaValidationCache.SetResult(cacheKey, fileVersion, result.Status == SchemaValidationStatus.Valid);
             if (result.Status == SchemaValidationStatus.SchemaUnavailable)
