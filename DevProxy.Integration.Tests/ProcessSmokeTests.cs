@@ -363,12 +363,14 @@ public sealed class ProcessSmokeTests
     [InlineData(true)]
     public async Task JsonOutput_RecordingIndicator_IsLoggedAsJsonLines(bool summary)
     {
-        var hostDll = LocateHostDll();
-        Assert.True(File.Exists(hostDll), $"DevProxy host not built at {hostDll}. Run `dotnet build DevProxy` first.");
+        Assert.True(File.Exists(LocateHostDll()), $"DevProxy host not built at {LocateHostDll()}. Run `dotnet build DevProxy` first.");
 
         var workDir = Directory.CreateTempSubdirectory("devproxy-recording-");
         try
         {
+            // Keeps certificates and, on macOS and Linux, the instance state under workDir.
+            var (host, environment, _) = GetIsolatedCommandHost(workDir.FullName);
+            environment["DEV_PROXY_API_TOKEN"] = SyntheticApiToken;
             await File.WriteAllTextAsync(Path.Combine(workDir.FullName, "mocks.json"), MocksFile);
             await File.WriteAllTextAsync(Path.Combine(workDir.FullName, "devproxyrc.json"), ConfigFile);
             var logFile = Path.Combine(workDir.FullName, "devproxy.log");
@@ -376,8 +378,11 @@ public sealed class ProcessSmokeTests
                 ? ["--output", "json", "--summary", "--log-file", logFile]
                 : ["--output", "json"];
 
-            using var process = StartHost(hostDll, workDir.FullName,
-                new Dictionary<string, string> { ["DEV_PROXY_API_TOKEN"] = SyntheticApiToken }, args);
+            using var process = StartHost(Path.ChangeExtension(host, ".dll"), workDir.FullName, environment, args);
+            // Loopback API calls mustn't go through an inherited HTTP_PROXY.
+            using var handler = new HttpClientHandler { UseProxy = false };
+            using var client = new HttpClient(handler);
+            client.DefaultRequestHeaders.Authorization = new("Bearer", SyntheticApiToken);
             try
             {
                 var stdout = new System.Text.StringBuilder();
@@ -399,15 +404,11 @@ public sealed class ProcessSmokeTests
                     }
                 }
 
-                using (var client = new HttpClient())
+                foreach (var recording in new[] { "true", "false" })
                 {
-                    client.DefaultRequestHeaders.Authorization = new("Bearer", SyntheticApiToken);
-                    foreach (var recording in new[] { "true", "false" })
-                    {
-                        using var content = new StringContent($"{{\"recording\":{recording}}}", System.Text.Encoding.UTF8, "application/json");
-                        using var response = await client.PostAsync(new Uri($"{apiUrl}/proxy"), content, cts.Token);
-                        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-                    }
+                    using var content = new StringContent($"{{\"recording\":{recording}}}", System.Text.Encoding.UTF8, "application/json");
+                    using var response = await client.PostAsync(new Uri($"{apiUrl}/proxy"), content, cts.Token);
+                    Assert.Equal(HttpStatusCode.OK, response.StatusCode);
                 }
 
                 if (summary)
@@ -428,9 +429,17 @@ public sealed class ProcessSmokeTests
                     }
                 }
 
-                StopHost(process);
-                _ = stdout.Append(await process.StandardOutput.ReadToEndAsync(CancellationToken.None));
-                var stderr = await process.StandardError.ReadToEndAsync(CancellationToken.None);
+                // Stop gracefully, so that Dev Proxy removes its instance state.
+                using (var stopResponse = await client.PostAsync(new Uri($"{apiUrl}/proxy/stopProxy"), null, cts.Token))
+                {
+                    Assert.Equal(HttpStatusCode.Accepted, stopResponse.StatusCode);
+                }
+                using var exitCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                var stdoutTask = process.StandardOutput.ReadToEndAsync(exitCts.Token);
+                var stderrTask = process.StandardError.ReadToEndAsync(exitCts.Token);
+                await process.WaitForExitAsync(exitCts.Token);
+                _ = stdout.Append(await stdoutTask);
+                var stderr = await stderrTask;
                 var console = stdout + stderr;
 
                 foreach (var line in console.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
