@@ -2019,6 +2019,51 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
+    public async Task ReportsInvalidLocalSchemaPathAsSkipped()
+    {
+        var result = await ValidateAsync("""
+            {
+              "$schema": "schemas/\u0000.json",
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        var schema = Assert.Single(result.GetProperty("schemas").EnumerateArray());
+        Assert.Equal("skipped", schema.GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task DoesNotReportCredentialsOfSchemaUrls()
+    {
+        var result = await ValidateAsync("""
+            {
+              "$schema": "https://user:secret@example.org/rc.schema.json",
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        Assert.DoesNotContain("secret", result.GetProperty("schemas").GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ReportsPluginDefinedWithRootKeysWithConfigAndConfigSection()
+    {
+        var result = await ValidateAsync($$"""
+            {
+              "plugins:0:name": "LatencyPlugin",
+              "plugins:0:pluginPath": {{RealPluginPath}},
+              "plugins:0:config": {},
+              "plugins:0:configSection": "mySection",
+              "urlsToWatch": ["https://api.example.com/*"],
+              "mySection": {}
+            }
+            """);
+
+        var error = Assert.Single(GetMessages(result, "errors"), e => e.Path == "plugins[0]");
+        Assert.Contains("'config' and 'configSection'", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ValidatesAgainstLocalSchemaRelativeToConfigFile()
     {
         var schemasFolder = Directory.CreateDirectory(Path.Combine(_tempDir, "schemas")).FullName;

@@ -32,6 +32,8 @@ sealed class ParsedSample
 public static class ProxyUtils
 {
     private static readonly ConcurrentDictionary<string, ParsedSchema> _schemaCache = new(StringComparer.Ordinal);
+    // incremented when a schema is updated, so that schemas parsed from the previous copies aren't cached
+    private static int _schemaGeneration;
     private static readonly byte[] _utf8Bom = [0xEF, 0xBB, 0xBF];
 
     private static readonly Regex itemPathRegex = new(@"(?:\/)[\w]+:[\w\/.]+(:(?=\/)|$)");
@@ -115,6 +117,7 @@ public static class ProxyUtils
         // parse schemas again after a background check downloaded an update
         SchemaCache.SchemaUpdated += (_, _) =>
         {
+            _ = Interlocked.Increment(ref _schemaGeneration);
             _schemaCache.Clear();
             Plugins.SchemaValidationCache.Invalidate();
         };
@@ -647,6 +650,7 @@ public static class ProxyUtils
             return (cachedSchema.Schema, cachedSchema.Origin);
         }
 
+        var generation = Volatile.Read(ref _schemaGeneration);
         // AsyncLocal, so it only applies to this validation
         SchemaNetworkPolicy.CurrentTrustedDomains = loadOptions.TrustedDomains;
 
@@ -681,7 +685,7 @@ public static class ProxyUtils
             {
                 loadOptions.Cache!.Commit(uri, document, logger);
             }
-            if (!usesLocalFiles)
+            if (!usesLocalFiles && generation == Volatile.Read(ref _schemaGeneration))
             {
                 _schemaCache[cacheKey] = new(result.Schema, result.Origin, DateTimeOffset.UtcNow, loadOptions.CheckForUpdates);
             }
@@ -794,7 +798,8 @@ public static class ProxyUtils
 
         var resolver = new JSchemaPreloadedResolver();
         var loaded = new HashSet<string>(StringComparer.Ordinal) { GetUriWithoutFragment(baseUri).AbsoluteUri };
-        var pending = new Queue<(Uri BaseUri, string Contents)>([(baseUri, schemaContents)]);
+        // the references of an optional schema are optional too
+        var pending = new Queue<(Uri BaseUri, string Contents, bool IsOptional)>([(baseUri, schemaContents, false)]);
         var totalLength = schemaContents.Length;
         var referencedSchemasCount = 0;
         while (pending.TryDequeue(out var schema))
@@ -802,7 +807,7 @@ public static class ProxyUtils
             var references = GetExternalSchemaReferences(schema.BaseUri, schema.Contents);
             // schemas embedded in a loaded schema with their own $id don't need to be loaded
             loaded.UnionWith(references.ResourceIds.Select(id => id.AbsoluteUri));
-            foreach (var (referenceUri, isOptional) in references.Required.Select(uri => (uri, false)).Concat(references.Optional.Select(uri => (uri, true))))
+            foreach (var (referenceUri, isOptional) in references.Required.Select(uri => (uri, schema.IsOptional)).Concat(references.Optional.Select(uri => (uri, true))))
             {
                 if (!loaded.Add(referenceUri.AbsoluteUri))
                 {
@@ -847,7 +852,7 @@ public static class ProxyUtils
 
                 contents = SetBaseUri(contents, referenceUri, retrievedFrom);
                 resolver.Add(referenceUri, contents);
-                pending.Enqueue((retrievedFrom, contents));
+                pending.Enqueue((retrievedFrom, contents, isOptional));
             }
         }
 
@@ -1167,8 +1172,16 @@ public static class ProxyUtils
             return schemaUrl;
         }
 
-        var folder = Path.GetDirectoryName(Path.GetFullPath(containingFile)) ?? string.Empty;
-        return new Uri(Path.GetFullPath(Path.Combine(folder, schemaUrl.Replace('\\', Path.DirectorySeparatorChar)))).AbsoluteUri;
+        try
+        {
+            var folder = Path.GetDirectoryName(Path.GetFullPath(containingFile)) ?? string.Empty;
+            return new Uri(Path.GetFullPath(Path.Combine(folder, schemaUrl.Replace('\\', Path.DirectorySeparatorChar)))).AbsoluteUri;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or UriFormatException)
+        {
+            // validation reports the schema as unavailable
+            return schemaUrl;
+        }
     }
 
     public static void ValidateSchemaVersion(string schemaUrl, ILogger logger)

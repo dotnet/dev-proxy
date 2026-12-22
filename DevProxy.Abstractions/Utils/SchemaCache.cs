@@ -94,7 +94,7 @@ internal sealed class SchemaCache(string folder)
     /// or <paramref name="mode"/> is <see cref="SchemaCacheMode.WorkingCopyOnly"/> and there's no working copy.</exception>
     internal async Task<SchemaDocument> LoadAsync(Uri uri, HttpClient httpClient, int maxLength, SchemaCacheMode mode, ILogger logger, CancellationToken cancellationToken)
     {
-        var workingCopy = await ReadAsync(uri, GetEntryPath(uri), logger, cancellationToken);
+        var workingCopy = await ReadWorkingCopyAsync(uri, logger, cancellationToken);
         if (mode == SchemaCacheMode.WorkingCopyOnly)
         {
             return workingCopy is null
@@ -268,8 +268,19 @@ internal sealed class SchemaCache(string folder)
         if (response.Contents is null ||
             (response.Contents == entry.Contents && response.Uri.AbsoluteUri == retrievedFrom))
         {
-            var checkedEntry = entry with { CheckedAt = now, ETag = response.ETag ?? entry.ETag, RedirectedTo = GetUrls(response.Redirects) };
-            _ = await WriteAsync(checkedEntry, pendingPath is not null, logger);
+            var checkedEntry = entry with { CheckedAt = now };
+            if (pendingPath is not null)
+            {
+                // the file is specific to the contents, so rewriting it can't replace another copy
+                _ = await WriteAsync(checkedEntry, isPending: true, logger);
+            }
+            else
+            {
+                // another Dev Proxy instance can replace the working copy in the
+                // meantime, so record the check separately for these contents
+                // instead of rewriting the working copy
+                await WriteFileAsync(GetCheckPath(uri), new CheckRecord(entry.Url, GetHash(entry.Contents), now), entry.Url, logger);
+            }
             return CreateDocument(uri, checkedEntry, SchemaSource.Cached, now, maxLength, pendingPath);
         }
 
@@ -354,6 +365,31 @@ internal sealed class SchemaCache(string folder)
     private string GetPendingPath(CacheEntry entry) =>
         Path.Combine(Folder, $"{GetHash(entry.Url)}.pending.{GetHash($"{entry.Contents}\n{string.Join('\n', entry.RedirectedTo ?? [])}")[..16]}.json");
 
+    private string GetCheckPath(Uri uri) => Path.Combine(Folder, GetHash(uri.AbsoluteUri) + ".checked.json");
+
+    // the working copy, with the time of the last check that confirmed its contents
+    private async Task<CacheEntry?> ReadWorkingCopyAsync(Uri uri, ILogger logger, CancellationToken cancellationToken)
+    {
+        var entry = await ReadAsync(uri, GetEntryPath(uri), logger, cancellationToken);
+        if (entry is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            await using var stream = File.OpenRead(GetCheckPath(uri));
+            var check = await JsonSerializer.DeserializeAsync<CheckRecord>(stream, ProxyUtils.JsonSerializerOptions, cancellationToken);
+            return check is not null && check.Url == entry.Url && check.CheckedAt > entry.CheckedAt && check.ContentsHash == GetHash(entry.Contents)
+                ? entry with { CheckedAt = check.CheckedAt }
+                : entry;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return entry;
+        }
+    }
+
     internal IEnumerable<string> GetPendingPaths(Uri uri)
     {
         try
@@ -408,20 +444,26 @@ internal sealed class SchemaCache(string folder)
     private async Task<string> WriteAsync(CacheEntry entry, bool isPending, ILogger logger)
     {
         var path = isPending ? GetPendingPath(entry) : GetEntryPath(new(entry.Url));
+        await WriteFileAsync(path, entry, entry.Url, logger);
+        return path;
+    }
+
+    private async Task WriteFileAsync<T>(string path, T value, string url, ILogger logger)
+    {
         var tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
         try
         {
             _ = Directory.CreateDirectory(Folder);
             await using (var stream = File.Create(tempPath))
             {
-                await JsonSerializer.SerializeAsync(stream, entry, ProxyUtils.JsonSerializerOptions);
+                await JsonSerializer.SerializeAsync(stream, value, ProxyUtils.JsonSerializerOptions);
             }
             File.Move(tempPath, path, overwrite: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // the cache is an optimization, so validation continues without it
-            logger.LogDebug(ex, "Couldn't cache schema {SchemaUrl} in {CachePath}", entry.Url, path);
+            logger.LogDebug(ex, "Couldn't cache schema {SchemaUrl} in {CachePath}", url, path);
             try
             {
                 File.Delete(tempPath);
@@ -430,8 +472,9 @@ internal sealed class SchemaCache(string folder)
             {
             }
         }
-        return path;
     }
+
+    private sealed record CheckRecord(string Url, string ContentsHash, DateTimeOffset CheckedAt);
 
     internal sealed record CacheEntry(string Url, string? ETag, string Contents, DateTimeOffset DownloadedAt, DateTimeOffset CheckedAt)
     {

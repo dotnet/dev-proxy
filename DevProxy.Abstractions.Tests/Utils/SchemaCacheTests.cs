@@ -454,6 +454,52 @@ public sealed class SchemaCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task IgnoresMissingReferenceOfUnusedReference()
+    {
+        var extensionUri = new Uri(_schemaUri, "extension.json");
+        using var handler = new Handler(request =>
+        {
+            if (request.RequestUri == extensionUri)
+            {
+                return Ok("""{ "$ref": "missing.json" }""", "\"v1\"");
+            }
+            return request.RequestUri == _schemaUri
+                ? Ok($$"""{ "type": "object", "required": ["name"], "x-editor": { "$ref": "{{extensionUri}}" } }""", "\"v1\"")
+                : new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        using var client = new HttpClient(handler);
+
+        var result = await ValidateAsync(CreateCache(), client);
+
+        Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
+    }
+
+    [Fact]
+    public async Task UnchangedCheckDoesNotOverwriteWorkingCopyReplacedByAnotherInstance()
+    {
+        using var handler = new Handler(_ => Ok(RequireNameSchema, "\"v1\""));
+        using var client = new HttpClient(handler);
+        var cache = CreateCache();
+        _ = await ValidateAsync(cache, client);
+        _now += TimeSpan.FromDays(2);
+        var replacedAt = _now - TimeSpan.FromDays(1);
+        handler.Respond = _ =>
+        {
+            // another Dev Proxy instance commits an update while the request is in flight
+            File.WriteAllText(cache.GetEntryPath(_schemaUri), System.Text.Json.JsonSerializer.Serialize(
+                new SchemaCache.CacheEntry(_schemaUri.AbsoluteUri, "\"v2\"", AllowAnythingSchema, replacedAt, replacedAt), ProxyUtils.JsonSerializerOptions));
+            return new HttpResponseMessage(HttpStatusCode.NotModified);
+        };
+
+        var checkedDocument = await LoadAsync(cache, client, checkForUpdates: true);
+        var workingCopy = await LoadWorkingCopyAsync(cache, client);
+
+        Assert.Equal(_now, checkedDocument.Date);
+        Assert.Equal(AllowAnythingSchema, workingCopy.Contents);
+        Assert.Equal(replacedAt, workingCopy.Date);
+    }
+
+    [Fact]
     public async Task ReadsSchemaInDeclaredCharset()
     {
         using var handler = new Handler(_ =>

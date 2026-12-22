@@ -62,7 +62,8 @@ internal static class SchemaNetworkPolicy
         set
         {
             // passes recorded with other trusted domains don't apply anymore
-            if (!field.SequenceEqual(value, StringComparer.OrdinalIgnoreCase))
+            // ordinal, because URL prefixes match paths case-sensitively
+            if (!field.SequenceEqual(value, StringComparer.Ordinal))
             {
                 Plugins.SchemaValidationCache.Invalidate();
             }
@@ -223,6 +224,12 @@ internal static class SchemaNetworkPolicy
 
     private static string RemoveUserInfo(Uri uri) =>
         string.IsNullOrEmpty(uri.UserInfo) ? uri.ToString() : uri.ToString().Replace(uri.UserInfo + "@", string.Empty, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Removes credentials from a schema URL, so that it can be reported.
+    /// </summary>
+    internal static string RemoveUserInfo(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) ? RemoveUserInfo(uri) : url;
 
     internal static HttpClient CreateHttpClient(IWebProxy? proxy)
     {

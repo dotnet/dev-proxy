@@ -11,6 +11,28 @@ namespace DevProxy.Abstractions.Tests.Utils;
 
 public sealed class SchemaNetworkPolicyTests
 {
+    [Fact]
+    public void ChangingCaseOfTrustedPathInvalidatesValidationPasses()
+    {
+        var file = Path.GetTempFileName();
+        try
+        {
+            SchemaNetworkPolicy.TrustedDomains = ["https://contoso.com/Schemas/"];
+            var key = Plugins.SchemaValidationCache.CreateKey(file, "https://contoso.com/Schemas/plugin.schema.json");
+            var version = Plugins.SchemaValidationCache.GetFileVersion(file);
+            Plugins.SchemaValidationCache.SetResult(key, version, isValid: true);
+
+            SchemaNetworkPolicy.TrustedDomains = ["https://contoso.com/schemas/"];
+
+            Assert.False(Plugins.SchemaValidationCache.HasPassed(key, version));
+        }
+        finally
+        {
+            SchemaNetworkPolicy.TrustedDomains = [];
+            File.Delete(file);
+        }
+    }
+
     [Theory]
     [InlineData("https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json")]
     [InlineData("https://contoso.com/rc.schema.json", "contoso.com")]

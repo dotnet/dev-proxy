@@ -117,9 +117,10 @@ public static partial class JsonExtensions
         }
 
         var key = path[start];
+        // like the configuration binder, which puts array elements in the
+        // order of their indices without gaps
         if (node is JsonArray array &&
-            int.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var index) &&
-            index <= array.Count)
+            int.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var index))
         {
             var child = SetValue(index < array.Count ? array[index] : null, path, start + 1, value);
             if (index < array.Count)
@@ -164,7 +165,7 @@ public static partial class JsonExtensions
                 }
                 else
                 {
-                    array.Add(JsonNode.Parse(item.GetRawText()));
+                    array.Add(ParseNode(item));
                 }
                 index++;
             }
@@ -181,8 +182,12 @@ public static partial class JsonExtensions
             }
         }
 
-        return JsonNode.Parse(value.GetRawText());
+        return ParseNode(value);
     }
+
+    // with the options of the config document, which can contain comments and trailing commas
+    private static JsonNode? ParseNode(JsonElement value) =>
+        JsonNode.Parse(value.GetRawText(), documentOptions: DevProxy.Abstractions.Utils.ProxyUtils.JsonDocumentOptions);
 
     private static bool EnumerateObjectOrArrayIsEmpty(this JsonElement value) =>
         value.ValueKind == JsonValueKind.Object ? !value.EnumerateObject().Any() : value.GetArrayLength() == 0;

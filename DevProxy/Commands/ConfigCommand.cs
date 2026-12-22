@@ -1329,17 +1329,16 @@ sealed partial class ConfigCommand : Command
         var hasEnabledPlugins = false;
         List<PluginEntry>? pluginEntries = null;
         Dictionary<int, Type> pluginTypes = [];
-        if (rootElement.TryGetPropertyIgnoreCase("plugins", out var pluginsElement))
+        var hasRawPlugins = rootElement.TryGetPropertyIgnoreCase("plugins", out var pluginsElement);
+        if (hasRawPlugins && pluginsElement.ValueKind != JsonValueKind.Array)
         {
-            if (pluginsElement.ValueKind == JsonValueKind.Array)
-            {
-                pluginEntries = GetPluginEntries(rootElement, pluginsElement, configuration);
-                hasEnabledPlugins = ValidatePlugins(pluginEntries, configuration, configFileDirectory, source, errors, pluginNames, allEnabledPlugins, out pluginTypes);
-            }
-            else
-            {
-                errors.Add(new("plugins", $"Expected an array but got {pluginsElement.ValueKind}"));
-            }
+            errors.Add(new("plugins", $"Expected an array but got {pluginsElement.ValueKind}"));
+        }
+        // like at startup, plugins can also be defined with root keys like "plugins:0:name"
+        else if (hasRawPlugins || configuration?.GetSection("plugins").Exists() == true)
+        {
+            pluginEntries = GetPluginEntries(rootElement, pluginsElement, configuration);
+            hasEnabledPlugins = ValidatePlugins(pluginEntries, configuration, configFileDirectory, source, errors, pluginNames, allEnabledPlugins, out pluginTypes);
         }
 
         if (rootElement.TryGetPropertyIgnoreCase("urlsToWatch", out var urlsElement) &&
@@ -1442,27 +1441,32 @@ sealed partial class ConfigCommand : Command
         var entries = new List<PluginEntry>();
         var i = 0;
 
-        foreach (var plugin in pluginsElement.EnumerateArray())
+        PluginEntry CreateEntryFromConfiguration(int index, JsonElement plugin, IConfiguration configuration)
+        {
+            var pluginSection = configuration.GetSection($"plugins:{index}");
+            var enabledValue = pluginSection["enabled"];
+            var enabled = true;
+            string? error = null;
+            if (enabledValue is not null && !bool.TryParse(enabledValue, out enabled))
+            {
+                error = $"Invalid plugin definition: '{enabledValue}' is not a valid value for 'enabled'";
+            }
+            // like at startup, the keys can also come from root keys like "plugins:0:configSection"
+            var hasInlineConfig = HasInlineConfig(plugin) || PluginReference.HasInlineConfig(configuration, pluginSection.Path);
+            return new(index, plugin, pluginSection["name"], enabled, pluginSection["pluginPath"], pluginSection["configSection"],
+                hasInlineConfig,
+                HasConfigSectionKey(plugin) || PluginReference.SectionExists(configuration, ConfigurationPath.Combine(pluginSection.Path, "configSection")),
+                error)
+            {
+                InlineConfig = GetInlineConfig(rootElement, index, hasInlineConfig)
+            };
+        }
+
+        foreach (var plugin in pluginsElement.ValueKind == JsonValueKind.Array ? [.. pluginsElement.EnumerateArray()] : new List<JsonElement>())
         {
             if (configuration is not null)
             {
-                var pluginSection = configuration.GetSection($"plugins:{i}");
-                var enabledValue = pluginSection["enabled"];
-                var enabled = true;
-                string? error = null;
-                if (enabledValue is not null && !bool.TryParse(enabledValue, out enabled))
-                {
-                    error = $"Invalid plugin definition: '{enabledValue}' is not a valid value for 'enabled'";
-                }
-                // like at startup, the keys can also come from root keys like "plugins:0:configSection"
-                var hasInlineConfig = HasInlineConfig(plugin) || PluginReference.HasInlineConfig(configuration, pluginSection.Path);
-                entries.Add(new(i, plugin, pluginSection["name"], enabled, pluginSection["pluginPath"], pluginSection["configSection"],
-                    hasInlineConfig,
-                    HasConfigSectionKey(plugin) || PluginReference.SectionExists(configuration, ConfigurationPath.Combine(pluginSection.Path, "configSection")),
-                    error)
-                {
-                    InlineConfig = GetInlineConfig(rootElement, i, hasInlineConfig)
-                });
+                entries.Add(CreateEntryFromConfiguration(i, plugin, configuration));
             }
             else
             {
@@ -1484,6 +1488,19 @@ sealed partial class ConfigCommand : Command
                 }
             }
             i++;
+        }
+
+        // plugins that are only defined with root keys like "plugins:1:name"
+        if (configuration is not null)
+        {
+            foreach (var child in configuration.GetSection("plugins").GetChildren())
+            {
+                if (int.TryParse(child.Key, NumberStyles.None, CultureInfo.InvariantCulture, out var index) && index >= i)
+                {
+                    var plugin = rootElement.TryGetConfigurationSection(child.Path, out var element) ? element : default;
+                    entries.Add(CreateEntryFromConfiguration(index, plugin, configuration));
+                }
+            }
         }
 
         return entries;
@@ -1997,7 +2014,7 @@ sealed partial class ConfigCommand : Command
                 SchemaValidationStatus.SchemaUnavailable => ("skipped", string.Join(", ", result.Errors)),
                 _ => ("validated", (string?)null)
             };
-            Checks.Add(new(path, source, schemaUrl, status, result.Origin?.Source.ToString().ToLowerInvariant(), result.Origin?.Date, reason));
+            Checks.Add(new(path, source, SchemaNetworkPolicy.RemoveUserInfo(schemaUrl), status, result.Origin?.Source.ToString().ToLowerInvariant(), result.Origin?.Date, reason));
             return result;
         }
     }
