@@ -20,7 +20,13 @@ Use this guide when code calls an HTTP API that you can't call from here: the sa
 To verify, run the command that exercises the code, such as the test suite, through Dev Proxy:
 
 1. Check the installed version with `devproxy --version`. If Dev Proxy isn't installed, see [Prerequisites](#prerequisites).
-2. Create a config in `.devproxy/`. For GitHub, Microsoft Graph, OpenAI or Anthropic, start from a preset, for example `devproxy config get github-rate-limiting --dir .devproxy` (presets: `github-rate-limiting`, `microsoft-graph-rate-limiting`, `openai-throttling`, `anthropic-throttling`). Otherwise, run `devproxy config new` and add plugins from [Scenario Selection](#scenario-selection). Add the API's URLs to `urlsToWatch`.
+2. Create a config in `.devproxy/`. For GitHub, Microsoft Graph, OpenAI or Anthropic, start from a preset (`github-rate-limiting`, `microsoft-graph-rate-limiting`, `openai-throttling`, `anthropic-throttling`):
+   - With v4.2.0 or later: `devproxy config get github-rate-limiting --dir .devproxy`
+   - With earlier versions: `devproxy config get github-rate-limiting` saves the preset in `~dataFolder/configs/github-rate-limiting/`. Copy the files from its `.devproxy` folder to `.devproxy/` in the project.
+
+   Otherwise, run `devproxy config new` and add plugins from [Scenario Selection](#scenario-selection). Add the API's URLs to `urlsToWatch`.
+
+   Presets only inject faults, such as throttling, and pass other requests to the real API. When the API isn't reachable, also add `MockResponsePlugin` after the preset's plugins, with mocks for the requests the app sends and `blockUnmockedRequests` set to `true`, so that no request reaches the real API. See [references/mock-api-responses.md](references/mock-api-responses.md).
 3. With Dev Proxy v4.2.0 or later, run the command through Dev Proxy:
 
    ```bash

@@ -14,26 +14,33 @@ Dev Proxy operates in two phases: intercepting (live) and reporting (after recor
 4. Press `S` to stop recording — reporting plugins process the captured traffic
 5. Reports appear in the current working directory
 
-For CI/CD, use the Dev Proxy API instead of keyboard shortcuts:
+For CI/CD and agents, start Dev Proxy in the background and use its API instead of keyboard shortcuts. Take the PID and API URL from the startup output, because `--api-port 0` picks a free port:
 
 ```bash
-TOKEN=$(devproxy api token)
+started=$(devproxy --config-file .devproxy/devproxyrc.json --detach --output json \
+  --as-system-proxy false --install-cert false --port 0 --api-port 0 | grep '"type":"result"')
+pid=$(sed -E 's/.*"pid":([0-9]+).*/\1/' <<<"$started")
+api_url=$(sed -E 's/.*"apiUrl":"([^"]+)".*/\1/' <<<"$started")
+TOKEN=$(devproxy api token --pid "$pid")
+
 # Start recording
-curl --noproxy '*' --fail -X POST http://127.0.0.1:8897/proxy \
+curl --noproxy '*' --fail -X POST "$api_url/proxy" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"recording": true}'
 
 # Stop recording
-curl --noproxy '*' --fail -X POST http://127.0.0.1:8897/proxy \
+curl --noproxy '*' --fail -X POST "$api_url/proxy" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"recording": false}'
+
+devproxy stop --pid "$pid"
 ```
 
 Use `--record` to start recording automatically when Dev Proxy starts.
 
-These API examples require Dev Proxy 3.3.1 or later. Dev Proxy never prints the token in its output or logs; retrieve it explicitly with `api token`. Disable shell tracing around credentials. With multiple instances, use `api token --pid <PID>` and the API URL reported by `devproxy status`.
+These API examples require Dev Proxy 3.3.1 or later. Dev Proxy never prints the token in its output or logs; retrieve it explicitly with `api token`. Disable shell tracing around credentials. For an instance you didn't start, use `api token --pid <PID>` and the API URL reported by `devproxy status --output json`.
 
 For the full scripted sequence (start in the background, wait for startup, record, wait for reports, shut down), see [General CI/CD Pattern](ci-cd-integration.md#general-cicd-pattern). For all endpoints, see [Dev Proxy API Reference](ci-cd-integration.md#dev-proxy-api-reference).
 
