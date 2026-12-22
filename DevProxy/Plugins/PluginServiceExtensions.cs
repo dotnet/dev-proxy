@@ -24,6 +24,30 @@ static class PluginServiceExtensions
     private static readonly Dictionary<string, PluginLoadContext> _pluginLoadContexts = [];
     private static readonly Lock _pluginLoadContextsLock = new();
 
+    // Binds each reference from its own section, because the section's key,
+    // which locates the plugin's inline config, can differ from its position
+    // in the list, for example when the YAML provider drops an empty item.
+    // Like binding the whole list, skips references that can't be bound.
+    private static List<PluginReference> GetPluginReferences(IConfiguration configuration, ILogger logger)
+    {
+        var pluginReferences = new List<PluginReference>();
+        foreach (var section in configuration.GetSection("plugins").GetChildren())
+        {
+            try
+            {
+                if (PluginReference.FromSection(section) is { } pluginReference)
+                {
+                    pluginReferences.Add(pluginReference);
+                }
+            }
+            catch (InvalidOperationException ex)
+            {
+                logger.LogError("Skipping invalid plugin definition {PluginPath}: {ErrorMessage}", section.Path, ex.InnerException?.Message ?? ex.Message);
+            }
+        }
+        return pluginReferences;
+    }
+
     public static IServiceCollection AddPlugins(
         this IServiceCollection services,
         IConfiguration configuration,
@@ -35,13 +59,6 @@ static class PluginServiceExtensions
         var logger = serviceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("Plugins");
         using var scope = logger.BeginScope(nameof(AddPlugins));
 
-        // bind each reference from its own section, because the section's key,
-        // which locates the plugin's inline config, can differ from its position
-        // in the list, for example when the YAML provider drops an empty item
-        var pluginReferences = configuration.GetSection("plugins").GetChildren()
-            .Select(PluginReference.FromSection)
-            .OfType<PluginReference>()
-            .ToList();
         var globallyWatchedUrls = (options.UrlsToWatch ?? configuration.GetSection("urlsToWatch").Get<List<string>>() ?? []).Select(ConvertToRegex).ToList();
 
         var schemaUrl = configuration.GetValue<string>("$schema");
@@ -54,15 +71,22 @@ static class PluginServiceExtensions
             ProxyUtils.ValidateSchemaVersion(schemaUrl, logger);
         }
 
+        List<PluginReference> pluginReferences;
         if (options.Discover)
         {
             logger.LogWarning("Dev Proxy is running in URL discovery mode. Configured plugins and URLs to watch will be ignored.");
-            pluginReferences.Clear();
-            pluginReferences.Add(new() { Name = "UrlDiscoveryPlugin" });
-            pluginReferences.Add(new() { Name = "PlainTextReporter" });
+            pluginReferences =
+            [
+                new() { Name = "UrlDiscoveryPlugin" },
+                new() { Name = "PlainTextReporter" }
+            ];
 
             globallyWatchedUrls.Clear();
             globallyWatchedUrls.Add(ConvertToRegex("https://*/*"));
+        }
+        else
+        {
+            pluginReferences = GetPluginReferences(configuration, logger);
         }
 
         _ = services.AddSingleton(new EnabledPluginDeclarations(pluginReferences.Count(p => p.Enabled)));

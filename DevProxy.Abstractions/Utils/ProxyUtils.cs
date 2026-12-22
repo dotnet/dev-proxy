@@ -490,14 +490,14 @@ public static class ProxyUtils
             logger.LogDebug("Loading local schema {LocalSchemaPath} for {SchemaUrl}", localSchemaPath, schemaUrl);
             var schemaContents = await File.ReadAllTextAsync(localSchemaPath, cancellationToken);
             // referenced schemas must be shipped too, so that the result doesn't depend on the network
-            return await ParseSchemaAsync(schemaUrl, schemaContents, (uri, ct) =>
+            return await ParseSchemaAsync(schemaUrl, schemaContents, (uri, _, ct) =>
             {
                 var referencedSchemaPath = GetLocalSchemaPath(uri.AbsoluteUri, currentVersion, localSchemasFolder) ??
                     throw new FileNotFoundException($"Referenced schema {uri} isn't available locally");
                 return File.ReadAllTextAsync(referencedSchemaPath, ct);
             }, cancellationToken);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JSchemaReaderException or Newtonsoft.Json.JsonReaderException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JSchemaReaderException or Newtonsoft.Json.JsonReaderException)
         {
             logger.LogDebug(ex, "Couldn't load local schema {LocalSchemaPath}", localSchemaPath);
             return null;
@@ -575,11 +575,38 @@ public static class ProxyUtils
         }
 
         logger.LogDebug("Downloading schema from {SchemaUrl}", schemaUrl);
-        var schemaContents = await httpClient.GetStringAsync(schemaUrl, cancellationToken);
+        var schemaContents = await DownloadSchemaAsync(httpClient, new Uri(schemaUrl), MaxSchemasLength, cancellationToken);
 
         logger.LogDebug("Parsing schema");
-        var schema = await ParseSchemaAsync(schemaUrl, schemaContents, httpClient.GetStringAsync, cancellationToken);
+        var schema = await ParseSchemaAsync(schemaUrl, schemaContents, (uri, maxLength, ct) => DownloadSchemaAsync(httpClient, uri, maxLength, ct), cancellationToken);
         return _schemaCache.GetOrAdd(schemaUrl, schema);
+    }
+
+    /// <exception cref="InvalidDataException">The schema is longer than <paramref name="maxLength"/> characters.</exception>
+    private static async Task<string> DownloadSchemaAsync(HttpClient httpClient, Uri schemaUri, int maxLength, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.GetAsync(schemaUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        _ = response.EnsureSuccessStatusCode();
+        // a UTF-8 character is at least one byte
+        if (response.Content.Headers.ContentLength > maxLength)
+        {
+            throw new InvalidDataException($"Schema {schemaUri} is larger than {maxLength} characters");
+        }
+
+        using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var reader = new StreamReader(stream);
+        var contents = new System.Text.StringBuilder();
+        var buffer = new char[8192];
+        int read;
+        while ((read = await reader.ReadAsync(buffer, cancellationToken)) > 0)
+        {
+            if (contents.Length + read > maxLength)
+            {
+                throw new InvalidDataException($"Schema {schemaUri} is larger than {maxLength} characters");
+            }
+            _ = contents.Append(buffer, 0, read);
+        }
+        return contents.ToString();
     }
 
     /// <summary>
@@ -589,7 +616,7 @@ public static class ProxyUtils
     /// or the <c>$id</c> of the schema that contains them.
     /// </summary>
     /// <exception cref="InvalidDataException">The referenced schemas exceed the limits for their number, size or loading time.</exception>
-    private static async Task<JSchema> ParseSchemaAsync(string schemaUrl, string schemaContents, Func<Uri, CancellationToken, Task<string>> loadReferencedSchemaAsync, CancellationToken cancellationToken)
+    private static async Task<JSchema> ParseSchemaAsync(string schemaUrl, string schemaContents, Func<Uri, int, CancellationToken, Task<string>> loadReferencedSchemaAsync, CancellationToken cancellationToken)
     {
         if (!Uri.TryCreate(schemaUrl, UriKind.Absolute, out var baseUri))
         {
@@ -606,7 +633,10 @@ public static class ProxyUtils
         {
             while (pending.TryDequeue(out var schema))
             {
-                foreach (var referenceUri in GetExternalSchemaReferences(schema.BaseUri, schema.Contents))
+                var (references, resourceIds) = GetExternalSchemaReferences(schema.BaseUri, schema.Contents);
+                // schemas embedded in a loaded schema with their own $id don't need to be loaded
+                loaded.UnionWith(resourceIds.Select(id => id.AbsoluteUri));
+                foreach (var referenceUri in references)
                 {
                     if (!loaded.Add(referenceUri.AbsoluteUri))
                     {
@@ -618,7 +648,7 @@ public static class ProxyUtils
                         throw new InvalidDataException($"Schema {schemaUrl} references more than {MaxReferencedSchemas} schemas");
                     }
 
-                    var contents = await loadReferencedSchemaAsync(referenceUri, timeoutCts.Token);
+                    var contents = await loadReferencedSchemaAsync(referenceUri, MaxSchemasLength - totalLength, timeoutCts.Token);
                     totalLength += contents.Length;
                     if (totalLength > MaxSchemasLength)
                     {
@@ -653,21 +683,25 @@ public static class ProxyUtils
     // keywords whose values map names, which can be anything, to schemas
     private static readonly HashSet<string> _schemaMapKeywords = new(["$defs", "definitions", "dependentSchemas", "patternProperties", "properties"], StringComparer.Ordinal);
 
-    /// <returns>The absolute URLs, without fragment, of the schemas that the schema references.</returns>
-    private static HashSet<Uri> GetExternalSchemaReferences(Uri baseUri, string schemaContents)
+    /// <returns>
+    /// The absolute URLs, without fragment, of the schemas that the schema references,
+    /// and of the schema resources that it declares with <c>$id</c>.
+    /// </returns>
+    private static (HashSet<Uri> References, HashSet<Uri> ResourceIds) GetExternalSchemaReferences(Uri baseUri, string schemaContents)
     {
         var references = new HashSet<Uri>();
-        AddExternalSchemaReferences(JToken.Parse(schemaContents), baseUri, isSchemaMap: false, references);
-        return references;
+        var resourceIds = new HashSet<Uri>();
+        AddExternalSchemaReferences(JToken.Parse(schemaContents), baseUri, isSchemaMap: false, references, resourceIds);
+        return (references, resourceIds);
     }
 
-    private static void AddExternalSchemaReferences(JToken token, Uri baseUri, bool isSchemaMap, HashSet<Uri> references)
+    private static void AddExternalSchemaReferences(JToken token, Uri baseUri, bool isSchemaMap, HashSet<Uri> references, HashSet<Uri> resourceIds)
     {
         if (token is JArray array)
         {
             foreach (var item in array)
             {
-                AddExternalSchemaReferences(item, baseUri, isSchemaMap: false, references);
+                AddExternalSchemaReferences(item, baseUri, isSchemaMap: false, references, resourceIds);
             }
             return;
         }
@@ -681,7 +715,7 @@ public static class ProxyUtils
         {
             foreach (var property in schema.Properties())
             {
-                AddExternalSchemaReferences(property.Value, baseUri, isSchemaMap: false, references);
+                AddExternalSchemaReferences(property.Value, baseUri, isSchemaMap: false, references, resourceIds);
             }
             return;
         }
@@ -691,6 +725,7 @@ public static class ProxyUtils
             Uri.TryCreate(baseUri, id.Value<string>(), out var idUri))
         {
             baseUri = idUri;
+            _ = resourceIds.Add(GetUriWithoutFragment(idUri));
         }
 
         foreach (var property in schema.Properties())
@@ -706,7 +741,7 @@ public static class ProxyUtils
             }
             else if (!_schemaDataKeywords.Contains(property.Name))
             {
-                AddExternalSchemaReferences(property.Value, baseUri, _schemaMapKeywords.Contains(property.Name), references);
+                AddExternalSchemaReferences(property.Value, baseUri, _schemaMapKeywords.Contains(property.Name), references, resourceIds);
             }
         }
     }

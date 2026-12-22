@@ -3,6 +3,7 @@
 // See the LICENSE file in the project root for more information.
 
 using System.Net;
+using System.Text;
 using DevProxy.Abstractions.Utils;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -206,6 +207,58 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
         Assert.Contains(new Uri($"https://example.com/schemas/{referencedFile}"), handler.RequestUris);
     }
 
+    [Fact]
+    public async Task ValidateJsonAgainstSchemaAsync_LocalSchemaReferencingEmbeddedResource_DoesNotLoadIt()
+    {
+        WriteLocalSchema("""
+            {
+              "type": "object",
+              "properties": { "config": { "$ref": "https://example.com/embedded.schema.json" } },
+              "$defs": { "embedded": { "$id": "https://example.com/embedded.schema.json", "type": "object", "required": ["name"] } }
+            }
+            """);
+        using var handler = new FakeHandler(_ => throw new HttpRequestException("offline"));
+
+        var (isValid, errors) = await ValidateAsync("""{ "config": { "other": 1 } }""", UniqueSchemaUrl(), handler);
+
+        Assert.False(isValid);
+        Assert.Contains(errors, e => e.Contains("name", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ValidateJsonAgainstSchemaAsync_LocalSchemaWithTooManyReferences_IsUnavailableLocally()
+    {
+        var properties = string.Join(", ", Enumerable.Range(0, ProxyUtils.MaxReferencedSchemas + 1).Select(i =>
+        {
+            var referencedFile = $"{Guid.NewGuid()}.schema.json";
+            File.WriteAllText(Path.Combine(_schemasFolder, referencedFile), RequireNameSchema);
+            return $$"""
+                "p{{i}}": { "$ref": "{{referencedFile}}" }
+                """;
+        }));
+        WriteLocalSchema($$"""{ "type": "object", "properties": { {{properties}} } }""");
+        using var handler = new FakeHandler(_ => throw new HttpRequestException("offline"));
+        using var httpClient = new HttpClient(handler, false);
+
+        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync("{}", UniqueSchemaUrl(), httpClient, NullLogger.Instance, _schemasFolder, CurrentVersion, TimeSpan.FromSeconds(5), CancellationToken.None);
+
+        Assert.Equal(SchemaValidationStatus.SchemaUnavailable, result.Status);
+    }
+
+    [Fact]
+    public async Task ValidateJsonAgainstSchemaAsync_RemoteSchemaLargerThanLimitWithoutLength_IsUnavailable()
+    {
+        using var handler = new FakeHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new UnknownLengthContent(ProxyUtils.MaxSchemasLength + 1)
+        }));
+
+        using var httpClient = new HttpClient(handler, false);
+        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync("{}", UniqueSchemaUrl("4.0.0"), httpClient, NullLogger.Instance, _schemasFolder, CurrentVersion, TimeSpan.FromSeconds(5), CancellationToken.None);
+
+        Assert.Equal(SchemaValidationStatus.SchemaUnavailable, result.Status);
+    }
+
     private void WriteLocalSchema(string contents) =>
         File.WriteAllText(Path.Combine(_schemasFolder, _schemaFile), contents);
 
@@ -218,6 +271,19 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
 
     private static Task<HttpResponseMessage> Ok(string content) =>
         Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(content) });
+
+    // content without a Content-Length header, which must be read to find its length
+    private sealed class UnknownLengthContent(int length) : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            stream.WriteAsync(Encoding.UTF8.GetBytes(new string(' ', length))).AsTask();
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+    }
 
     private sealed class FakeHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
     {

@@ -38,7 +38,7 @@ sealed class GitHubTreeItem
     public string Type { get; set; } = string.Empty;
 }
 
-sealed class ConfigCommand : Command
+sealed partial class ConfigCommand : Command
 {
     internal enum ConfigFileFormat
     {
@@ -1047,18 +1047,18 @@ sealed class ConfigCommand : Command
                 warnings.Add(new("urlsToWatch", "No URLs to watch configured"));
             }
 
-            HashSet<int> checkedInlineConfigs = [];
+            Dictionary<int, HashSet<string>?> inlineConfigErrors = [];
             if (pluginEntries is not null)
             {
-                checkedInlineConfigs = await ValidatePluginSettingsAsync(
+                inlineConfigErrors = await ValidatePluginSettingsAsync(
                     configDoc.RootElement, configuration, pluginEntries, pluginTypes, urlPatterns.Count > 0, httpClient, logger, errors, warnings, cancellationToken);
             }
 
-            // Skip the config schema's errors in inline plugin config that was
-            // checked separately, to report each error once and only when
-            // schema validation is enabled
+            // Skip the config schema's errors in inline plugin config that were
+            // already reported for the plugin, to report each error once and
+            // only when schema validation is enabled
             errors.InsertRange(schemaErrorsIndex, schemaErrors
-                .Where(error => !checkedInlineConfigs.Any(i => IsErrorInInlineConfig(error, i)))
+                .Where(error => !IsReportedInlineConfigError(error, inlineConfigErrors))
                 .Select(error => new ValidationMessage("schema", error)));
 
             if (configuration is not null)
@@ -1241,11 +1241,12 @@ sealed class ConfigCommand : Command
     /// sections must exist and match the plugin's schema.
     /// </summary>
     /// <returns>
-    /// The indexes of the plugins whose inline config doesn't need the config
-    /// schema's checks, because it was validated here, it isn't an object,
-    /// which is reported here, or schema validation is disabled.
+    /// By plugin index, the errors reported for the plugin's inline config,
+    /// as returned by <see cref="GetSchemaErrorKey"/>, or null when the config
+    /// schema's errors in it must be skipped, because the config isn't an
+    /// object, which is reported separately, or schema validation is disabled.
     /// </returns>
-    private static async Task<HashSet<int>> ValidatePluginSettingsAsync(
+    private static async Task<Dictionary<int, HashSet<string>?>> ValidatePluginSettingsAsync(
         JsonElement rootElement,
         IConfiguration? configuration,
         List<PluginEntry> pluginEntries,
@@ -1261,10 +1262,9 @@ sealed class ConfigCommand : Command
             ? !(bool.TryParse(configuration["validateSchemas"], out var validateSchemasValue) && !validateSchemasValue)
             : !rootElement.TryGetPropertyIgnoreCase("validateSchemas", out var validateSchemasProp) || !IsFalse(validateSchemasProp);
 
-        var checkedInlineConfigs = pluginEntries
+        var inlineConfigErrors = pluginEntries
             .Where(p => p.HasInlineConfig && (!validateSchemas || (!p.HasObjectConfig && p.Error is null && !string.IsNullOrEmpty(p.Name))))
-            .Select(p => p.Index)
-            .ToHashSet();
+            .ToDictionary(p => p.Index, _ => (HashSet<string>?)null);
         foreach (var entry in pluginEntries)
         {
             var (i, plugin, name) = (entry.Index, entry.Element, entry.Name);
@@ -1350,13 +1350,19 @@ sealed class ConfigCommand : Command
                 }
                 else
                 {
-                    if (entry.HasInlineConfig)
-                    {
-                        _ = checkedInlineConfigs.Add(i);
-                    }
                     foreach (var error in result.Errors)
                     {
                         errors.Add(new(messagePath, error));
+                        if (entry.HasInlineConfig && GetSchemaErrorKey(error, string.Empty) is { } errorKey)
+                        {
+                            if (!inlineConfigErrors.TryGetValue(i, out var reportedErrors))
+                            {
+                                reportedErrors = [];
+                                inlineConfigErrors[i] = reportedErrors;
+                            }
+                            // null means that all of the config schema's errors are skipped
+                            _ = reportedErrors?.Add(errorKey);
+                        }
                     }
                 }
             }
@@ -1372,18 +1378,51 @@ sealed class ConfigCommand : Command
             }
         }
 
-        return checkedInlineConfigs;
+        return inlineConfigErrors;
     }
 
-    // schema errors end with the JSON path, like "... Path 'plugins[0].config.rate', line 5, position 15."
-    private static bool IsErrorInInlineConfig(string error, int pluginIndex)
+    private static bool IsReportedInlineConfigError(string error, Dictionary<int, HashSet<string>?> inlineConfigErrors)
     {
-        var path = $"Path 'plugins[{pluginIndex}].{PluginReference.InlineConfigKey}";
-        var start = error.LastIndexOf(path, StringComparison.Ordinal);
-        return start >= 0 &&
-            start + path.Length < error.Length &&
-            error[start + path.Length] is '\'' or '.' or '[';
+        foreach (var (pluginIndex, reportedErrors) in inlineConfigErrors)
+        {
+            var errorKey = GetSchemaErrorKey(error, $"plugins[{pluginIndex}].{PluginReference.InlineConfigKey}");
+            if (errorKey is not null && (reportedErrors is null || reportedErrors.Contains(errorKey)))
+            {
+                return true;
+            }
+        }
+        return false;
     }
+
+    /// <summary>
+    /// Returns the message and the JSON path relative to <paramref name="rootPath"/>
+    /// of a schema error like "... Path 'plugins[0].config.rate', line 5, position 15.",
+    /// or null if the error isn't under <paramref name="rootPath"/>. Line positions
+    /// are ignored, because they're relative to the validated document.
+    /// </summary>
+    private static string? GetSchemaErrorKey(string error, string rootPath)
+    {
+        var match = SchemaErrorRegex().Match(error);
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        var path = match.Groups["path"].Value;
+        if (rootPath.Length > 0)
+        {
+            if (!path.StartsWith(rootPath, StringComparison.Ordinal) ||
+                (path.Length > rootPath.Length && path[rootPath.Length] is not ('.' or '[')))
+            {
+                return null;
+            }
+            path = path[rootPath.Length..].TrimStart('.');
+        }
+        return $"{path}\n{match.Groups["message"].Value}";
+    }
+
+    [GeneratedRegex(@"^(?<message>.*) Path '(?<path>.*)'(?:, line \d+, position \d+)?\.$", RegexOptions.Singleline)]
+    private static partial Regex SchemaErrorRegex();
 
     private static bool IsFalse(JsonElement element) =>
         element.ValueKind == JsonValueKind.False ||

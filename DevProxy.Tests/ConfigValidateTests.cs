@@ -16,6 +16,19 @@ namespace DevProxy.Tests;
 public sealed class ConfigValidateTests : IDisposable
 {
     private const string SectionSchemaUrl = "https://example.com/schemas/v0.0.0/plugin.schema.json";
+    private const string RootSchemaUrl = "https://example.com/schemas/v0.0.0/rc.schema.json";
+    // a project's config schema that's stricter than the plugin's schema
+    private const string RootSchema = """
+        {
+          "type": "object",
+          "properties": {
+            "plugins": {
+              "type": "array",
+              "items": { "properties": { "config": { "properties": { "rate": { "type": "integer", "maximum": 5 } } } } }
+            }
+          }
+        }
+        """;
     private const string SectionSchema = """
         {
           "type": "object",
@@ -201,6 +214,27 @@ public sealed class ConfigValidateTests : IDisposable
         var errors = GetMessages(result, "errors");
         Assert.Contains(errors, e => e.Path == "schema" && e.Message.Contains("plugins[0].config.rate", StringComparison.Ordinal));
         Assert.DoesNotContain(errors, e => e.Path == "plugins[0].config");
+    }
+
+    [Fact]
+    public async Task ReportsConfigSchemaErrorsInInlineConfigThatThePluginSchemaDoesNotReport()
+    {
+        var result = await ValidateAsync($$"""
+            {
+              "$schema": "{{RootSchemaUrl}}",
+              "plugins": [
+                { "name": "GenericRandomErrorPlugin", "pluginPath": {{RealPluginPath}}, "config": { "errorsFile": "errors.json", "rate": 50 } },
+                { "name": "GenericRandomErrorPlugin", "pluginPath": {{RealPluginPath}}, "config": { "errorsFile": "errors.json", "rate": "high" } }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        var errors = GetMessages(result, "errors");
+        // only the project's schema limits the rate to 5
+        Assert.Contains(errors, e => e.Path == "schema" && e.Message.Contains("plugins[0].config.rate", StringComparison.Ordinal));
+        // both schemas report the invalid type, which is reported once
+        Assert.Single(errors, e => e.Path == "plugins[1].config" || e.Message.Contains("plugins[1].config", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -1334,9 +1368,12 @@ public sealed class ConfigValidateTests : IDisposable
     private sealed class SchemaHandler : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(request.RequestUri?.ToString() == SectionSchemaUrl
-                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(SectionSchema, Encoding.UTF8, "application/json") }
-                : new HttpResponseMessage(HttpStatusCode.NotFound));
+            Task.FromResult(request.RequestUri?.ToString() switch
+            {
+                SectionSchemaUrl => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(SectionSchema, Encoding.UTF8, "application/json") },
+                RootSchemaUrl => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(RootSchema, Encoding.UTF8, "application/json") },
+                _ => new HttpResponseMessage(HttpStatusCode.NotFound)
+            });
     }
 
     private sealed class CapturingLogger : ILogger

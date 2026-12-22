@@ -179,6 +179,28 @@ namespace DevProxy.Tests
         }
 
         [Fact]
+        public void AddPlugins_InvalidPluginDefinition_SkipsIt()
+        {
+            var services = AddPlugins($$"""
+                {
+                  "plugins": [
+                    { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "enabled": "maybe" },
+                    { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": { "minMs": 10 } }
+                  ],
+                  "urlsToWatch": ["https://api.example.com/*"]
+                }
+                """);
+
+            using var provider = services
+                .AddSingleton<IProxyConfiguration>(new FakeProxyConfiguration())
+                .AddSingleton<HttpClient>()
+                .BuildServiceProvider();
+            var plugin = Assert.Single(provider.GetServices<IPlugin>());
+            var section = Assert.IsAssignableFrom<IConfigurationSection>(plugin.GetType().GetProperty("ConfigurationSection")!.GetValue(plugin));
+            Assert.Equal("plugins:1:config", section.Path);
+        }
+
+        [Fact]
         public void AddPlugins_ConfigAndConfigSection_DoesNotRegisterPlugin()
         {
             var services = AddPlugins($$"""
