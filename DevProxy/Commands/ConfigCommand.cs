@@ -1305,7 +1305,7 @@ sealed partial class ConfigCommand : Command
                 schemaErrors.AddRange(result.Errors);
             }
 
-            ValidateSchemaVersion(schemaUrl, warnings);
+            ValidateSchemaVersion(schemaUrl, logger, warnings);
         }
         else if (schemaProp.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null or JsonValueKind.String)
         {
@@ -1383,8 +1383,15 @@ sealed partial class ConfigCommand : Command
         return hasEnabledPlugins;
     }
 
-    private static void ValidateSchemaVersion(string schemaUrl, List<ValidationMessage> warnings)
+    private static void ValidateSchemaVersion(string schemaUrl, ILogger logger, List<ValidationMessage> warnings)
     {
+        // extended schemas, like the ones that add custom plugins, have no version
+        if (Uri.TryCreate(schemaUrl, UriKind.Absolute, out _) && !ProxyUtils.IsVersionedSchemaUrl(schemaUrl))
+        {
+            logger.LogInformation(ProxyUtils.UnversionedSchemaMessage, schemaUrl);
+            return;
+        }
+
         var warning = ProxyUtils.GetSchemaVersionMismatchWarning(schemaUrl);
         if (warning is not null)
         {

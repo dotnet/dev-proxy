@@ -914,11 +914,50 @@ public static class ProxyUtils
             return;
         }
 
+        if (Uri.TryCreate(schemaUrl, UriKind.Absolute, out _) && !IsVersionedSchemaUrl(schemaUrl))
+        {
+            logger.LogInformation(UnversionedSchemaMessage, schemaUrl);
+            return;
+        }
+
         var warning = GetSchemaVersionMismatchWarning(schemaUrl);
         if (warning is not null)
         {
             logger.LogWarning("{Warning}", warning);
         }
+    }
+
+    /// <summary>
+    /// The message logged for a schema URL without a version, such as an
+    /// extended schema that adds custom plugins, with the URL as its argument.
+    /// </summary>
+    public const string UnversionedSchemaMessage = "Schema {SchemaUrl} has no version in its URL, skipping schema version validation.";
+
+    /// <summary>
+    /// Returns whether the schema URL contains a version folder, like
+    /// Dev Proxy's schemas (.../v1.2.3/rc.schema.json), which is compared with
+    /// the installed version. Other schemas, like extended schemas that add
+    /// custom plugins, aren't checked.
+    /// </summary>
+    public static bool IsVersionedSchemaUrl(string schemaUrl) =>
+        TryGetSchemaVersion(schemaUrl, out _);
+
+    private static bool TryGetSchemaVersion(string schemaUrl, out string version)
+    {
+        version = string.Empty;
+        if (!Uri.TryCreate(schemaUrl, UriKind.Absolute, out var uri) || uri.Segments.Length <= 2)
+        {
+            return false;
+        }
+
+        var segment = uri.Segments[^2].TrimEnd('/');
+        if (segment.Length < 2 || segment[0] is not ('v' or 'V') || !char.IsAsciiDigit(segment[1]))
+        {
+            return false;
+        }
+
+        version = segment[1..];
+        return true;
     }
 
     /// <summary>
@@ -936,34 +975,28 @@ public static class ProxyUtils
             return null;
         }
 
-        try
-        {
-            var uri = new Uri(schemaUrl);
-            if (uri.Segments.Length > 2)
-            {
-                var schemaVersion = uri.Segments[^2]
-                    .TrimStart('v')
-                    .TrimEnd('/');
-                var schemaCoreVersion = NormalizeVersion(schemaVersion).Split('+')[0];
-                var installedCoreVersion = NormalizeVersion(installedVersion).Split('+')[0];
-                var isCompatible =
-                    Version.TryParse(schemaCoreVersion, out var parsedSchemaVersion) &&
-                    Version.TryParse(installedCoreVersion, out var parsedInstalledVersion) &&
-                    parsedSchemaVersion!.Major == parsedInstalledVersion!.Major &&
-                    parsedSchemaVersion.Minor == parsedInstalledVersion.Minor &&
-                    parsedInstalledVersion.CompareTo(parsedSchemaVersion) >= 0;
-                if (!isCompatible)
-                {
-                    return $"This configuration targets Dev Proxy {schemaVersion}, but version {installedVersion} is installed. Some settings might not work. Use a matching Dev Proxy version.";
-                }
-            }
-        }
-        catch
+        if (!Uri.TryCreate(schemaUrl, UriKind.Absolute, out _))
         {
             return $"The $schema value '{schemaUrl}' is not a valid URL. Schema version could not be validated.";
         }
 
-        return null;
+        // extended schemas, like the ones that add custom plugins, have no version
+        if (!TryGetSchemaVersion(schemaUrl, out var schemaVersion))
+        {
+            return null;
+        }
+
+        var schemaCoreVersion = NormalizeVersion(schemaVersion).Split('+')[0];
+        var installedCoreVersion = NormalizeVersion(installedVersion).Split('+')[0];
+        var isCompatible =
+            Version.TryParse(schemaCoreVersion, out var parsedSchemaVersion) &&
+            Version.TryParse(installedCoreVersion, out var parsedInstalledVersion) &&
+            parsedSchemaVersion!.Major == parsedInstalledVersion!.Major &&
+            parsedSchemaVersion.Minor == parsedInstalledVersion.Minor &&
+            parsedInstalledVersion.CompareTo(parsedSchemaVersion) >= 0;
+        return isCompatible
+            ? null
+            : $"This configuration targets Dev Proxy {schemaVersion}, but version {installedVersion} is installed. Some settings might not work. Use a matching Dev Proxy version.";
     }
 
     /// <summary>

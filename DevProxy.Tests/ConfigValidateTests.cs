@@ -718,6 +718,29 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
+    public async Task ValidatesInlineConfigOfIncludedPlugins()
+    {
+        var includedConfig = WriteIncludedConfig("api/devproxyrc.json", $$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": { "$schema": "{{SectionSchemaUrl}}", "rate": "fast" } },
+                { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": {}, "configSection": "latency" }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""{ "include": ["api/devproxyrc.json"] }""");
+
+        Assert.Equal(2, exitCode);
+        var errors = result.GetProperty("errors").EnumerateArray()
+            .Select(e => (Path: e.GetProperty("path").GetString()!, Source: e.GetProperty("source").GetString()))
+            .ToList();
+        Assert.Contains(errors, e => e.Path == "plugins[0].config" && e.Source == includedConfig);
+        Assert.Contains(errors, e => e.Path == "plugins[1]" && e.Source == includedConfig);
+    }
+
+    [Fact]
     public async Task ReportsIncludedConfigErrorsWithTheirSource()
     {
         var includedConfig = WriteIncludedConfig("api/devproxyrc.json", $$"""
@@ -1708,6 +1731,22 @@ public sealed class ConfigValidateTests : IDisposable
             Assert.Null(warning);
         }
     }
+
+    [Theory]
+    [InlineData("https://contoso.com/devproxy/rc.schema.json")]
+    [InlineData("https://contoso.com/schemas/latest/rc.schema.json")]
+    [InlineData("https://contoso.com/rc.schema.json")]
+    public void SkipsVersionCheckForUnversionedSchema(string schemaUrl)
+    {
+        Assert.False(ProxyUtils.IsVersionedSchemaUrl(schemaUrl));
+        Assert.Null(ProxyUtils.GetSchemaVersionMismatchWarning(schemaUrl, "4.2.0"));
+    }
+
+    [Fact]
+    public void StillWarnsAboutInvalidSchemaUrl() =>
+        Assert.Equal(
+            "The $schema value 'not a url' is not a valid URL. Schema version could not be validated.",
+            ProxyUtils.GetSchemaVersionMismatchWarning("not a url", "4.2.0"));
 
     [Fact]
     public async Task IgnoresLegacyRequiredVersionSetting()
