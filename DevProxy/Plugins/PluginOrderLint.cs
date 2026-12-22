@@ -13,8 +13,10 @@ namespace DevProxy.Plugins;
 /// </summary>
 static class PluginOrderLint
 {
+    /// <param name="Index">The plugin's index in the plugins list of its config file.</param>
     /// <param name="Configuration">The plugin's configuration section, or null when it's unknown.</param>
-    internal readonly record struct PluginInfo(int Index, string Name, Type? Type, IConfiguration? Configuration = null);
+    /// <param name="ConfigFile">The included config file that declares the plugin, or null for the root config file.</param>
+    internal readonly record struct PluginInfo(int Index, string Name, Type? Type, IConfiguration? Configuration = null, string? ConfigFile = null);
 
     // Returns a warning when the plugin at the given position of the enabled
     // plugins is out of order, otherwise null
@@ -48,9 +50,11 @@ static class PluginOrderLint
     /// <summary>
     /// Returns a warning for each enabled plugin whose position keeps it, or
     /// another plugin, from doing its job. <paramref name="plugins"/> must
-    /// contain the enabled plugins in configuration order.
+    /// contain the enabled plugins in the order in which they run: the plugins
+    /// of included config files, in the order of the includes, followed by the
+    /// plugins of the root config file.
     /// </summary>
-    internal static IEnumerable<(int Index, string Message)> GetWarnings(IReadOnlyList<PluginInfo> plugins)
+    internal static IEnumerable<(int Index, string? ConfigFile, string Message)> GetWarnings(IReadOnlyList<PluginInfo> plugins)
     {
         ArgumentNullException.ThrowIfNull(plugins);
 
@@ -60,7 +64,7 @@ static class PluginOrderLint
             {
                 if (rule(plugins, i) is { } message)
                 {
-                    yield return (plugins[i].Index, message);
+                    yield return (plugins[i].Index, plugins[i].ConfigFile, message);
                 }
             }
         }
@@ -70,18 +74,36 @@ static class PluginOrderLint
     {
         ArgumentNullException.ThrowIfNull(logger);
 
-        foreach (var (index, message) in GetWarnings(plugins))
+        foreach (var (index, configFile, message) in GetWarnings(plugins))
         {
-            logger.LogWarning("plugins[{Index}]: {Message}", index, message);
+            if (configFile is null)
+            {
+                logger.LogWarning("plugins[{Index}]: {Message}", index, message);
+            }
+            else
+            {
+                logger.LogWarning("{ConfigFile}: plugins[{Index}]: {Message}", configFile, index, message);
+            }
         }
     }
+
+    // Names the other plugin and, when it's in another config file, that file
+    private static string Describe(PluginInfo other, PluginInfo plugin) =>
+        other.ConfigFile == plugin.ConfigFile
+            ? other.Name
+            : $"{other.Name} in {other.ConfigFile ?? "the root config file"}";
+
+    private static string GetIncludeOrderNote(PluginInfo other, PluginInfo plugin) =>
+        other.ConfigFile == plugin.ConfigFile
+            ? string.Empty
+            : " Plugins from included config files run before the plugins of the root config file, in the order of the includes.";
 
     // RetryAfterPlugin checks for early retries when a request arrives. A
     // plugin before it can delay a request, and if the client cancels the
     // request meanwhile, or the plugin fails, RetryAfterPlugin never checks it.
     private static string? RetryAfterPluginFirst(IReadOnlyList<PluginInfo> plugins, int position) =>
         position > 0 && plugins[position].Name == RetryAfterPluginName
-            ? $"{RetryAfterPluginName} comes after {plugins[0].Name}. Plugins before {RetryAfterPluginName} can delay, answer or fail requests before it checks them, so an early retry can go unnoticed and the run verdict can report a false pass. Move {RetryAfterPluginName} to the top of the plugins list."
+            ? $"{RetryAfterPluginName} comes after {Describe(plugins[0], plugins[position])}. Plugins before {RetryAfterPluginName} can delay, answer or fail requests before it checks them, so an early retry can go unnoticed and the run verdict can report a false pass. Move {RetryAfterPluginName} to the top of the plugins list.{GetIncludeOrderNote(plugins[0], plugins[position])}"
             : null;
 
     // OpenApiValidationPlugin can only reject invalid requests that no plugin
@@ -95,7 +117,7 @@ static class PluginOrderLint
         }
         var mock = plugins.Take(position).FirstOrDefault(p => _mockingPlugins.Contains(p.Name));
         return mock.Name is not null
-            ? $"{OpenApiValidationPluginName} comes after {mock.Name}. {OpenApiValidationPluginName} can't reject invalid requests that a plugin before it already answered, so they get mocked responses. Move {OpenApiValidationPluginName} before mocking plugins."
+            ? $"{OpenApiValidationPluginName} comes after {Describe(mock, plugin)}. {OpenApiValidationPluginName} can't reject invalid requests that a plugin before it already answered, so they get mocked responses. Move {OpenApiValidationPluginName} before mocking plugins.{GetIncludeOrderNote(mock, plugin)}"
             : null;
     }
 
@@ -113,7 +135,7 @@ static class PluginOrderLint
         }
         var producer = plugins.Skip(position + 1).FirstOrDefault(p => IsReportingPlugin(p.Type));
         return producer.Name is not null
-            ? $"{plugin.Name} comes before {producer.Name}. Reporters only write reports from plugins before them, so the report from {producer.Name} will be missing. Move reporters to the end of the plugins list."
+            ? $"{plugin.Name} comes before {Describe(producer, plugin)}. Reporters only write reports from plugins before them, so the report from {producer.Name} will be missing. Move reporters to the end of the plugins list.{GetIncludeOrderNote(producer, plugin)}"
             : null;
     }
 

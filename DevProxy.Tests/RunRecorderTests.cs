@@ -760,6 +760,30 @@ public sealed class RunRecorderTests
     }
 
     [Fact]
+    public void PluginOrderLint_IncludedReportingPluginWithRootReporter_DoesNotWarn() =>
+        Assert.Empty(PluginOrderLint.GetWarnings(
+        [
+            new(0, "ExecutionSummaryPlugin", typeof(ExecutionSummaryPlugin), ConfigFile: "/configs/a/devproxyrc.json"),
+            new(0, "MarkdownReporter", typeof(MarkdownReporter))
+        ]));
+
+    [Fact]
+    public void PluginOrderLint_IncludedReporterBeforeRootReportingPlugin_WarnsForTheIncludedFile()
+    {
+        var logger = new CapturingLogger();
+
+        PluginOrderLint.LogWarnings(logger,
+        [
+            new(1, "JsonReporter", typeof(JsonReporter), ConfigFile: "/configs/a/devproxyrc.json"),
+            new(0, "ExecutionSummaryPlugin", typeof(ExecutionSummaryPlugin))
+        ]);
+
+        var (_, message) = Assert.Single(logger.Entries);
+        Assert.StartsWith("/configs/a/devproxyrc.json: plugins[1]: JsonReporter comes before ExecutionSummaryPlugin in the root config file.", message, StringComparison.Ordinal);
+        Assert.Contains("in the order of the includes", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void PluginOrderLint_RecommendedOrder_DoesNotWarn() =>
         Assert.Empty(PluginOrderLint.GetWarnings(
         [
