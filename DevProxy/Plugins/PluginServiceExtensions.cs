@@ -271,31 +271,49 @@ static class PluginServiceExtensions
         Type pluginType,
         string? includedConfigFile,
         ISet<UrlToWatch> urlsToWatch,
-        IConfigurationSection? configSection)
+        IConfigurationSection configSection)
     {
-        // Pass only the arguments that the plugin's constructors accept, so
-        // that plugins that don't use them can leave them out
-        var parameterTypes = pluginType.GetConstructors()
-            .SelectMany(c => c.GetParameters())
-            .Select(p => p.ParameterType)
-            .ToArray();
-        var arguments = new List<object>();
-        if (configSection is not null && parameterTypes.Any(t => t.IsInstanceOfType(configSection)))
+        List<object> arguments;
+        ParameterInfo[] parameters;
+        if (typeof(IPlugin).IsAssignableFrom(pluginType))
         {
-            arguments.Add(configSection);
+            // Pass the same arguments as before the capability interfaces,
+            // so that existing plugins resolve the same constructor
+            arguments = IsConfigurablePlugin(pluginType, out _) ? [configSection, urlsToWatch] : [urlsToWatch];
+            parameters = [.. pluginType.GetConstructors().SelectMany(c => c.GetParameters())];
         }
-        if (parameterTypes.Any(t => t.IsInstanceOfType(urlsToWatch)))
+        else
         {
-            arguments.Add(urlsToWatch);
+            // Pass only the arguments that the plugin's constructor accepts,
+            // so that plugins that don't use them can leave them out
+            parameters = GetActivationConstructor(pluginType)?.GetParameters() ?? [];
+            arguments = [];
+            if (parameters.Any(p => p.ParameterType == typeof(IConfigurationSection)))
+            {
+                arguments.Add(configSection);
+            }
+            if (parameters.Any(p => p.ParameterType == typeof(ISet<UrlToWatch>)))
+            {
+                arguments.Add(urlsToWatch);
+            }
         }
         // Plugins from an included config file resolve relative paths and validate
         // their settings against the included config file rather than the root one.
-        if (includedConfigFile is not null && parameterTypes.Contains(typeof(IProxyConfiguration)))
+        if (includedConfigFile is not null && parameters.Any(p => p.ParameterType == typeof(IProxyConfiguration)))
         {
             arguments.Add(new IncludedProxyConfiguration(serviceProvider.GetRequiredService<IProxyConfiguration>(), includedConfigFile));
         }
 
         return (IProxyPlugin)ActivatorUtilities.CreateInstance(serviceProvider, pluginType, [.. arguments]);
+    }
+
+    // The constructor marked with ActivatorUtilitiesConstructor, or else the
+    // one with the most parameters, which ActivatorUtilities prefers
+    private static ConstructorInfo? GetActivationConstructor(Type pluginType)
+    {
+        var constructors = pluginType.GetConstructors();
+        return constructors.FirstOrDefault(c => c.IsDefined(typeof(ActivatorUtilitiesConstructorAttribute), inherit: false)) ??
+            constructors.MaxBy(c => c.GetParameters().Length);
     }
 
     private static void InitializePlugin(IProxyPlugin plugin, IServiceProvider serviceProvider)
@@ -306,7 +324,7 @@ static class PluginServiceExtensions
             // stage is synchronous, but if the implementation changes
             // in the future then we won't need to change the interface
 #pragma warning disable VSTHRD002
-            plugin.InitializeAsync(new() { ServiceProvider = serviceProvider, IsProxyCommand = DevProxyCommand.IsProxyCommand }, CancellationToken.None).Wait();
+            PluginCapabilities.ForHost(plugin).InitializeAsync(new() { ServiceProvider = serviceProvider, IsProxyCommand = DevProxyCommand.IsProxyCommand }, CancellationToken.None).Wait();
 #pragma warning restore VSTHRD002
         }
         catch (Exception ex)

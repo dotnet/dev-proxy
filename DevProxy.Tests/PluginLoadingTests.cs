@@ -108,7 +108,7 @@ namespace DevProxy.Tests
         {
             using var serviceProvider = new ServiceCollection().BuildServiceProvider();
 
-            var plugin = PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(HttpOnlyPlugin), includedConfigFile: null, new HashSet<UrlToWatch>(), configSection: null);
+            var plugin = PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(HttpOnlyPlugin), includedConfigFile: null, new HashSet<UrlToWatch>(), EmptySection);
 
             _ = Assert.IsType<HttpOnlyPlugin>(plugin);
         }
@@ -158,15 +158,41 @@ namespace DevProxy.Tests
         }
 
         [Fact]
+        public void CreatePlugin_CapabilityPluginWithIConfiguration_ResolvesRootConfiguration()
+        {
+            var root = new ConfigurationBuilder().Build();
+            using var serviceProvider = new ServiceCollection().AddSingleton<IConfiguration>(root).BuildServiceProvider();
+
+            var plugin = Assert.IsType<RootConfigurationHttpPlugin>(
+                PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(RootConfigurationHttpPlugin), includedConfigFile: null, new HashSet<UrlToWatch>(), EmptySection));
+
+            Assert.Same(root, plugin.Configuration);
+        }
+
+        [Fact]
+        public void CreatePlugin_LegacyPluginWithOverloads_UsesUrlsToWatchOverload()
+        {
+            using var serviceProvider = new ServiceCollection().BuildServiceProvider();
+
+            var plugin = Assert.IsType<OverloadedLegacyPlugin>(
+                PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(OverloadedLegacyPlugin), includedConfigFile: null, new HashSet<UrlToWatch>(), EmptySection));
+
+            Assert.True(plugin.HasUrlsToWatch);
+        }
+
+        private static readonly IConfigurationSection EmptySection = new ConfigurationBuilder().Build().GetSection("section");
+
+        [Fact]
         public async Task ForHost_BasePluginWithExplicitIPluginMembers_CallsExplicitMembers()
         {
             using var plugin = new ExplicitOverBasePlugin();
             var host = PluginCapabilities.ForHost(plugin);
 
+            await host.InitializeAsync(null!, CancellationToken.None);
             await ((IHttpPlugin)host).BeforeRequestAsync(null!, CancellationToken.None);
             ((IOptionsPlugin)host).OptionsLoaded(null!);
 
-            Assert.Equal(["explicit-request", "explicit-options"], plugin.Calls);
+            Assert.Equal(["explicit-init", "explicit-request", "explicit-options"], plugin.Calls);
             Assert.Equal(typeof(ExplicitOverBasePlugin), PluginCapabilities.GetPluginType(host));
         }
 
@@ -376,6 +402,34 @@ namespace DevProxy.Tests
         }
 
         void IPlugin.OptionsLoaded(OptionsLoadedArgs e) => Calls.Add("explicit-options");
+
+        Task IPlugin.InitializeAsync(InitArgs e, CancellationToken cancellationToken)
+        {
+            Calls.Add("explicit-init");
+            return Task.CompletedTask;
+        }
+    }
+
+    public sealed class RootConfigurationHttpPlugin(IConfiguration configuration) : IHttpPlugin
+    {
+        public IConfiguration Configuration { get; } = configuration;
+        public string Name => nameof(RootConfigurationHttpPlugin);
+        public bool Enabled => true;
+        public Task BeforeRequestAsync(ProxyRequestArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task BeforeResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRequestLogAsync(RequestLogArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRecordingStopAsync(RecordingArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task MockRequestAsync(EventArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    public sealed class OverloadedLegacyPlugin : LookupPluginBase
+    {
+        public bool HasUrlsToWatch { get; }
+
+        public OverloadedLegacyPlugin(ISet<UrlToWatch> urlsToWatch) => HasUrlsToWatch = urlsToWatch is not null;
+
+        public OverloadedLegacyPlugin(IConfigurationSection configSection) => ArgumentNullException.ThrowIfNull(configSection);
     }
 
     public sealed class HttpBasePlugin() : BasePlugin(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, new HashSet<UrlToWatch>())
