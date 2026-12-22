@@ -1,0 +1,73 @@
+name: One-step CI tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'samples/ci-integration/**'
+      - 'tests/ci-integration/**'
+      - '.github/workflows/one-step-ci-tests.yml'
+  pull_request:
+    paths:
+      - 'samples/ci-integration/**'
+      - 'tests/ci-integration/**'
+      - '.github/workflows/one-step-ci-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    name: Dev Proxy run (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: samples/ci-integration
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.3
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.x
+      - name: Run Node.js integration tests without secrets
+        run: npm ci && npm run test:ci
+      - name: Run Python smoke test
+        run: npm exec --no -- devproxy run -c .devproxy/devproxyrc.json --report-dir .devproxy/reports/python -- python ../../tests/ci-integration/smoke.py
+      - name: Run .NET smoke test
+        env:
+          DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+        run: npm exec --no -- devproxy run -c .devproxy/devproxyrc.json --report-dir .devproxy/reports/dotnet -- dotnet run --disable-build-servers --file ../../tests/ci-integration/smoke.cs
+      - name: Verify that an early retry fails the step
+        shell: bash
+        run: |
+          status=0
+          npm exec --no -- devproxy run -c .devproxy/devproxyrc.json --report-dir .devproxy/reports/early-retry -- node ../../tests/ci-integration/early-retry.mjs || status=$?
+          if [[ "$status" -ne 3 ]]; then
+            echo "Expected the Dev Proxy violation exit code 3, got $status" >&2
+            exit 1
+          fi
+      - name: Verify reports were written
+        shell: bash
+        run: |
+          test -s .devproxy/reports/ExecutionSummaryPlugin_JsonReporter.json
+          for client in python dotnet early-retry; do
+            test -s ".devproxy/reports/$client/ExecutionSummaryPlugin_JsonReporter.json"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: devproxy-reports-${{ matrix.os }}
+          path: samples/ci-integration/.devproxy/reports/
