@@ -95,8 +95,20 @@ internal sealed class RunChildEnvironment : IDisposable
                     continue;
                 }
 
+                string toolBundle;
+                try
+                {
+                    toolBundle = BuildCaBundle(rootCertificatePem, existingBundlePath, () => bundle);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    logger.LogWarning("Couldn't read the file in {Variable} ({Path}), so the command gets the Dev Proxy CA bundle instead. {Error}", name, existingBundlePath, ex.Message);
+                    toolCaBundlePaths[name] = bundlePath;
+                    continue;
+                }
+
                 var toolBundlePath = Path.Combine(directory, $"{name.ToLowerInvariant()}.pem");
-                File.WriteAllText(toolBundlePath, BuildCaBundle(rootCertificatePem, existingBundlePath, () => bundle), Encoding.ASCII);
+                File.WriteAllText(toolBundlePath, toolBundle, Encoding.ASCII);
                 toolCaBundlePaths[name] = toolBundlePath;
             }
 
@@ -180,8 +192,9 @@ internal sealed class RunChildEnvironment : IDisposable
         return string.IsNullOrWhiteSpace(existingOptions) ? appended : $"{existingOptions.TrimEnd()} {appended}";
     }
 
-    // Converts NO_PROXY entries to Java's http.nonProxyHosts syntax. Java doesn't support
-    // CIDR ranges, so they're skipped.
+    // Converts NO_PROXY entries to Java's http.nonProxyHosts syntax. A NO_PROXY domain, with or
+    // without a leading dot, matches the domain and its subdomains, while Java matches patterns
+    // exactly, so domains get both patterns. Java doesn't support CIDR ranges, so they're skipped.
     internal static string ToJavaNonProxyHosts(string noProxy)
     {
         ArgumentNullException.ThrowIfNull(noProxy);
@@ -189,19 +202,23 @@ internal sealed class RunChildEnvironment : IDisposable
         var hosts = noProxy
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Where(entry => !entry.Contains('/', StringComparison.Ordinal))
-            .Select(entry => entry switch
+            .SelectMany(entry => entry switch
             {
-                _ when entry[0] == '.' => $"*{entry}",
-                _ when IPAddress.TryParse(entry, out var address) && address.AddressFamily == AddressFamily.InterNetworkV6 => $"[{entry}]",
-                _ => entry
+                _ when IPAddress.TryParse(entry, out var address) => address.AddressFamily == AddressFamily.InterNetworkV6 ? [$"[{entry}]"] : [entry],
+                _ when entry.Contains('*', StringComparison.Ordinal) => [entry],
+                _ => (string[])[entry.TrimStart('.'), $"*.{entry.TrimStart('.')}"]
             })
             .Distinct(StringComparer.OrdinalIgnoreCase);
         return string.Join('|', hosts);
     }
 
-    // The JVM splits JAVA_TOOL_OPTIONS at whitespace and, since Java 9, keeps quoted text together.
-    private static string QuoteJavaOption(string option) =>
-        option.Any(char.IsWhiteSpace) ? $"\"{option}\"" : option;
+    // The JVM splits JAVA_TOOL_OPTIONS at whitespace, removes single and double quotes, and
+    // keeps quoted text together, including adjacent quoted segments. Double quotes in the
+    // option are written as '"' between double-quoted segments.
+    internal static string QuoteJavaOption(string option) =>
+        option.Any(c => char.IsWhiteSpace(c) || c is '"' or '\'')
+            ? string.Join("'\"'", option.Split('"').Select(part => $"\"{part}\""))
+            : option;
 
     /// <summary>
     /// Builds a PKCS12 trust store with the certificates in the PEM bundle. Certificates that can't be read are skipped.

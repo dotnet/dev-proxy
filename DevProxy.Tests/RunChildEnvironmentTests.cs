@@ -52,7 +52,7 @@ public class RunChildEnvironmentTests
         Assert.Equal("/tmp/git_ssl_cainfo.pem", variables["GIT_SSL_CAINFO"]);
         Assert.Equal("/tmp/bundle.pem", variables["AWS_CA_BUNDLE"]);
         Assert.StartsWith("-Xmx512m -Dhttp.proxyHost=127.0.0.1 ", variables["JAVA_TOOL_OPTIONS"], StringComparison.Ordinal);
-        Assert.Contains("-Dhttp.nonProxyHosts=upper.corp|internal.corp|localhost|127.0.0.1|[::1]", variables["JAVA_TOOL_OPTIONS"], StringComparison.Ordinal);
+        Assert.Contains("-Dhttp.nonProxyHosts=upper.corp|*.upper.corp|internal.corp|*.internal.corp|localhost|*.localhost|127.0.0.1|[::1]", variables["JAVA_TOOL_OPTIONS"], StringComparison.Ordinal);
     }
 
     [Theory]
@@ -60,11 +60,11 @@ public class RunChildEnvironmentTests
     [InlineData("  ")]
     public void GetJavaToolOptions_WithoutExistingOptions_SetsProxyAndTrustStore(string? existing)
     {
-        var options = RunChildEnvironment.GetJavaToolOptions("http://127.0.0.1:1234", "localhost", "/tmp/truststore.p12", existing);
+        var options = RunChildEnvironment.GetJavaToolOptions("http://127.0.0.1:1234", "127.0.0.1", "/tmp/truststore.p12", existing);
 
         Assert.Equal(
             "-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=1234 -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=1234 " +
-            "-Dhttp.nonProxyHosts=localhost -Djavax.net.ssl.trustStore=/tmp/truststore.p12 " +
+            "-Dhttp.nonProxyHosts=127.0.0.1 -Djavax.net.ssl.trustStore=/tmp/truststore.p12 " +
             "-Djavax.net.ssl.trustStoreType=PKCS12 -Djavax.net.ssl.trustStorePassword=changeit",
             options);
     }
@@ -78,8 +78,16 @@ public class RunChildEnvironmentTests
     }
 
     [Theory]
-    [InlineData("localhost,127.0.0.1,::1", "localhost|127.0.0.1|[::1]")]
-    [InlineData(".corp,*.example.com,10.0.0.0/8,*", "*.corp|*.example.com|*")]
+    [InlineData("-Dpath=/tmp/plain", "-Dpath=/tmp/plain")]
+    [InlineData("-Dpath=/tmp/O'Brien", "\"-Dpath=/tmp/O'Brien\"")]
+    [InlineData("-Dpath=/tmp/a\"b", "\"-Dpath=/tmp/a\"'\"'\"b\"")]
+    public void QuoteJavaOption_QuotesWhitespaceAndQuotes(string option, string expected) =>
+        Assert.Equal(expected, RunChildEnvironment.QuoteJavaOption(option));
+
+    [Theory]
+    [InlineData("localhost,127.0.0.1,::1", "localhost|*.localhost|127.0.0.1|[::1]")]
+    [InlineData("example.com,.corp,corp", "example.com|*.example.com|corp|*.corp")]
+    [InlineData("*.example.com,10.0.0.0/8,*", "*.example.com|*")]
     public void ToJavaNonProxyHosts_ConvertsNoProxyEntries(string noProxy, string expected) =>
         Assert.Equal(expected, RunChildEnvironment.ToJavaNonProxyHosts(noProxy));
 
