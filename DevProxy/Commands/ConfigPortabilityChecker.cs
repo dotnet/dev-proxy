@@ -111,13 +111,9 @@ static partial class ConfigPortabilityChecker
     /// Checks the settings that belong to a config file: its includes, its
     /// plugins and their configuration sections, and its schemas.
     /// </summary>
-    /// <param name="requiredVersion">The Dev Proxy version that the composed
-    /// configuration requires, which the root config file can set for its
-    /// included config files.</param>
     internal static void CheckFile(
         ConfigFile configFile,
         IEnumerable<(int Index, string? Name, string? PluginPath, string? ConfigSection)> enabledPlugins,
-        string? requiredVersion,
         bool portable,
         List<ConfigCommand.ValidationMessage> errors,
         List<ConfigCommand.ValidationMessage> warnings)
@@ -147,8 +143,6 @@ static partial class ConfigPortabilityChecker
             configSections.Add(configSectionName);
             CheckPluginSection(context, configSectionName, configuration.GetSection(configSectionName));
         }
-
-        CheckSchemaVersions(context, configuration, configSections, requiredVersion);
     }
 
     /// <summary>
@@ -185,21 +179,8 @@ static partial class ConfigPortabilityChecker
             CheckFixedIPAddress(GetContext(owner), owner.Configuration, key);
         }
 
-        var requiredVersion = GetOwner(VersionRequirement.ConfigKey);
-        if (portable && string.IsNullOrWhiteSpace(requiredVersion.Configuration[VersionRequirement.ConfigKey]))
-        {
-            GetContext(requiredVersion).AddWarning(VersionRequirement.ConfigKey,
-                $"The configuration doesn't specify which Dev Proxy version it needs. Set '{VersionRequirement.ConfigKey}', for example to {GetSuggestedRequiredVersion(ProxyUtils.ProductVersion)}, so that everyone uses a compatible version");
-        }
-
         CheckNpmVersion(GetContext(rootConfigFile), rootConfigFile.Path);
     }
-
-    /// <summary>
-    /// Returns the value of a global setting in the composed configuration.
-    /// </summary>
-    internal static string? GetGlobalSetting(ConfigFile rootConfigFile, IReadOnlyDictionary<string, ConfigFile> includedSettings, string setting) =>
-        (includedSettings.GetValueOrDefault(setting) ?? rootConfigFile).Configuration[setting];
 
     private static CheckContext CreateContext(
         ConfigFile configFile,
@@ -677,31 +658,6 @@ static partial class ConfigPortabilityChecker
             $"'{value}' might be an address of this machine, which other machines don't have. Unless your setup needs it, remove the setting to listen on {ProxyConfiguration.DefaultIPAddress}");
     }
 
-    private static void CheckSchemaVersions(CheckContext context, IConfiguration configuration, List<string> configSections, string? requiredVersion)
-    {
-        // a missing requiredVersion is reported with the global settings
-        if (string.IsNullOrWhiteSpace(requiredVersion))
-        {
-            return;
-        }
-
-        var schemas = new List<(string SettingPath, string? Url)> { ("$schema", configuration["$schema"]) };
-        schemas.AddRange(configSections.Select(s => ($"{s.Replace(':', '.')}.$schema", configuration.GetSection(s)["$schema"])));
-
-        foreach (var (settingPath, url) in schemas)
-        {
-            var schemaVersion = GetSchemaVersion(url);
-            // an invalid requiredVersion is already reported as an error
-            if (schemaVersion is not null &&
-                VersionRequirement.TryIsSatisfiedByAnyBuildOf(requiredVersion, schemaVersion, out var isSatisfied) &&
-                !isSatisfied)
-            {
-                context.AddMachineDependent(settingPath,
-                    $"The schema is for Dev Proxy {schemaVersion}, which doesn't satisfy '{VersionRequirement.ConfigKey}' {requiredVersion.Trim()}. Use the schema for the version the configuration requires");
-            }
-        }
-    }
-
     private static void CheckNpmVersion(CheckContext context, string configFile)
     {
         var packageJsonPath = Path.Combine(context.ProjectRoot, "package.json");
@@ -758,28 +714,6 @@ static partial class ConfigPortabilityChecker
         }
     }
 
-    // A prerelease doesn't satisfy a range for its stable version, like ^4.2.0
-    // for 4.2.0-beta.1, so suggest a range that includes the running version.
-    internal static string GetSuggestedRequiredVersion(string productVersion)
-    {
-        var buildIndex = productVersion.IndexOf('+', StringComparison.Ordinal);
-        return $"^{(buildIndex >= 0 ? productVersion[..buildIndex] : productVersion)}";
-    }
-
-    // Returns the version from a schema URL like .../schemas/v4.2.0/rc.schema.json
-    private static string? GetSchemaVersion(string? schemaUrl)
-    {
-        if (string.IsNullOrWhiteSpace(schemaUrl) ||
-            !Uri.TryCreate(schemaUrl, UriKind.Absolute, out var uri) ||
-            uri.Segments.Length < 3)
-        {
-            return null;
-        }
-
-        var match = SchemaVersionSegmentRegex().Match(uri.Segments[^2].TrimEnd('/'));
-        return match.Success ? match.Groups[1].Value : null;
-    }
-
     private static bool IsWebUrl(string value) =>
         Uri.TryCreate(value.Trim(), UriKind.Absolute, out var uri) &&
         (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
@@ -798,9 +732,6 @@ static partial class ConfigPortabilityChecker
         return fullPath.StartsWith(folderWithSeparator, comparison) ||
             string.Equals(Path.TrimEndingDirectorySeparator(fullPath), Path.TrimEndingDirectorySeparator(folder), comparison);
     }
-
-    [GeneratedRegex(@"^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$")]
-    private static partial Regex SchemaVersionSegmentRegex();
 
     private static readonly SearchValues<char> WindowsInvalidNameCharacters = SearchValues.Create("<>:\"|?*");
 

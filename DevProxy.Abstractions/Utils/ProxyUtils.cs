@@ -684,11 +684,14 @@ public static class ProxyUtils
     }
 
     /// <summary>
-    /// Checks if the schema URL version matches the current Dev Proxy version.
-    /// Returns a warning message if versions don't match, or null if they match
-    /// or the schema URL cannot be parsed.
+    /// Checks whether the installed version is compatible with the schema version.
+    /// Returns a warning if the major or minor versions differ or the installed
+    /// version is older, or null if they are compatible or the URL cannot be parsed.
     /// </summary>
     public static string? GetSchemaVersionMismatchWarning(string schemaUrl)
+        => GetSchemaVersionMismatchWarning(schemaUrl, ProductVersion);
+
+    internal static string? GetSchemaVersionMismatchWarning(string schemaUrl, string installedVersion)
     {
         if (string.IsNullOrWhiteSpace(schemaUrl))
         {
@@ -703,11 +706,17 @@ public static class ProxyUtils
                 var schemaVersion = uri.Segments[^2]
                     .TrimStart('v')
                     .TrimEnd('/');
-                var currentVersion = NormalizeVersion(ProductVersion);
-                if (CompareSemVer(currentVersion, schemaVersion) != 0)
+                var schemaCoreVersion = NormalizeVersion(schemaVersion).Split('+')[0];
+                var installedCoreVersion = NormalizeVersion(installedVersion).Split('+')[0];
+                var isCompatible =
+                    Version.TryParse(schemaCoreVersion, out var parsedSchemaVersion) &&
+                    Version.TryParse(installedCoreVersion, out var parsedInstalledVersion) &&
+                    parsedSchemaVersion!.Major == parsedInstalledVersion!.Major &&
+                    parsedSchemaVersion.Minor == parsedInstalledVersion.Minor &&
+                    parsedInstalledVersion.CompareTo(parsedSchemaVersion) >= 0;
+                if (!isCompatible)
                 {
-                    var currentSchemaUrl = uri.ToString().Replace($"/v{schemaVersion}/", $"/v{currentVersion}/", StringComparison.OrdinalIgnoreCase);
-                    return $"The version of schema does not match the installed Dev Proxy version, the expected schema is {currentSchemaUrl}";
+                    return $"This configuration targets Dev Proxy {schemaVersion}, but version {installedVersion} is installed. Some settings might not work. Use a matching Dev Proxy version.";
                 }
             }
         }

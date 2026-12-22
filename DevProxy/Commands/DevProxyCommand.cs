@@ -787,11 +787,6 @@ sealed class DevProxyCommand : RootCommand
         {
             await ReconcileOrphanedSystemProxiesAsync(cancellationToken);
         }
-        if (VersionRequirement.GetError(_proxyConfiguration) is { } versionError)
-        {
-            _logger.LogError("{VersionError}", versionError);
-            return 1;
-        }
         // Environment overrides from config and --env are applied by now, so this
         // validates and pins the effective token before anything reads it.
         if (!ApiSecurity.TryInitializeToken(out var tokenError))
