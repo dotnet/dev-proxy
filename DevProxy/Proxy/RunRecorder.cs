@@ -456,7 +456,7 @@ static class RunSummaryFormatter
         RunVerdict.NoTraffic when forCommand => """
             None of the command's requests matched the URLs to watch. Likely causes:
               - urlsToWatch doesn't match the URLs that the command calls
-              - the command's HTTP client ignores the proxy environment variables, for example browsers and Java
+              - the command's HTTP client ignores the proxy environment variables, for example browsers, or Java apps that set their own proxy
               - the hosts that the command calls are in NO_PROXY, which always includes localhost, 127.0.0.1 and ::1
               - the command mocks HTTP in-process, so it doesn't send requests over the network
             """,
