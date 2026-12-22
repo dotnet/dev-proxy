@@ -1295,7 +1295,7 @@ sealed partial class ConfigCommand : Command
         if (!string.IsNullOrWhiteSpace(schemaUrl))
         {
             var result = await ProxyUtils.ValidateConfigurationAgainstSchemaAsync(
-                configJson, schemaUrl, httpClient, logger, cancellationToken);
+                configJson, schemaUrl, httpClient, logger, checkSchemasForUpdates: true, cancellationToken);
             if (result.Status == SchemaValidationStatus.SchemaUnavailable)
             {
                 warnings.Add(new("$schema", $"Could not retrieve schema, skipping schema validation: {string.Join(", ", result.Errors)}"));
@@ -1388,7 +1388,7 @@ sealed partial class ConfigCommand : Command
         // extended schemas, like the ones that add custom plugins, have no version
         if (Uri.TryCreate(schemaUrl, UriKind.Absolute, out _) && !ProxyUtils.IsVersionedSchemaUrl(schemaUrl))
         {
-            logger.LogInformation(ProxyUtils.UnversionedSchemaMessage, schemaUrl);
+            logger.LogDebug(ProxyUtils.UnversionedSchemaMessage, schemaUrl);
             return;
         }
 
@@ -1663,7 +1663,7 @@ sealed partial class ConfigCommand : Command
             try
             {
                 var result = await ProxyUtils.ValidateConfigurationAgainstSchemaAsync(
-                    configSection.GetRawText(), sectionSchemaUrl, httpClient, logger, cancellationToken);
+                    configSection.GetRawText(), sectionSchemaUrl, httpClient, logger, checkSchemasForUpdates: true, cancellationToken);
                 if (result.Status == SchemaValidationStatus.SchemaUnavailable)
                 {
                     warnings.Add(new($"{messagePath}.$schema", $"Could not retrieve schema, skipping schema validation: {string.Join(", ", result.Errors)}"));

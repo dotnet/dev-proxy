@@ -112,6 +112,8 @@ public static class ProxyUtils
     {
         // convert enum values to camelCase
         JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase));
+        // parse schemas again after a background check downloaded an update
+        SchemaCache.SchemaUpdated += (_, _) => _schemaCache.Clear();
     }
 
     /// <summary>
@@ -317,7 +319,7 @@ public static class ProxyUtils
     /// </returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     public static Task<SchemaValidationResult> ValidateJsonAgainstSchemaAsync(string? json, string? schemaUrl, HttpClient httpClient, ILogger logger, CancellationToken cancellationToken) =>
-        ValidateJsonAgainstSchemaAsync(json, schemaUrl, httpClient, logger, Path.Combine(AppFolder ?? string.Empty, "schemas"), NormalizeVersion(ProductVersion), remoteSchemaFallbackTimeout, cancellationToken);
+        ValidateJsonAgainstSchemaAsync(json, schemaUrl, httpClient, logger, Path.Combine(AppFolder ?? string.Empty, "schemas"), NormalizeVersion(ProductVersion), remoteSchemaFallbackTimeout, cancellationToken, schemaCache: SchemaCache.Default);
 
     /// <summary>
     /// Validates Dev Proxy configuration, such as a config file or a plugin's
@@ -327,9 +329,19 @@ public static class ProxyUtils
     /// because they're only resolved when the proxy runs.
     /// </summary>
     public static Task<SchemaValidationResult> ValidateConfigurationAgainstSchemaAsync(string? json, string? schemaUrl, HttpClient httpClient, ILogger logger, CancellationToken cancellationToken) =>
-        ValidateJsonAgainstSchemaAsync(json, schemaUrl, httpClient, logger, Path.Combine(AppFolder ?? string.Empty, "schemas"), NormalizeVersion(ProductVersion), remoteSchemaFallbackTimeout, cancellationToken, ignorePlaceholders: true);
+        ValidateConfigurationAgainstSchemaAsync(json, schemaUrl, httpClient, logger, checkSchemasForUpdates: false, cancellationToken);
 
-    internal static Task<SchemaValidationResult> ValidateJsonAgainstSchemaAsync(string? json, string? schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, TimeSpan remoteSchemaFallbackTimeout, CancellationToken cancellationToken, bool ignorePlaceholders = false)
+    /// <summary>
+    /// Validates Dev Proxy configuration like
+    /// <see cref="ValidateConfigurationAgainstSchemaAsync(string?, string?, HttpClient, ILogger, CancellationToken)"/>.
+    /// </summary>
+    /// <param name="checkSchemasForUpdates">Whether to check cached schemas for
+    /// updates before validating, with a short timeout, rather than validating
+    /// against the cached schemas right away and checking for updates in the background.</param>
+    public static Task<SchemaValidationResult> ValidateConfigurationAgainstSchemaAsync(string? json, string? schemaUrl, HttpClient httpClient, ILogger logger, bool checkSchemasForUpdates, CancellationToken cancellationToken) =>
+        ValidateJsonAgainstSchemaAsync(json, schemaUrl, httpClient, logger, Path.Combine(AppFolder ?? string.Empty, "schemas"), NormalizeVersion(ProductVersion), remoteSchemaFallbackTimeout, cancellationToken, ignorePlaceholders: true, SchemaCache.Default, checkSchemasForUpdates);
+
+    internal static Task<SchemaValidationResult> ValidateJsonAgainstSchemaAsync(string? json, string? schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, TimeSpan remoteSchemaFallbackTimeout, CancellationToken cancellationToken, bool ignorePlaceholders = false, SchemaCache? schemaCache = null, bool checkForUpdates = false)
     {
         logger.LogDebug("Validating JSON against schema {SchemaUrl}", schemaUrl);
 
@@ -344,7 +356,7 @@ public static class ProxyUtils
             return Task.FromResult(new SchemaValidationResult(SchemaValidationStatus.Valid, []));
         }
 
-        return ValidateAgainstSchemaAsync(() => JToken.Parse(json), schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, remoteSchemaFallbackTimeout, ignorePlaceholders, cancellationToken);
+        return ValidateAgainstSchemaAsync(() => JToken.Parse(json), schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, remoteSchemaFallbackTimeout, ignorePlaceholders, new(schemaCache, checkForUpdates), cancellationToken);
     }
 
     /// <summary>
@@ -399,7 +411,7 @@ public static class ProxyUtils
         return null;
     }
 
-    private static async Task<SchemaValidationResult> ValidateAgainstSchemaAsync(Func<JToken> parseJson, string schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, TimeSpan remoteSchemaFallbackTimeout, bool ignorePlaceholders, CancellationToken cancellationToken)
+    private static async Task<SchemaValidationResult> ValidateAgainstSchemaAsync(Func<JToken> parseJson, string schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, TimeSpan remoteSchemaFallbackTimeout, bool ignorePlaceholders, SchemaLoadOptions loadOptions, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -460,7 +472,7 @@ public static class ProxyUtils
                 logger.LogDebug("JSON doesn't match the local schema. Checking the online schema for updates");
                 using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeoutCts.CancelAfter(remoteSchemaFallbackTimeout);
-                remoteSchema = await GetSchemaAsync(schemaUrl, httpClient, logger, timeoutCts.Token);
+                remoteSchema = await GetSchemaAsync(schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, loadOptions, timeoutCts.Token);
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
@@ -474,7 +486,7 @@ public static class ProxyUtils
         JSchema schema;
         try
         {
-            schema = await GetSchemaAsync(schemaUrl, httpClient, logger, cancellationToken);
+            schema = await GetSchemaAsync(schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, loadOptions, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -529,9 +541,9 @@ public static class ProxyUtils
     /// </returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     internal static Task<SchemaValidationResult> ValidateJsonAgainstSchemaAsync(Stream json, string? schemaUrl, HttpClient httpClient, ILogger logger, CancellationToken cancellationToken) =>
-        ValidateJsonAgainstSchemaAsync(json, schemaUrl, httpClient, logger, Path.Combine(AppFolder ?? string.Empty, "schemas"), NormalizeVersion(ProductVersion), remoteSchemaFallbackTimeout, cancellationToken);
+        ValidateJsonAgainstSchemaAsync(json, schemaUrl, httpClient, logger, Path.Combine(AppFolder ?? string.Empty, "schemas"), NormalizeVersion(ProductVersion), remoteSchemaFallbackTimeout, cancellationToken, SchemaCache.Default);
 
-    internal static Task<SchemaValidationResult> ValidateJsonAgainstSchemaAsync(Stream json, string? schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, TimeSpan remoteSchemaFallbackTimeout, CancellationToken cancellationToken)
+    internal static Task<SchemaValidationResult> ValidateJsonAgainstSchemaAsync(Stream json, string? schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, TimeSpan remoteSchemaFallbackTimeout, CancellationToken cancellationToken, SchemaCache? schemaCache = null)
     {
         ArgumentNullException.ThrowIfNull(json);
         ArgumentNullException.ThrowIfNull(logger);
@@ -549,7 +561,7 @@ public static class ProxyUtils
             return Task.FromResult(new SchemaValidationResult(SchemaValidationStatus.Valid, []));
         }
 
-        return ValidateAgainstSchemaAsync(() => ParseJson(json), schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, remoteSchemaFallbackTimeout, ignorePlaceholders: false, cancellationToken);
+        return ValidateAgainstSchemaAsync(() => ParseJson(json), schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, remoteSchemaFallbackTimeout, ignorePlaceholders: false, new(schemaCache, CheckForUpdates: false), cancellationToken);
     }
 
     private static JToken ParseJson(Stream json)
@@ -567,15 +579,19 @@ public static class ProxyUtils
         return token;
     }
 
-    // Downloaded schemas are cached per process. Changes to a schema
-    // published online are picked up the next time Dev Proxy starts.
+    // Parsed schemas are cached per process and parsed again when a
+    // background check downloads an updated schema.
     // limits for loading the schemas that a schema references, so that a
     // schema can't stall validation or use excessive memory
     internal const int MaxReferencedSchemas = 100;
     internal const int MaxSchemasLength = 10 * 1024 * 1024;
     private static readonly TimeSpan _schemaLoadTimeout = TimeSpan.FromSeconds(30);
 
-    private static async Task<JSchema> GetSchemaAsync(string schemaUrl, HttpClient httpClient, ILogger logger, CancellationToken cancellationToken)
+    /// <param name="Cache">The disk cache for downloaded schemas, or null to always download them.</param>
+    /// <param name="CheckForUpdates">Whether to check cached schemas for updates before using them.</param>
+    internal sealed record SchemaLoadOptions(SchemaCache? Cache, bool CheckForUpdates);
+
+    private static async Task<JSchema> GetSchemaAsync(string schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, SchemaLoadOptions loadOptions, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(httpClient);
         cancellationToken.ThrowIfCancellationRequested();
@@ -592,44 +608,36 @@ public static class ProxyUtils
         deadlineCts.CancelAfter(_schemaLoadTimeout);
         try
         {
-            logger.LogDebug("Downloading schema from {SchemaUrl}", schemaUrl);
-            var schemaContents = await DownloadSchemaAsync(httpClient, new Uri(schemaUrl), MaxSchemasLength, deadlineCts.Token);
+            var schemaContents = await LoadSchemaDocumentAsync(new Uri(schemaUrl), MaxSchemasLength, isReference: false, deadlineCts.Token);
 
             logger.LogDebug("Parsing schema");
-            var schema = await ParseSchemaAsync(schemaUrl, schemaContents, (uri, maxLength, ct) => DownloadSchemaAsync(httpClient, uri, maxLength, ct), deadlineCts.Token);
+            var schema = await ParseSchemaAsync(schemaUrl, schemaContents, (uri, maxLength, ct) => LoadSchemaDocumentAsync(uri, maxLength, isReference: true, ct), deadlineCts.Token);
             return _schemaCache.GetOrAdd(schemaUrl, schema);
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && deadlineCts.IsCancellationRequested)
         {
             throw new InvalidDataException($"Loading schema {schemaUrl} and the schemas it references took longer than {_schemaLoadTimeout.TotalSeconds} seconds", ex);
         }
-    }
 
-    /// <exception cref="InvalidDataException">The schema is longer than <paramref name="maxLength"/> characters.</exception>
-    private static async Task<string> DownloadSchemaAsync(HttpClient httpClient, Uri schemaUri, int maxLength, CancellationToken cancellationToken)
-    {
-        using var response = await httpClient.GetAsync(schemaUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        _ = response.EnsureSuccessStatusCode();
-        // a UTF-8 character is at least one byte
-        if (response.Content.Headers.ContentLength > maxLength)
+        async Task<string> LoadSchemaDocumentAsync(Uri uri, int maxLength, bool isReference, CancellationToken ct)
         {
-            throw new InvalidDataException($"Schema {schemaUri} is larger than {maxLength} characters");
-        }
-
-        using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        using var reader = new StreamReader(stream);
-        var contents = new System.Text.StringBuilder();
-        var buffer = new char[8192];
-        int read;
-        while ((read = await reader.ReadAsync(buffer, cancellationToken)) > 0)
-        {
-            if (contents.Length + read > maxLength)
+            // references to Dev Proxy's schemas for the installed version, for
+            // example from an extended schema that adds custom plugins, use the
+            // installed schemas, which match the installed plugins
+            if (isReference && GetLocalSchemaPath(uri.AbsoluteUri, currentVersion, localSchemasFolder) is { } installedSchemaPath)
             {
-                throw new InvalidDataException($"Schema {schemaUri} is larger than {maxLength} characters");
+                logger.LogDebug("Using installed schema {LocalSchemaPath} for {SchemaUrl}", installedSchemaPath, uri);
+                return await File.ReadAllTextAsync(installedSchemaPath, ct);
             }
-            _ = contents.Append(buffer, 0, read);
+
+            if (loadOptions.Cache is null)
+            {
+                logger.LogDebug("Downloading schema {SchemaUrl}", uri);
+                return (await SchemaCache.DownloadAsync(httpClient, uri, null, maxLength, ct)).Contents!;
+            }
+
+            return (await loadOptions.Cache.LoadAsync(uri, httpClient, maxLength, loadOptions.CheckForUpdates, logger, ct)).Contents;
         }
-        return contents.ToString();
     }
 
     /// <summary>
