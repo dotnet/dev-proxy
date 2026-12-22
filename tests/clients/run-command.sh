@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# Runs real HTTP clients with `devproxy run -- <client> <url>` and checks that each client
+# gets its own mocked response, so its traffic went through Dev Proxy without extra setup.
+# Also checks the no-traffic verdict (exit code 4) and that the command's exit code wins.
+#
+# Usage: tests/clients/run-command.sh [client...]
+#        (default: curl node-fetch python-requests python-httpx go-net-http)
+# Env:   DEVPROXY  path to the devproxy executable (default: devproxy on PATH)
+#        PYTHON    Python interpreter with requirements.txt installed (default: python3)
+#
+# The harness doesn't set proxy or certificate variables for the clients: it removes
+# inherited ones, so only `devproxy run` can route the clients through Dev Proxy.
+# Dev Proxy runs with an isolated HOME/XDG_CONFIG_HOME and never touches the OS trust
+# store or the system proxy. No external network access is needed: api.contoso.com is
+# answered by Dev Proxy's mocks, and unmocked requests are blocked.
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+dir="$here/run-command"
+config="$dir/devproxyrc.json"
+devproxy=${DEVPROXY:-devproxy}
+python=${PYTHON:-python3}
+clients=("$@")
+[[ ${#clients[@]} -gt 0 ]] || clients=(curl node-fetch python-requests python-httpx go-net-http)
+
+work=$(mktemp -d)
+proxy_home="$work/home"
+mkdir -p "$proxy_home/.config"
+
+# Removes inherited proxy and certificate variables, so a client can only reach the mocks
+# through the variables that `devproxy run` sets. DEV_PROXY_CERT_PATH is set explicitly so
+# an inherited value can't point at a real root certificate, and DEV_PROXY_API_TOKEN is
+# cleared so the instance generates a disposable token.
+devproxy_run() {
+  local -a timeout_cmd=()
+  command -v timeout >/dev/null && timeout_cmd=(timeout 120)
+  env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY -u all_proxy \
+    -u NO_PROXY -u no_proxy -u NODE_EXTRA_CA_CERTS -u NODE_USE_ENV_PROXY \
+    -u SSL_CERT_FILE -u SSL_CERT_DIR -u REQUESTS_CA_BUNDLE -u CURL_CA_BUNDLE \
+    -u DEV_PROXY_API_TOKEN \
+    HOME="$proxy_home" XDG_CONFIG_HOME="$proxy_home/.config" \
+    DEV_PROXY_CERT_PATH="$proxy_home/.config/dev-proxy/rootCert.pfx" \
+    "${timeout_cmd[@]}" "$devproxy" run -c "$config" -- "$@"
+}
+
+# PIDs of processes started with this run's isolated config dir (Linux only).
+isolated_pids() {
+  [[ -d /proc/self ]] || return 0
+  local environ pid
+  for environ in /proc/[0-9]*/environ; do
+    pid=${environ#/proc/}
+    pid=${pid%/environ}
+    # Silence stderr before the input redirect: other users' environ files are unreadable.
+    tr '\0' '\n' 2>/dev/null <"$environ" | grep -qxF "XDG_CONFIG_HOME=$proxy_home/.config" && echo "$pid"
+  done
+  return 0
+}
+
+cleanup() {
+  local code=$? leftover
+  leftover=$(isolated_pids)
+  if [[ -n $leftover ]]; then
+    kill $leftover 2>/dev/null || true
+    sleep 1
+    leftover=$(isolated_pids)
+    [[ -n $leftover ]] && kill -9 $leftover 2>/dev/null || true
+  fi
+  rm -rf "$work"
+  exit "$code"
+}
+trap cleanup EXIT
+
+set_client_command() {
+  case $1 in
+    curl) command=(curl -sS --fail --max-time 30) ;;
+    node-fetch) command=(node "$dir/node-fetch.mjs") ;;
+    python-requests) command=("$python" "$dir/python-requests.py") ;;
+    python-httpx) command=("$python" "$dir/python-httpx.py") ;;
+    go-net-http) command=("$work/go-net-http") ;;
+    *) echo "Unknown client: $1" >&2; return 1 ;;
+  esac
+}
+
+results="$work/results.tsv"
+: >"$results"
+result() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$results"; }
+
+# Runs one check. Args: name, expected exit code, expected stdout (or empty to skip),
+# expected stderr substring (or empty to skip), command...
+check() {
+  local name=$1 expected_code=$2 expected_stdout=$3 expected_stderr=$4 code stdout detail=""
+  shift 4
+  echo "::group::$name"
+  set +e
+  devproxy_run "$@" >"$work/$name.out" 2>"$work/$name.err"
+  code=$?
+  set -e
+  cat "$work/$name.err"
+  echo "::endgroup::"
+  stdout=$(cat "$work/$name.out")
+  if [[ $code -ne $expected_code ]]; then
+    detail="exit code $code, expected $expected_code"
+  elif [[ -n $expected_stdout && $stdout != "$expected_stdout" ]]; then
+    detail="stdout '${stdout:0:200}', expected '$expected_stdout'"
+  elif [[ -n $expected_stderr ]] && ! grep -qF "$expected_stderr" "$work/$name.err"; then
+    detail="stderr doesn't contain '$expected_stderr'"
+  elif [[ -n $(isolated_pids) ]]; then
+    detail="processes left running: $(isolated_pids | tr '\n' ' ')"
+  fi
+  if [[ -z $detail ]]; then
+    result "$name" PASS ""
+  else
+    result "$name" FAIL "$detail"
+  fi
+}
+
+if [[ " ${clients[*]} " == *" go-net-http "* ]]; then
+  echo "Building the Go client..."
+  go build -o "$work/go-net-http" "$dir/go-net-http.go"
+fi
+
+command=()
+for client in "${clients[@]}"; do
+  set_client_command "$client"
+  check "$client" 0 "Mocked by Dev Proxy for $client" "" \
+    "${command[@]}" "https://api.contoso.com/devproxy-run/$client"
+done
+
+check no-traffic 4 "" "Likely causes:" node -e ""
+check command-exit-code 7 "" "" node -e "process.exit(7)"
+
+summary="$work/summary.md"
+{
+  echo "## devproxy run client tests"
+  echo
+  echo "| Check | Result | Detail |"
+  echo "|---|---|---|"
+  awk -F'\t' '{gsub(/\|/, "\\|", $3); printf "| %s | %s | %s |\n", $1, ($2 == "PASS" ? "✅" : "❌"), $3}' "$results"
+} >"$summary"
+
+cat "$summary"
+[[ -n ${GITHUB_STEP_SUMMARY:-} ]] && cat "$summary" >>"$GITHUB_STEP_SUMMARY"
+
+if awk -F'\t' '$2=="FAIL"' "$results" | grep -q .; then
+  echo "devproxy run client tests failed." >&2
+  exit 1
+fi
