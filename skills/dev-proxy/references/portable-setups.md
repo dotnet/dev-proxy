@@ -20,7 +20,8 @@ Rules:
 - Reference files with paths relative to the config file, for example `mocks/mocks.json`, or `../openapi.json` for a spec the app also uses. Use `/` as the separator. Dev Proxy accepts it on every operating system, but treats `\` as a separator only on Windows.
 - Keep every referenced file in the project. Don't reference absolute paths, paths in the home folder (`~/`) or the Dev Proxy data folder (`~dataFolder`).
 - Use `~appFolder` only for files that ship with Dev Proxy, such as `~appFolder/plugins/DevProxy.Plugins.dll`.
-- Set `requiredVersion` (for example `"^4.2.0"`) and use the `$schema` URLs of a version it allows, so that everyone uses a compatible Dev Proxy version. Ranges match like npm with prereleases included: `^4.2.0` allows 4.3.0-beta.1 but not 5.0.0-beta.1 or 4.2.0-beta.1, so use `^4.2.0-beta.1` with a prerelease. The `@devproxy/cli` pin in `package.json` is checked the same way.
+- Use the `$schema` URL for the newest Dev Proxy configuration feature that the project uses. Dev Proxy accepts an installed version when it has the same major and minor version as the schema and its major.minor.patch version is equal to or newer than the schema. A prerelease uses the schema for its stable version. Other version differences produce a warning. Some settings might not work with a different version.
+- The `requiredVersion` setting is not used. If an existing config has this setting, it does not restrict the installed Dev Proxy version.
 - In JavaScript and TypeScript projects, pin `@devproxy/cli` as a dev dependency and run Dev Proxy with `npx devproxy` (see [installation.md](installation.md)).
 - Don't commit settings that only apply to one machine: `watchPids` (use `watchProcessNames`) or `preferredBrowserPath` (DevToolsPlugin).
 - Avoid fixed `port`, `apiPort` and `ipAddress` values unless the app needs them. Other machines might already use the port.
@@ -42,15 +43,13 @@ devproxy config validate -c .devproxy/devproxyrc.json --portable
 | Default plugin input files (`mocks.json`, `stdio-mocks.json`, `websocket-mocks.json`, `mock-request.json`, `api.json`, `errors.json`, `rewrites.json`, `rate-limit-response.json`, `token-limit-response.json`) | The plugin is enabled, reads the file (for example, mocks aren't turned off, or `whenLimitExceeded` is `Custom`), and either the setting is omitted and the default file doesn't exist next to the config file, or the setting is blank |
 | `watchPids` | Set |
 | `preferredBrowserPath` | Set |
-| `$schema` (root and plugin sections) | Neither the schema version nor its prereleases satisfy `requiredVersion`. Prereleases like 4.2.0-beta.1 use the stable 4.2.0 schemas |
 
 The project is the nearest folder above the config file that contains `.git`. Without one, it's the folder that contains `.devproxy`, or else the config file's folder.
 
 These are always warnings, also with `--portable`:
 
 - `port`, `apiPort`, `ipAddress` and `apiIpAddress` set to values other than the defaults.
-- `requiredVersion` not set (reported only with `--portable`).
-- A `$schema` version that differs from the installed Dev Proxy version.
+- A root or plugin `$schema` with a different major or minor version, or a newer patch than the installed version. For example, Dev Proxy 4.2.0-beta.1 accepts the 4.2.0 schema but warns about the 4.2.1 schema.
 
 When the project's `package.json` pins `@devproxy/cli` to a version range that the running Dev Proxy doesn't satisfy, `config validate` reports an error with the commands to run the project's version instead: `npm install`, then `npx devproxy`.
 

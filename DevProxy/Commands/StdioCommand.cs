@@ -110,13 +110,6 @@ sealed class StdioCommand : Command
             return 1;
         }
 
-        if (VersionRequirement.GetError(_proxyConfiguration) is { } versionError)
-        {
-            _logger.LogError("{VersionError}", versionError);
-            await Console.Error.WriteLineAsync($"Error: {versionError}", cancellationToken);
-            return 1;
-        }
-
         _logger.LogInformation("Logging to: {LogFile}", DevProxyCommand.StdioLogFilePath);
         _logger.LogInformation("Starting stdio proxy for command: {Command}", string.Join(" ", command));
 
