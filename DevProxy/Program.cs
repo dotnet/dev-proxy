@@ -477,7 +477,7 @@ if (DevProxyCommand.IsProxyCommand && runRecorder.Started)
     var summaryWriter = DevProxyCommand.IsRunCommand ? Console.Error : Console.Out;
     var summaryText = runRecorder.Output == OutputFormat.Json
         ? FormatJsonEntry("summary", summary)
-        : RunSummaryFormatter.FormatText(summary);
+        : RunSummaryFormatter.FormatText(summary, DevProxyCommand.IsRunCommand);
     var summaryOutput = SummaryOutput.Shared;
     if (summaryOutput.Enabled)
     {
