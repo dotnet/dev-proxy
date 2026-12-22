@@ -32,6 +32,9 @@ public sealed class ProcessSmokeTests
     private static readonly TimeSpan s_startupTimeout = TimeSpan.FromSeconds(90);
     private const string SyntheticApiToken = "synthetic-api-token-0123456789abcdefghijklmnop";
 
+    private const string ConfigFolderNotIsolatedOnWindows =
+        "On Windows the Dev Proxy config folder can't be redirected, so startup could reconcile the developer's system proxy registrations.";
+
     private const string DetachInheritsRedirectedHandlesOnWindows =
         "On Windows the --detach daemon inherits the caller's redirected output handles, so output never reaches EOF.";
 
@@ -358,7 +361,7 @@ public sealed class ProcessSmokeTests
         }
     }
 
-    [Theory]
+    [SkipOnWindowsTheory(ConfigFolderNotIsolatedOnWindows)]
     [InlineData(false)]
     [InlineData(true)]
     public async Task JsonOutput_RecordingIndicator_IsLoggedAsJsonLines(bool summary)
@@ -368,7 +371,7 @@ public sealed class ProcessSmokeTests
         var workDir = Directory.CreateTempSubdirectory("devproxy-recording-");
         try
         {
-            // Keeps certificates and, on macOS and Linux, the instance state under workDir.
+            // Keeps certificates and the instance state under workDir.
             var (host, environment, _) = GetIsolatedCommandHost(workDir.FullName);
             environment["DEV_PROXY_API_TOKEN"] = SyntheticApiToken;
             await File.WriteAllTextAsync(Path.Combine(workDir.FullName, "mocks.json"), MocksFile);
@@ -379,8 +382,6 @@ public sealed class ProcessSmokeTests
                 : ["--output", "json"];
 
             using var process = StartHost(Path.ChangeExtension(host, ".dll"), workDir.FullName, environment, args);
-            var processId = process.Id;
-            var processStartTime = new DateTimeOffset(process.StartTime.ToUniversalTime(), TimeSpan.Zero);
             // Loopback API calls mustn't go through an inherited HTTP_PROXY.
             using var handler = new HttpClientHandler { UseProxy = false };
             using var client = new HttpClient(handler);
@@ -470,43 +471,12 @@ public sealed class ProcessSmokeTests
             finally
             {
                 StopHost(process);
-                DeleteRunSummary(processId, processStartTime);
             }
         }
         finally
         {
             DeleteWorkDir(workDir);
         }
-    }
-
-    /// <summary>
-    /// Deletes the run summary that Dev Proxy stores when it's stopped through
-    /// the API. On Windows it's stored in %LOCALAPPDATA%, which the isolated
-    /// host doesn't redirect, so delete it only if it belongs to this process.
-    /// </summary>
-    private static void DeleteRunSummary(int pid, DateTimeOffset processStartTime)
-    {
-        if (!OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
-        var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "dev-proxy", $"run-summary-{pid}.json");
-        if (!File.Exists(path))
-        {
-            return;
-        }
-
-        using (var stored = JsonDocument.Parse(ReadShared(path)))
-        {
-            if (!stored.RootElement.TryGetProperty("processStartTime", out var startTime) ||
-                (startTime.GetDateTimeOffset() - processStartTime).Duration() > TimeSpan.FromSeconds(1))
-            {
-                return;
-            }
-        }
-        File.Delete(path);
     }
 
     private static string ReadShared(string path)
