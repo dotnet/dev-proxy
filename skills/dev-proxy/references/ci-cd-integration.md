@@ -30,12 +30,14 @@ Environment variables set for the command:
 | `NODE_EXTRA_CA_CERTS` | The Dev Proxy root certificate |
 | `NODE_USE_ENV_PROXY` | `1`, so Node.js v24+ `fetch` uses the proxy variables |
 | `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` | A bundle with the trusted roots and the Dev Proxy root certificate. It starts from the file in an existing `SSL_CERT_FILE`, or from the system root store |
+| `GIT_SSL_CAINFO`, `AWS_CA_BUNDLE` | A bundle with the Dev Proxy root certificate for Git and the AWS CLI and SDKs. It starts from the file in the variable's existing value, or is the bundle above |
+| `JAVA_TOOL_OPTIONS` | The existing value with `-Dhttp.proxyHost`, `-Dhttp.proxyPort`, `-Dhttps.proxyHost`, `-Dhttps.proxyPort`, `-Dhttp.nonProxyHosts` (from `NO_PROXY`) and a PKCS12 trust store (`-Djavax.net.ssl.trustStore`) with the roots of the bundle above appended. The appended options take precedence over the same options in the existing value. The JVM prints `Picked up JAVA_TOOL_OPTIONS` to stderr |
 
 Exit codes: when the command exits with a non-zero exit code, `devproxy run` exits with it. Otherwise it applies the run verdict. `devproxy run` uses `--fail-on violations,no-traffic` by default, so a run without traffic to `urlsToWatch` fails with `4`. Pass `--fail-on` to replace the default. When the command can't start, `devproxy run` exits with `127`.
 
 On Windows, `devproxy run` resolves the command through `PATH` and `PATHEXT`, so `devproxy run -- npm test` runs `npm.cmd`. Batch files (`.cmd`, `.bat`) run through `cmd.exe`. Their arguments can't contain `^ & | < > % !` or `"`, because `cmd.exe` would interpret them; `devproxy run` exits with `2` instead. To use `cmd.exe` syntax, run it explicitly: `devproxy run -- cmd /d /c "npm test > out.txt"`.
 
-Clients that ignore proxy environment variables, or that don't read these certificate variables, need their own configuration. For example, Java uses its own trust store, and .NET on macOS and Windows validates certificates against the native certificate store, so `HttpClient` fails TLS validation unless you trust the Dev Proxy certificate there or configure the client to trust it.
+Clients that ignore proxy environment variables, or that don't read these certificate variables, need their own configuration. For example, Git on Windows with the Schannel backend (`http.sslBackend=schannel`) uses the Windows certificate store instead of `GIT_SSL_CAINFO`, and .NET on macOS and Windows validates certificates against the native certificate store, so `HttpClient` fails TLS validation unless you trust the Dev Proxy certificate there or configure the client to trust it.
 
 ## GitHub Actions (Recommended)
 

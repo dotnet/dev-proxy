@@ -57,7 +57,9 @@ sealed class RunCommand : Command
 
             Sets for the command: HTTP_PROXY, HTTPS_PROXY, http_proxy, https_proxy,
             NO_PROXY and no_proxy (adds localhost, 127.0.0.1, ::1), NODE_EXTRA_CA_CERTS,
-            NODE_USE_ENV_PROXY, SSL_CERT_FILE, REQUESTS_CA_BUNDLE, CURL_CA_BUNDLE.
+            NODE_USE_ENV_PROXY, SSL_CERT_FILE, REQUESTS_CA_BUNDLE, CURL_CA_BUNDLE,
+            GIT_SSL_CAINFO and AWS_CA_BUNDLE (start from an existing CA file), and
+            JAVA_TOOL_OPTIONS (appends proxy and trust store options to an existing value).
 
             On Windows, the command is resolved through PATH and PATHEXT, and batch files
             (.cmd, .bat), such as npm.cmd, run through cmd.exe. Arguments to a batch file
