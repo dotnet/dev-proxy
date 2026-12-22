@@ -157,6 +157,15 @@ public abstract class BaseLoader(HttpClient httpClient, ILogger logger, IProxyCo
             return true;
         }
 
+        if (result.Status == SchemaValidationStatus.SchemaNotTrusted)
+        {
+            if (Logger.IsEnabled(LogLevel.Warning))
+            {
+                Logger.LogWarning("Skipping schema validation for {File}: {Reason}", FilePath, string.Join(", ", result.Errors));
+            }
+            return true;
+        }
+
         if (result.Status == SchemaValidationStatus.Invalid)
         {
             if (Logger.IsEnabled(LogLevel.Error))

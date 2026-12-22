@@ -54,6 +54,8 @@ sealed class ProxyConfiguration : IProxyConfiguration, IProcessTreeProxyConfigur
     public bool ShowSkipMessages { get; set; } = true;
     public bool ShowTimestamps { get; set; } = true;
     public long? TimeoutSeconds { get; set; }
+    // the domains from which Dev Proxy downloads schemas, in addition to its own schemas
+    public List<string> TrustedSchemaDomains { get; set; } = [];
     internal List<string> UrlsToWatch { get; set; } = [];
     public bool ValidateSchemas { get; set; } = true;
     public IEnumerable<int> WatchPids { get; set; } = [];

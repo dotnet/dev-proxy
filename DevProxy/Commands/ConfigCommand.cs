@@ -925,6 +925,7 @@ sealed partial class ConfigCommand : Command
             return 2;
         }
 
+        var schemas = new SchemaValidator(httpClient, logger);
         var (configJson, configDoc, readError) = await ReadConfigFileAsync(resolvedConfigFile, cancellationToken);
         if (readError is not null)
         {
@@ -948,6 +949,7 @@ sealed partial class ConfigCommand : Command
             }
 
             var hasIncludes = configDoc!.RootElement.TryGetPropertyIgnoreCase(ConfigComposition.IncludeKey, out _);
+            schemas.TrustDomains(GetTrustedSchemaDomains(configuration, configDoc.RootElement));
             var hasEnabledPlugins = false;
             bool? validateSchemas = null;
             var includedUrlPatterns = new List<(string Pattern, string Source)>();
@@ -956,12 +958,12 @@ sealed partial class ConfigCommand : Command
             if (hasIncludes && rootConfigFile is not null)
             {
                 (hasEnabledPlugins, validateSchemas, includedSettings) = await ValidateIncludesAsync(
-                    rootConfigFile, portable, httpClient, logger, errors, warnings, pluginNames, includedUrlPatterns, enabledPlugins, cancellationToken);
+                    rootConfigFile, portable, schemas, logger, errors, warnings, pluginNames, includedUrlPatterns, enabledPlugins, cancellationToken);
             }
 
             hasEnabledPlugins |= await ValidateConfigFileAsync(
                 configJson!, configDoc.RootElement, configuration, resolvedConfigFile, null, hasIncludes, validateSchemas, portable,
-                httpClient, logger, errors, warnings, pluginNames, urlPatterns, enabledPlugins, cancellationToken);
+                schemas, logger, errors, warnings, pluginNames, urlPatterns, enabledPlugins, cancellationToken);
 
             warnings.AddRange(PluginOrderLint.GetWarnings(enabledPlugins)
                 .Select(w => new ValidationMessage($"plugins[{w.Index}]", w.Message, w.ConfigFile)));
@@ -990,7 +992,7 @@ sealed partial class ConfigCommand : Command
         }
 
         var isConfigValid = errors.Count == 0;
-        WriteResults(isJsonOutput, resolvedConfigFile, errors, warnings, pluginNames, urlPatterns, logger, stackedUrls);
+        WriteResults(isJsonOutput, resolvedConfigFile, errors, warnings, pluginNames, urlPatterns, logger, stackedUrls, schemas.Checks);
         return isConfigValid ? 0 : 2;
     }
 
@@ -1157,7 +1159,7 @@ sealed partial class ConfigCommand : Command
     private static async Task<(bool HasEnabledPlugins, bool ValidateSchemas, IReadOnlyDictionary<string, ConfigPortabilityChecker.ConfigFile> IncludedSettings)> ValidateIncludesAsync(
         ConfigPortabilityChecker.ConfigFile root,
         bool portable,
-        HttpClient httpClient,
+        SchemaValidator schemas,
         ILogger logger,
         List<ValidationMessage> errors,
         List<ValidationMessage> warnings,
@@ -1221,6 +1223,15 @@ sealed partial class ConfigCommand : Command
             errors.Add(new(conflict.Setting, conflict.Message));
         }
 
+        // like at startup, included config files can add trusted schema domains
+        // when the root config file doesn't set them
+        if (!rootConfiguration.GetSection(SchemaNetworkPolicy.TrustedDomainsKey).GetChildren().Any())
+        {
+            schemas.TrustDomains(globalSettings
+                .Where(s => s.Key.StartsWith(SchemaNetworkPolicy.TrustedDomainsKey + ConfigurationPath.KeyDelimiter, StringComparison.OrdinalIgnoreCase) && s.Value is not null)
+                .Select(s => s.Value!));
+        }
+
         // Plugins in included config files are validated with the setting
         // that the proxy uses, which the root config file can override
         var validateSchemasValue = rootConfiguration[ValidateSchemasKey] ??
@@ -1235,7 +1246,7 @@ sealed partial class ConfigCommand : Command
                 var urlPatterns = new List<string>();
                 hasEnabledPlugins |= await ValidateConfigFileAsync(
                     json, document.RootElement, configuration, path, path, false, validateSchemas, portable,
-                    httpClient, logger, errors, warnings, pluginNames, urlPatterns, enabledPlugins, cancellationToken);
+                    schemas, logger, errors, warnings, pluginNames, urlPatterns, enabledPlugins, cancellationToken);
                 includedUrlPatterns.AddRange(GetWatchedUrls(configuration, urlPatterns).Select(p => (p, path)));
             }
         }
@@ -1261,7 +1272,7 @@ sealed partial class ConfigCommand : Command
         bool hasIncludes,
         bool? validateSchemas,
         bool portable,
-        HttpClient httpClient,
+        SchemaValidator schemas,
         ILogger logger,
         List<ValidationMessage> allErrors,
         List<ValidationMessage> allWarnings,
@@ -1294,11 +1305,10 @@ sealed partial class ConfigCommand : Command
         List<string> schemaErrors = [];
         if (!string.IsNullOrWhiteSpace(schemaUrl))
         {
-            var result = await ProxyUtils.ValidateConfigurationAgainstSchemaAsync(
-                configJson, schemaUrl, httpClient, logger, checkSchemasForUpdates: true, cancellationToken);
-            if (result.Status == SchemaValidationStatus.SchemaUnavailable)
+            var result = await schemas.ValidateAsync(configJson, schemaUrl, "$schema", source, cancellationToken);
+            if (GetSkippedSchemaWarning(result) is { } skippedWarning)
             {
-                warnings.Add(new("$schema", $"Could not retrieve schema, skipping schema validation: {string.Join(", ", result.Errors)}"));
+                warnings.Add(new("$schema", skippedWarning));
             }
             else if (result.Status == SchemaValidationStatus.Invalid)
             {
@@ -1346,7 +1356,7 @@ sealed partial class ConfigCommand : Command
         if (pluginEntries is not null)
         {
             inlineConfigErrors = await ValidatePluginSettingsAsync(
-                rootElement, configuration, pluginEntries, pluginTypes, urlPatterns.Count > 0, validateSchemas, httpClient, logger, errors, warnings, cancellationToken);
+                rootElement, configuration, pluginEntries, pluginTypes, urlPatterns.Count > 0, validateSchemas, schemas, errors, warnings, source, cancellationToken);
         }
 
         // Skip the config schema's errors in inline plugin config that were
@@ -1382,6 +1392,29 @@ sealed partial class ConfigCommand : Command
         allUrlPatterns.AddRange(urlPatterns);
         return hasEnabledPlugins;
     }
+
+    // Reads the trusted schema domains like startup does, falling back to
+    // the raw JSON if the configuration couldn't be loaded
+    private static List<string> GetTrustedSchemaDomains(IConfiguration? configuration, JsonElement rootElement)
+    {
+        if (configuration is not null)
+        {
+            return [.. configuration.GetSection(SchemaNetworkPolicy.TrustedDomainsKey).GetChildren()
+                .Select(c => c.Value)
+                .OfType<string>()];
+        }
+
+        return rootElement.TryGetPropertyIgnoreCase(SchemaNetworkPolicy.TrustedDomainsKey, out var domains) && domains.ValueKind == JsonValueKind.Array
+            ? [.. domains.EnumerateArray().Where(d => d.ValueKind == JsonValueKind.String).Select(d => d.GetString()!)]
+            : [];
+    }
+
+    private static string? GetSkippedSchemaWarning(SchemaValidationResult result) => result.Status switch
+    {
+        SchemaValidationStatus.SchemaUnavailable => $"Could not retrieve schema, skipping schema validation: {string.Join(", ", result.Errors)}",
+        SchemaValidationStatus.SchemaNotTrusted => $"Skipping schema validation: {string.Join(", ", result.Errors)}",
+        _ => null
+    };
 
     private static void ValidateSchemaVersion(string schemaUrl, ILogger logger, List<ValidationMessage> warnings)
     {
@@ -1572,10 +1605,10 @@ sealed partial class ConfigCommand : Command
         Dictionary<int, Type> pluginTypes,
         bool hasGlobalUrls,
         bool? validateSchemas,
-        HttpClient httpClient,
-        ILogger logger,
+        SchemaValidator schemas,
         List<ValidationMessage> errors,
         List<ValidationMessage> warnings,
+        string? source,
         CancellationToken cancellationToken)
     {
         var shouldValidateSchemas = validateSchemas ?? (configuration is not null
@@ -1662,11 +1695,10 @@ sealed partial class ConfigCommand : Command
             }
             try
             {
-                var result = await ProxyUtils.ValidateConfigurationAgainstSchemaAsync(
-                    configSection.GetRawText(), sectionSchemaUrl, httpClient, logger, checkSchemasForUpdates: true, cancellationToken);
-                if (result.Status == SchemaValidationStatus.SchemaUnavailable)
+                var result = await schemas.ValidateAsync(configSection.GetRawText(), sectionSchemaUrl, messagePath, source, cancellationToken);
+                if (GetSkippedSchemaWarning(result) is { } skippedWarning)
                 {
-                    warnings.Add(new($"{messagePath}.$schema", $"Could not retrieve schema, skipping schema validation: {string.Join(", ", result.Errors)}"));
+                    warnings.Add(new($"{messagePath}.$schema", skippedWarning));
                 }
                 else
                 {
@@ -1800,13 +1832,14 @@ sealed partial class ConfigCommand : Command
         List<string> pluginNames,
         List<string> urlPatterns,
         ILogger logger,
-        List<(string Pattern, string? Source)>? stackedUrls = null)
+        List<(string Pattern, string? Source)>? stackedUrls = null,
+        IReadOnlyList<SchemaCheck>? schemaChecks = null)
     {
         var isValid = errors.Count == 0;
 
         if (isJsonOutput)
         {
-            WriteJsonResults(configFile, errors, warnings, pluginNames, urlPatterns, isValid, logger);
+            WriteJsonResults(configFile, errors, warnings, pluginNames, urlPatterns, schemaChecks ?? [], isValid, logger);
         }
         else
         {
@@ -1820,6 +1853,7 @@ sealed partial class ConfigCommand : Command
         List<ValidationMessage> warnings,
         List<string> pluginNames,
         List<string> urlPatterns,
+        IReadOnlyList<SchemaCheck> schemaChecks,
         bool isValid,
         ILogger logger)
     {
@@ -1830,7 +1864,8 @@ sealed partial class ConfigCommand : Command
             plugins = pluginNames,
             urlsToWatch = urlPatterns,
             errors = errors.Select(e => new { path = e.Path, message = e.Message, source = e.Source }),
-            warnings = warnings.Select(w => new { path = w.Path, message = w.Message, source = w.Source })
+            warnings = warnings.Select(w => new { path = w.Path, message = w.Message, source = w.Source }),
+            schemas = schemaChecks.Select(c => new { path = c.Path, source = c.Source, url = c.Url, status = c.Status, copy = c.Copy, date = c.Date, reason = c.Reason })
         };
 
         var json = JsonSerializer.Serialize(result, ProxyUtils.JsonSerializerOptions);
@@ -1911,6 +1946,46 @@ sealed partial class ConfigCommand : Command
     // Source is the path of the included config file that the message is
     // about, or null for messages about the root config file
     internal sealed record ValidationMessage(string Path, string Message, string? Source = null);
+
+    /// <summary>
+    /// The outcome of validating part of a config file against a schema, so
+    /// that a skipped validation isn't mistaken for a successful one.
+    /// </summary>
+    /// <param name="Path">The validated part of the config file: <c>$schema</c> for the config file, otherwise the plugin's configuration.</param>
+    /// <param name="Source">The included config file, or null for the root config file.</param>
+    /// <param name="Status"><c>validated</c>, <c>skipped</c> when the schema couldn't be retrieved, or <c>untrusted</c> when the domain of the schema, or of a schema it references, isn't trusted.</param>
+    /// <param name="Copy">The copy of the schema that was used: <c>downloaded</c>, <c>cached</c> or <c>installed</c>.</param>
+    /// <param name="Date">When the copy was last confirmed to match the published schema, or for an installed copy, when it was installed.</param>
+    /// <param name="Reason">Why the validation was skipped.</param>
+    internal sealed record SchemaCheck(string Path, string? Source, string Url, string Status, string? Copy, DateTimeOffset? Date, string? Reason);
+
+    /// <summary>
+    /// Validates parts of config files against their schemas, with the schema
+    /// domains that the config files trust, and records the outcomes. Because
+    /// config validate runs on demand, it checks cached schemas for updates first.
+    /// </summary>
+    private sealed class SchemaValidator(HttpClient httpClient, ILogger logger)
+    {
+        private readonly List<string> _trustedDomains = [];
+
+        public List<SchemaCheck> Checks { get; } = [];
+
+        public void TrustDomains(IEnumerable<string> domains) => _trustedDomains.AddRange(domains);
+
+        public async Task<SchemaValidationResult> ValidateAsync(string json, string schemaUrl, string path, string? source, CancellationToken cancellationToken)
+        {
+            var result = await ProxyUtils.ValidateConfigurationAgainstSchemaAsync(
+                json, schemaUrl, httpClient, logger, checkSchemasForUpdates: true, SchemaNetworkPolicy.GetTrustedDomains(_trustedDomains), cancellationToken);
+            var (status, reason) = result.Status switch
+            {
+                SchemaValidationStatus.SchemaNotTrusted => ("untrusted", string.Join(", ", result.Errors)),
+                SchemaValidationStatus.SchemaUnavailable => ("skipped", string.Join(", ", result.Errors)),
+                _ => ("validated", (string?)null)
+            };
+            Checks.Add(new(path, source, schemaUrl, status, result.Origin?.Source.ToString().ToLowerInvariant(), result.Origin?.Date, reason));
+            return result;
+        }
+    }
 
     private sealed record PluginEntry(
         int Index,

@@ -3,6 +3,7 @@
 // See the LICENSE file in the project root for more information.
 
 using DevProxy.Abstractions.Utils;
+using Microsoft.Extensions.Logging.Abstractions;
 using System.Net;
 using Xunit;
 
@@ -11,52 +12,41 @@ namespace DevProxy.Abstractions.Tests.Utils;
 public sealed class SchemaNetworkPolicyTests
 {
     [Theory]
-    [InlineData("0.0.0.0")]
-    [InlineData("10.1.2.3")]
-    [InlineData("100.64.0.1")]
-    [InlineData("127.0.0.1")]
-    [InlineData("169.254.169.254")]
-    [InlineData("172.16.0.1")]
-    [InlineData("172.31.255.255")]
-    [InlineData("192.168.1.1")]
-    [InlineData("192.0.2.1")]
-    [InlineData("198.18.0.1")]
-    [InlineData("224.0.0.1")]
-    [InlineData("255.255.255.255")]
-    [InlineData("::")]
-    [InlineData("::1")]
-    [InlineData("::ffff:127.0.0.1")]
-    [InlineData("::ffff:169.254.169.254")]
-    [InlineData("::127.0.0.1")]
-    [InlineData("64:ff9b::a9fe:a9fe")]
-    [InlineData("2002:0a00:0001::1")]
-    [InlineData("fc00::1")]
-    [InlineData("fd00:ec2::254")]
-    [InlineData("fe80::1")]
-    [InlineData("ff02::1")]
-    [InlineData("2001:db8::1")]
-    [InlineData("2001::1")]
-    public void BlocksInternalAddresses(string address) =>
-        Assert.True(SchemaNetworkPolicy.IsInternalAddress(IPAddress.Parse(address)));
+    [InlineData("https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json")]
+    [InlineData("https://contoso.com/rc.schema.json", "contoso.com")]
+    [InlineData("https://contoso.com/rc.schema.json", "CONTOSO.com.")]
+    [InlineData("https://contoso.com/rc.schema.json", "*.contoso.com")]
+    [InlineData("https://schemas.contoso.com/rc.schema.json", "*.contoso.com")]
+    [InlineData("https://contoso.com/schemas/rc.schema.json", "https://contoso.com/schemas/")]
+    [InlineData("https://schemas.contoso.com/rc.schema.json", "https://*.contoso.com")]
+    [InlineData("https://contoso.com:8443/rc.schema.json", "contoso.com:8443")]
+    [InlineData("https://fabrikam.com/rc.schema.json", "*")]
+    public void TrustsDevProxySchemasAndTrustedDomains(string url, params string[] trustedDomains) =>
+        Assert.Null(SchemaNetworkPolicy.GetBlockedReason(new(url), trustedDomains));
 
     [Theory]
-    [InlineData("8.8.8.8")]
-    [InlineData("140.82.112.3")]
-    [InlineData("172.32.0.1")]
-    [InlineData("100.128.0.1")]
-    [InlineData("::ffff:8.8.8.8")]
-    [InlineData("64:ff9b::808:808")]
-    [InlineData("2606:50c0:8000::154")]
-    public void AllowsPublicAddresses(string address) =>
-        Assert.False(SchemaNetworkPolicy.IsInternalAddress(IPAddress.Parse(address)));
-
-    [Theory]
-    [InlineData("http://example.com/schema.json", "isn't an HTTPS URL")]
-    [InlineData("file:///etc/passwd", "isn't an HTTPS URL")]
-    [InlineData("https://user:secret@example.com/schema.json", "contains credentials")]
-    public void BlocksUrlsBeforeRequesting(string url, string reason)
+    [InlineData("https://raw.githubusercontent.com/contoso/plugins/main/rc.schema.json")]
+    [InlineData("https://contoso.com/rc.schema.json")]
+    [InlineData("https://notcontoso.com/rc.schema.json", "*.contoso.com")]
+    [InlineData("https://contoso.com.fabrikam.com/rc.schema.json", "contoso.com")]
+    [InlineData("https://contoso.com/other/rc.schema.json", "https://contoso.com/schemas/")]
+    [InlineData("https://contoso.com:8443/rc.schema.json", "contoso.com:443")]
+    public void DoesNotTrustOtherDomains(string url, params string[] trustedDomains)
     {
-        var blockedReason = SchemaNetworkPolicy.GetBlockedReason(new(url));
+        var reason = SchemaNetworkPolicy.GetBlockedReason(new(url), trustedDomains);
+
+        Assert.NotNull(reason);
+        Assert.Contains("isn't trusted", reason, StringComparison.Ordinal);
+        Assert.Contains("trustedSchemaDomains", reason, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("http://contoso.com/schema.json", "isn't an HTTPS URL")]
+    [InlineData("file:///etc/passwd", "isn't an HTTPS URL")]
+    [InlineData("https://user:secret@contoso.com/schema.json", "contains credentials")]
+    public void BlocksInsecureUrlsOnTrustedDomains(string url, string reason)
+    {
+        var blockedReason = SchemaNetworkPolicy.GetBlockedReason(new(url), ["*"]);
 
         Assert.NotNull(blockedReason);
         Assert.Contains(reason, blockedReason, StringComparison.Ordinal);
@@ -64,61 +54,103 @@ public sealed class SchemaNetworkPolicyTests
     }
 
     [Fact]
-    public void AllowsHttpsUrls() =>
-        Assert.Null(SchemaNetworkPolicy.GetBlockedReason(new("https://example.com/schema.json")));
+    public async Task FollowsRedirectsToTrustedDomains()
+    {
+        using var client = new HttpClient(SchemaNetworkPolicy.CreatePolicyHandler(
+            new Handler(request => request.RequestUri!.Host == "contoso.com"
+                ? Redirect("https://schemas.contoso.com/schema.json")
+                : new HttpResponseMessage(HttpStatusCode.OK)), ["*.contoso.com"]));
+
+        using var response = await client.GetAsync(new Uri("https://contoso.com/schema.json"), CancellationToken.None);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
 
     [Theory]
-    [InlineData("https://127.0.0.1/schema.json")]
-    [InlineData("https://localhost/schema.json")]
-    [InlineData("https://[::1]/schema.json")]
-    public async Task BlocksConnectionsToInternalAddresses(string url)
+    [InlineData("https://fabrikam.com/schema.json")]
+    [InlineData("http://contoso.com/schema.json")]
+    public async Task BlocksRedirectsToUntrustedOrInsecureUrls(string location)
     {
-        using var client = SchemaNetworkPolicy.CreateHttpClient([]);
+        var handler = new Handler(_ => Redirect(location));
+        using var client = new HttpClient(SchemaNetworkPolicy.CreatePolicyHandler(handler, ["contoso.com"]));
 
-        var ex = await Assert.ThrowsAnyAsync<Exception>(() => client.GetAsync(new Uri(url), CancellationToken.None));
-
-        Assert.IsType<SchemaBlockedException>(ex as SchemaBlockedException ?? ex.InnerException);
-    }
-
-    [Fact]
-    public async Task ConnectsToAllowedInternalHosts()
-    {
-        using var client = SchemaNetworkPolicy.CreateHttpClient(["localhost"]);
-
-        // nothing listens on the port, so the connection is refused rather than blocked
-        var ex = await Assert.ThrowsAsync<HttpRequestException>(() => client.GetAsync(new Uri("https://localhost:1/schema.json"), CancellationToken.None));
-
-        Assert.IsNotType<SchemaBlockedException>(ex.InnerException);
-    }
-
-    [Fact]
-    public async Task BlocksRedirectsToHttp()
-    {
-        using var client = new HttpClient(CreateRedirectingHandler(new("http://example.com/schema.json")));
-
-        _ = await Assert.ThrowsAsync<SchemaBlockedException>(() => client.GetAsync(new Uri("https://example.com/start.json"), CancellationToken.None));
+        _ = await Assert.ThrowsAsync<SchemaNotTrustedException>(() => client.GetAsync(new Uri("https://contoso.com/start.json"), CancellationToken.None));
+        // the redirect target isn't requested
+        Assert.Single(handler.Requests);
     }
 
     [Fact]
     public async Task LimitsRedirects()
     {
-        using var client = new HttpClient(CreateRedirectingHandler(new("https://example.com/again.json")));
+        using var client = new HttpClient(SchemaNetworkPolicy.CreatePolicyHandler(
+            new Handler(_ => Redirect("https://contoso.com/again.json")), ["contoso.com"]));
 
-        var ex = await Assert.ThrowsAsync<HttpRequestException>(() => client.GetAsync(new Uri("https://example.com/start.json"), CancellationToken.None));
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(() => client.GetAsync(new Uri("https://contoso.com/start.json"), CancellationToken.None));
 
         Assert.Contains("redirected more than", ex.Message, StringComparison.Ordinal);
     }
 
-    private static HttpMessageHandler CreateRedirectingHandler(Uri location) =>
-        SchemaNetworkPolicy.CreateRedirectHandler(new RedirectingHandler(location));
-
-    private sealed class RedirectingHandler(Uri location) : HttpMessageHandler
+    [Fact]
+    public async Task SkipsValidationAgainstUntrustedSchemas()
     {
+        var handler = new Handler(_ => throw new InvalidOperationException("The schema mustn't be downloaded"));
+        using var client = new HttpClient(handler);
+
+        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync("{}", "https://fabrikam.com/rc.schema.json", client, NullLogger.Instance,
+            null, "0.0.0", TimeSpan.FromSeconds(5), CancellationToken.None, trustedDomains: ["contoso.com"]);
+
+        Assert.Equal(SchemaValidationStatus.SchemaNotTrusted, result.Status);
+        Assert.Contains("fabrikam.com", Assert.Single(result.Errors), StringComparison.Ordinal);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task SkipsValidationWhenTrustedSchemaReferencesUntrustedSchema()
+    {
+        var handler = new Handler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""{ "allOf": [{ "$ref": "https://fabrikam.com/plugin.schema.json" }] }""")
+        });
+        using var client = new HttpClient(handler);
+
+        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync("{}", $"https://contoso.com/{Guid.NewGuid():N}.schema.json", client, NullLogger.Instance,
+            null, "0.0.0", TimeSpan.FromSeconds(5), CancellationToken.None, trustedDomains: ["contoso.com"]);
+
+        Assert.Equal(SchemaValidationStatus.SchemaNotTrusted, result.Status);
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task AppliesTheTrustedDomainsOfTheValidationToRedirects()
+    {
+        var handler = new Handler(request => request.RequestUri!.Host == "contoso.com"
+            ? Redirect("https://fabrikam.com/schema.json")
+            : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") });
+        // like the client that Dev Proxy uses, which doesn't know the trusted domains of the config file
+        using var client = new HttpClient(SchemaNetworkPolicy.CreatePolicyHandler(handler));
+
+        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync("{}", $"https://contoso.com/{Guid.NewGuid():N}.schema.json", client, NullLogger.Instance,
+            null, "0.0.0", TimeSpan.FromSeconds(5), CancellationToken.None, trustedDomains: ["contoso.com"]);
+
+        Assert.Equal(SchemaValidationStatus.SchemaNotTrusted, result.Status);
+        Assert.Single(handler.Requests);
+    }
+
+    private static HttpResponseMessage Redirect(string location)
+    {
+        var response = new HttpResponseMessage(HttpStatusCode.Found);
+        response.Headers.Location = new(location);
+        return response;
+    }
+
+    private sealed class Handler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        public List<Uri?> Requests { get; } = [];
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            var response = new HttpResponseMessage(HttpStatusCode.Found);
-            response.Headers.Location = location;
-            return Task.FromResult(response);
+            Requests.Add(request.RequestUri);
+            return Task.FromResult(respond(request));
         }
     }
 }

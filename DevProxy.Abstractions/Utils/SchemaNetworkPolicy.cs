@@ -4,208 +4,252 @@
 
 using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Sockets;
 
 namespace DevProxy.Abstractions.Utils;
 
 /// <summary>
-/// Thrown when the schema network policy blocks a schema download, so that
-/// it's reported as blocked rather than as unavailable.
+/// Thrown when the schema download policy doesn't allow downloading a schema,
+/// so that validation is reported as skipped rather than as failed.
 /// </summary>
-internal sealed class SchemaBlockedException : InvalidOperationException
+internal sealed class SchemaNotTrustedException : InvalidOperationException
 {
-    public SchemaBlockedException()
+    public SchemaNotTrustedException()
     {
     }
 
-    public SchemaBlockedException(string message)
+    public SchemaNotTrustedException(string message)
         : base(message)
     {
     }
 
-    public SchemaBlockedException(string message, Exception innerException)
+    public SchemaNotTrustedException(string message, Exception innerException)
         : base(message, innerException)
     {
     }
 }
 
 /// <summary>
-/// The network policy for downloading schemas, which config files reference
-/// and which can therefore point anywhere: only HTTPS, no credentials or
-/// cookies, and no connections to loopback, private, link-local and other
-/// internal addresses, unless their host is explicitly allowed. Addresses are
-/// checked when connecting, after DNS resolution, and redirects are followed
-/// by the policy, so that each redirect is checked too.
+/// The policy for downloading schemas, which config files reference and which
+/// can therefore point anywhere. Like trusted domains in VS Code, Dev Proxy
+/// only downloads schemas, the schemas they reference, and redirects from
+/// trusted domains: Dev Proxy's own schemas, and the domains that the config
+/// file lists in <see cref="TrustedDomainsKey"/>. Schemas must use HTTPS and
+/// URLs can't contain credentials. Requests don't send cookies and use the
+/// default proxy settings.
 /// </summary>
 internal static class SchemaNetworkPolicy
 {
+    internal const string TrustedDomainsKey = "trustedSchemaDomains";
     internal const int MaxRedirects = 5;
+    internal const string DevProxySchemasUrl = "https://raw.githubusercontent.com/dotnet/dev-proxy/";
+
+    private static readonly object _clientLock = new();
+    private static HttpClient? _client;
+    private static IWebProxy? _proxy;
 
     /// <summary>
-    /// Returns the reason why the policy blocks the URL before it's requested,
-    /// or null if it can be requested.
+    /// The domains that the config file trusts, in addition to Dev Proxy's own schemas.
     /// </summary>
-    internal static string? GetBlockedReason(Uri uri)
+    internal static IReadOnlyList<string> TrustedDomains { get; set; } = [];
+
+    /// <summary>
+    /// Domains that are trusted regardless of the config file, which tests use
+    /// to serve schemas from test domains.
+    /// </summary>
+    internal static IReadOnlyList<string> AlwaysTrustedDomains { get; set; } = [];
+
+    private static readonly AsyncLocal<IReadOnlyCollection<string>?> _currentTrustedDomains = new();
+
+    /// <summary>
+    /// The trusted domains for the schema downloads of the current validation,
+    /// which <see cref="Client"/> uses to check redirects. Flows to background
+    /// checks for schema updates that the validation starts.
+    /// </summary>
+    internal static IReadOnlyCollection<string>? CurrentTrustedDomains
+    {
+        get => _currentTrustedDomains.Value;
+        set => _currentTrustedDomains.Value = value;
+    }
+
+    /// <summary>
+    /// The domains that Dev Proxy trusts: <see cref="AlwaysTrustedDomains"/>
+    /// and the given domains from the config file.
+    /// </summary>
+    internal static IReadOnlyList<string> GetTrustedDomains(IEnumerable<string> configuredDomains) =>
+        [.. AlwaysTrustedDomains, .. configuredDomains];
+
+    /// <summary>
+    /// Whether to download schemas with the HTTP client that the caller passes,
+    /// rather than <see cref="Client"/>, so that tests can serve schemas.
+    /// Schema URLs are checked against the policy either way.
+    /// </summary>
+    internal static bool DownloadWithCallerClient { get; set; }
+
+    /// <summary>
+    /// The proxy for schema downloads, or null to use the default proxy settings.
+    /// Setting it creates a new HTTP client for later downloads.
+    /// </summary>
+    internal static IWebProxy? Proxy
+    {
+        get => _proxy;
+        set
+        {
+            lock (_clientLock)
+            {
+                _proxy = value;
+                _client = null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The HTTP client for schema downloads, which applies the policy to each
+    /// request and redirect.
+    /// </summary>
+    internal static HttpClient Client
+    {
+        get
+        {
+            lock (_clientLock)
+            {
+                return _client ??= CreateHttpClient(_proxy);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Returns why the policy doesn't allow downloading the schema at the URL,
+    /// or null if it's allowed.
+    /// </summary>
+    internal static string? GetBlockedReason(Uri uri) => GetBlockedReason(uri, GetTrustedDomains(TrustedDomains));
+
+    internal static string? GetBlockedReason(Uri uri, IReadOnlyCollection<string> trustedDomains)
     {
         if (!uri.IsAbsoluteUri || uri.Scheme != Uri.UriSchemeHttps)
         {
-            return $"Schema URL '{uri}' isn't an HTTPS URL";
+            return $"Schema URL '{RemoveUserInfo(uri)}' isn't an HTTPS URL";
         }
 
         if (!string.IsNullOrEmpty(uri.UserInfo))
         {
-            return $"Schema URL '{uri.GetLeftPart(UriPartial.Authority).Replace(uri.UserInfo + "@", string.Empty, StringComparison.Ordinal)}' contains credentials";
+            return $"Schema URL '{RemoveUserInfo(uri)}' contains credentials";
+        }
+
+        if (!IsTrusted(uri, trustedDomains))
+        {
+            return $"Domain {uri.IdnHost} of schema '{uri}' isn't trusted. To validate against it, add it to {TrustedDomainsKey} in the config file";
         }
 
         return null;
     }
 
-    internal static bool IsHostAllowed(string host, IReadOnlyCollection<string> allowedHosts) =>
-        allowedHosts.Any(h => string.Equals(h.TrimEnd('.'), host.TrimEnd('.'), StringComparison.OrdinalIgnoreCase));
-
     /// <summary>
-    /// Returns whether the address is an internal address: unspecified,
-    /// loopback, private, shared (CGNAT), link-local (including cloud metadata
-    /// endpoints), multicast, reserved or documentation ranges. IPv4 addresses
-    /// embedded in IPv6 addresses are checked as IPv4 addresses.
+    /// Returns whether the URL is trusted: whether it's one of Dev Proxy's
+    /// schemas or matches a trusted domain. A trusted domain is a host name
+    /// like <c>contoso.com</c>, a host name with a wildcard like <c>*.contoso.com</c>,
+    /// which matches the domain and its subdomains, a URL prefix like
+    /// <c>https://contoso.com/schemas/</c>, or <c>*</c>, which trusts all domains.
     /// </summary>
-    internal static bool IsInternalAddress(IPAddress address)
+    internal static bool IsTrusted(Uri uri, IReadOnlyCollection<string> trustedDomains) =>
+        IsTrustedPattern(uri, DevProxySchemasUrl) ||
+        trustedDomains.Any(pattern => IsTrustedPattern(uri, pattern));
+
+    private static bool IsTrustedPattern(Uri uri, string pattern)
     {
-        if (address.IsIPv4MappedToIPv6)
+        pattern = pattern.Trim();
+        if (pattern.Length == 0)
         {
-            return IsInternalIPv4(address.MapToIPv4());
+            return false;
         }
-
-        if (address.AddressFamily == AddressFamily.InterNetwork)
-        {
-            return IsInternalIPv4(address);
-        }
-
-        if (address.AddressFamily != AddressFamily.InterNetworkV6)
+        if (pattern == "*")
         {
             return true;
         }
 
-        if (IPAddress.IPv6Any.Equals(address) || IPAddress.IPv6Loopback.Equals(address) ||
-            address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || address.IsIPv6Multicast ||
-            address.IsIPv6UniqueLocal || address.IsIPv6Teredo)
+        var path = "/";
+        var hostPattern = pattern;
+        if (pattern.Contains("://", StringComparison.Ordinal))
         {
-            return true;
+            // a URL prefix, which can contain a wildcard host
+            var schemeEnd = pattern.IndexOf("://", StringComparison.Ordinal);
+            if (!string.Equals(pattern[..schemeEnd], uri.Scheme, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            var rest = pattern[(schemeEnd + 3)..];
+            var pathStart = rest.IndexOf('/', StringComparison.Ordinal);
+            hostPattern = pathStart < 0 ? rest : rest[..pathStart];
+            path = pathStart < 0 ? "/" : rest[pathStart..];
         }
 
-        var bytes = address.GetAddressBytes();
-        // IPv4-compatible (::a.b.c.d), deprecated and never routed publicly
-        if (bytes.AsSpan(0, 12).IndexOfAnyExcept((byte)0) < 0)
+        var port = -1;
+        var portStart = hostPattern.AsSpan().LastIndexOf(':');
+        if (portStart > 0 && int.TryParse(hostPattern[(portStart + 1)..], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var parsedPort))
         {
-            return true;
+            port = parsedPort;
+            hostPattern = hostPattern[..portStart];
         }
-        // NAT64 (64:ff9b::/96) and 6to4 (2002::/16) embed an IPv4 address
-        if (bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xff && bytes[3] == 0x9b &&
-            bytes.AsSpan(4, 8).IndexOfAnyExcept((byte)0) < 0)
+        if (port >= 0 && port != uri.Port)
         {
-            return IsInternalIPv4(new(bytes.AsSpan(12, 4)));
+            return false;
         }
-        if (bytes[0] == 0x20 && bytes[1] == 0x02)
-        {
-            return IsInternalIPv4(new(bytes.AsSpan(2, 4)));
-        }
-        // documentation (2001:db8::/32)
-        return bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0d && bytes[3] == 0xb8;
+
+        var host = uri.IdnHost.TrimEnd('.');
+        hostPattern = hostPattern.TrimEnd('.');
+        var hostMatches = hostPattern.StartsWith("*.", StringComparison.Ordinal)
+            ? string.Equals(host, hostPattern[2..], StringComparison.OrdinalIgnoreCase) ||
+                host.EndsWith(hostPattern[1..], StringComparison.OrdinalIgnoreCase)
+            : string.Equals(host, hostPattern, StringComparison.OrdinalIgnoreCase);
+        return hostMatches && uri.AbsolutePath.StartsWith(path, StringComparison.Ordinal);
     }
 
-    private static bool IsInternalIPv4(IPAddress address)
-    {
-        var b = address.GetAddressBytes();
-        return b[0] switch
-        {
-            0 or 10 or 127 => true,
-            100 => b[1] is >= 64 and <= 127,
-            169 => b[1] == 254,
-            172 => b[1] is >= 16 and <= 31,
-            192 => (b[1] == 168) || (b[1] == 0 && b[2] is 0 or 2) || (b[1] == 88 && b[2] == 99),
-            198 => b[1] is 18 or 19 || (b[1] == 51 && b[2] == 100),
-            203 => b[1] == 0 && b[2] == 113,
-            >= 224 => true,
-            _ => false
-        };
-    }
+    private static string RemoveUserInfo(Uri uri) =>
+        string.IsNullOrEmpty(uri.UserInfo) ? uri.ToString() : uri.ToString().Replace(uri.UserInfo + "@", string.Empty, StringComparison.Ordinal);
 
-    /// <summary>
-    /// Creates the HTTP client that downloads schemas under the policy.
-    /// </summary>
-    /// <param name="allowedHosts">Hosts that may resolve to internal addresses,
-    /// like a schema server on the company network.</param>
-    internal static HttpClient CreateHttpClient(IReadOnlyCollection<string> allowedHosts)
+    internal static HttpClient CreateHttpClient(IWebProxy? proxy)
     {
 #pragma warning disable CA2000 // The handlers are owned by the returned HttpClient
         var socketsHandler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
             UseCookies = false,
-            Credentials = null,
             PreAuthenticate = false,
-            // the address check applies to the connected endpoint, which with a
-            // proxy would be the proxy rather than the schema's host
-            UseProxy = false,
-            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-            ConnectCallback = (context, cancellationToken) => ConnectAsync(context, allowedHosts, cancellationToken)
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2)
         };
-        var client = new HttpClient(CreateRedirectHandler(socketsHandler), disposeHandler: true);
+        if (proxy is not null)
+        {
+            socketsHandler.Proxy = proxy;
+        }
+        var client = new HttpClient(CreatePolicyHandler(socketsHandler), disposeHandler: true);
 #pragma warning restore CA2000
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("dev-proxy", ProxyUtils.ProductVersion));
         return client;
     }
 
-    internal static HttpMessageHandler CreateRedirectHandler(HttpMessageHandler innerHandler) =>
-        new RedirectHandler(innerHandler);
-
-    internal static async ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context, IReadOnlyCollection<string> allowedHosts, CancellationToken cancellationToken)
-    {
-        var host = context.DnsEndPoint.Host;
-        var addresses = IPAddress.TryParse(host, out var literal)
-            ? [literal]
-            : await Dns.GetHostAddressesAsync(host, cancellationToken).ConfigureAwait(false);
-        if (!IsHostAllowed(host, allowedHosts))
-        {
-            var blocked = addresses.FirstOrDefault(IsInternalAddress);
-            if (blocked is not null)
-            {
-                throw new SchemaBlockedException($"Schema host '{host}' resolves to the internal address {blocked}. Add the host to schemaAllowedHosts to allow it");
-            }
-        }
-
-#pragma warning disable CA2000 // The returned stream owns the socket, which is disposed on failure
-        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
-#pragma warning restore CA2000
-        try
-        {
-            await socket.ConnectAsync(addresses, context.DnsEndPoint.Port, cancellationToken).ConfigureAwait(false);
-            return new NetworkStream(socket, ownsSocket: true);
-        }
-        catch
-        {
-            socket.Dispose();
-            throw;
-        }
-    }
+    /// <param name="trustedDomains">The trusted domains, or null for <see cref="TrustedDomains"/>.</param>
+    internal static HttpMessageHandler CreatePolicyHandler(HttpMessageHandler innerHandler, IReadOnlyCollection<string>? trustedDomains = null) =>
+        new PolicyHandler(innerHandler, trustedDomains);
 
     /// <summary>
-    /// Follows redirects, checking each target against the policy, and keeps
-    /// the redirect limit.
+    /// Checks each request against the policy and follows redirects, so that
+    /// each redirect is checked too, up to <see cref="MaxRedirects"/>.
     /// </summary>
-    private sealed class RedirectHandler(HttpMessageHandler innerHandler) : DelegatingHandler(innerHandler)
+    private sealed class PolicyHandler(HttpMessageHandler innerHandler, IReadOnlyCollection<string>? trustedDomains) : DelegatingHandler(innerHandler)
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var uri = request.RequestUri ?? throw new InvalidOperationException("Request URI is required");
             for (var redirects = 0; ; redirects++)
             {
-                if (GetBlockedReason(uri) is { } reason)
+                if (GetBlockedReason(uri, trustedDomains ?? CurrentTrustedDomains ?? GetTrustedDomains(TrustedDomains)) is { } reason)
                 {
-                    throw new SchemaBlockedException(reason);
+                    throw new SchemaNotTrustedException(reason);
                 }
 
-                using var attempt = new HttpRequestMessage(HttpMethod.Get, uri);
+                // the returned response owns the request, which is disposed when redirected
+#pragma warning disable CA2000
+                var attempt = new HttpRequestMessage(request.Method, uri);
+#pragma warning restore CA2000
                 foreach (var header in request.Headers)
                 {
                     _ = attempt.Headers.TryAddWithoutValidation(header.Key, header.Value);
@@ -220,6 +264,7 @@ internal static class SchemaNetworkPolicy
 
                 var location = response.Headers.Location;
                 response.Dispose();
+                attempt.Dispose();
                 if (redirects >= MaxRedirects)
                 {
                     throw new HttpRequestException($"Schema URL '{request.RequestUri}' redirected more than {MaxRedirects} times");

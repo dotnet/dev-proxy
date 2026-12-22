@@ -1806,6 +1806,49 @@ public sealed class ConfigValidateTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task ReportsWhichSchemasWereValidated()
+    {
+        var result = await ValidateAsync($$"""
+            {
+              "$schema": "{{RootSchemaUrl}}",
+              "plugins": [
+                { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": { "$schema": "{{SectionSchemaUrl}}" } }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        var schemas = result.GetProperty("schemas").EnumerateArray().ToList();
+        Assert.Equal(["$schema", "plugins[0].config"], schemas.Select(s => s.GetProperty("path").GetString()));
+        Assert.All(schemas, s =>
+        {
+            Assert.Equal("validated", s.GetProperty("status").GetString());
+            Assert.Equal("downloaded", s.GetProperty("copy").GetString());
+            Assert.Equal(JsonValueKind.String, s.GetProperty("date").ValueKind);
+        });
+    }
+
+    [Fact]
+    public async Task ReportsSchemasThatAreNotDownloadedAsUntrusted()
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""
+            {
+              "$schema": "http://example.com/schemas/rc.schema.json",
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        Assert.Equal(0, exitCode);
+        var schema = Assert.Single(result.GetProperty("schemas").EnumerateArray());
+        Assert.Equal("untrusted", schema.GetProperty("status").GetString());
+        Assert.False(schema.TryGetProperty("copy", out _));
+        Assert.Contains("isn't an HTTPS URL", schema.GetProperty("reason").GetString(), StringComparison.Ordinal);
+        Assert.Contains(result.GetProperty("warnings").EnumerateArray(), w =>
+            w.GetProperty("path").GetString() == "$schema" &&
+            w.GetProperty("message").GetString()!.StartsWith("Skipping schema validation", StringComparison.Ordinal));
+    }
+
     private async Task<JsonElement> ValidateAsync(string config, string fileName = "devproxyrc.json") =>
         (await ValidateWithExitCodeAsync(config, fileName)).Result;
 

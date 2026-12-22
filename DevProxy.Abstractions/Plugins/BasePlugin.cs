@@ -251,6 +251,14 @@ public abstract class BasePlugin<TConfiguration>(
                 }
                 return (true, []);
             }
+            if (result.Status == SchemaValidationStatus.SchemaNotTrusted)
+            {
+                if (Logger.IsEnabled(LogLevel.Warning))
+                {
+                    Logger.LogWarning("Skipping plugin configuration validation: {Reason}", string.Join(", ", result.Errors));
+                }
+                return (true, []);
+            }
 
             return (result.Status == SchemaValidationStatus.Valid, result.Errors);
         }

@@ -87,7 +87,7 @@ internal sealed class SchemaCache(string folder)
             {
                 return await CheckForUpdateAsync(uri, entry, httpClient, maxLength, logger, timeoutCts.Token);
             }
-            catch (Exception ex) when (ex is not SchemaBlockedException && !cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when (ex is not SchemaNotTrustedException && !cancellationToken.IsCancellationRequested)
             {
                 logger.LogDebug("Couldn't check schema {SchemaUrl} for updates ({ErrorMessage}). Using the copy cached on {CachedDate:u}", uri, ex.Message, entry.CheckedAt);
                 return new(uri, entry.Contents, SchemaSource.Cached, entry.CheckedAt);

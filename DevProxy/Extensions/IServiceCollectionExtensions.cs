@@ -7,6 +7,7 @@ using DevProxy.Abstractions.Data;
 using DevProxy.Abstractions.LanguageModel;
 using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
+using DevProxy.Abstractions.Utils;
 using DevProxy.Commands;
 using DevProxy.Proxy;
 using DevProxy.Proxy.Kestrel;
@@ -116,7 +117,14 @@ static class IServiceCollectionExtensions
         _ = services
             .AddSingleton(options)
             .AddSingleton((IConfigurationRoot)configuration)
-            .AddSingleton<IProxyConfiguration, ProxyConfiguration>()
+            .AddSingleton<IProxyConfiguration>(sp =>
+            {
+                var proxyConfiguration = ActivatorUtilities.CreateInstance<ProxyConfiguration>(sp);
+                // plugins validate their configuration against schemas when they're created
+                SchemaNetworkPolicy.TrustedDomains = proxyConfiguration.TrustedSchemaDomains;
+                SchemaNetworkPolicy.Proxy = CreateRetainedSystemProxyBypass(sp);
+                return proxyConfiguration;
+            })
             .AddSingleton<IProxyStateController, ProxyStateController>()
             .AddSingleton<IProxyState, ProxyState>()
             .AddSingleton<ISystemConsole, SystemConsole>()

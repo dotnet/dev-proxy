@@ -31,7 +31,7 @@ sealed class ParsedSample
 
 public static class ProxyUtils
 {
-    private static readonly ConcurrentDictionary<string, JSchema> _schemaCache = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, (JSchema Schema, SchemaOrigin Origin)> _schemaCache = new(StringComparer.Ordinal);
     private static readonly byte[] _utf8Bom = [0xEF, 0xBB, 0xBF];
 
     private static readonly Regex itemPathRegex = new(@"(?:\/)[\w]+:[\w\/.]+(:(?=\/)|$)");
@@ -339,9 +339,17 @@ public static class ProxyUtils
     /// updates before validating, with a short timeout, rather than validating
     /// against the cached schemas right away and checking for updates in the background.</param>
     public static Task<SchemaValidationResult> ValidateConfigurationAgainstSchemaAsync(string? json, string? schemaUrl, HttpClient httpClient, ILogger logger, bool checkSchemasForUpdates, CancellationToken cancellationToken) =>
-        ValidateJsonAgainstSchemaAsync(json, schemaUrl, httpClient, logger, Path.Combine(AppFolder ?? string.Empty, "schemas"), NormalizeVersion(ProductVersion), remoteSchemaFallbackTimeout, cancellationToken, ignorePlaceholders: true, SchemaCache.Default, checkSchemasForUpdates);
+        ValidateConfigurationAgainstSchemaAsync(json, schemaUrl, httpClient, logger, checkSchemasForUpdates, null, cancellationToken);
 
-    internal static Task<SchemaValidationResult> ValidateJsonAgainstSchemaAsync(string? json, string? schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, TimeSpan remoteSchemaFallbackTimeout, CancellationToken cancellationToken, bool ignorePlaceholders = false, SchemaCache? schemaCache = null, bool checkForUpdates = false)
+    /// <param name="trustedDomains">The domains from which schemas can be
+    /// downloaded, or null for the domains that the config file trusts.</param>
+    internal static Task<SchemaValidationResult> ValidateConfigurationAgainstSchemaAsync(string? json, string? schemaUrl, HttpClient httpClient, ILogger logger, bool checkSchemasForUpdates, IReadOnlyCollection<string>? trustedDomains, CancellationToken cancellationToken) =>
+        ValidateJsonAgainstSchemaAsync(json, schemaUrl, httpClient, logger, Path.Combine(AppFolder ?? string.Empty, "schemas"), NormalizeVersion(ProductVersion), remoteSchemaFallbackTimeout, cancellationToken, ignorePlaceholders: true, SchemaCache.Default, checkSchemasForUpdates, trustedDomains);
+
+    /// <param name="trustedDomains">The domains from which schemas can be
+    /// downloaded, in addition to Dev Proxy's schemas, or null for the domains
+    /// that the config file trusts.</param>
+    internal static Task<SchemaValidationResult> ValidateJsonAgainstSchemaAsync(string? json, string? schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, TimeSpan remoteSchemaFallbackTimeout, CancellationToken cancellationToken, bool ignorePlaceholders = false, SchemaCache? schemaCache = null, bool checkForUpdates = false, IReadOnlyCollection<string>? trustedDomains = null)
     {
         logger.LogDebug("Validating JSON against schema {SchemaUrl}", schemaUrl);
 
@@ -356,7 +364,7 @@ public static class ProxyUtils
             return Task.FromResult(new SchemaValidationResult(SchemaValidationStatus.Valid, []));
         }
 
-        return ValidateAgainstSchemaAsync(() => JToken.Parse(json), schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, remoteSchemaFallbackTimeout, ignorePlaceholders, new(schemaCache, checkForUpdates), cancellationToken);
+        return ValidateAgainstSchemaAsync(() => JToken.Parse(json), schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, remoteSchemaFallbackTimeout, ignorePlaceholders, new(schemaCache, checkForUpdates, trustedDomains ?? SchemaNetworkPolicy.GetTrustedDomains(SchemaNetworkPolicy.TrustedDomains)), cancellationToken);
     }
 
     /// <summary>
@@ -418,7 +426,8 @@ public static class ProxyUtils
         // parse the JSON at most once, because a stream can only be read once
         JToken? token = null;
         Exception? parseError = null;
-        SchemaValidationResult Validate(JSchema schema)
+        SchemaValidationResult Validate(JSchema schema, SchemaOrigin origin) => ValidateCore(schema) with { Origin = origin };
+        SchemaValidationResult ValidateCore(JSchema schema)
         {
             if (token is null && parseError is null)
             {
@@ -457,7 +466,7 @@ public static class ProxyUtils
         var localSchema = await LoadLocalSchemaAsync(schemaUrl, logger, localSchemasFolder, currentVersion, cancellationToken);
         if (localSchema is not null)
         {
-            var localResult = Validate(localSchema);
+            var localResult = Validate(localSchema.Value.Schema, localSchema.Value.Origin);
             // an updated schema can't fix JSON that can't be parsed
             if (localResult.Status == SchemaValidationStatus.Valid || parseError is not null)
             {
@@ -466,7 +475,7 @@ public static class ProxyUtils
 
             // The schema might have been fixed after the release, so check
             // the latest version online before reporting the document as invalid
-            JSchema remoteSchema;
+            (JSchema Schema, SchemaOrigin Origin) remoteSchema;
             try
             {
                 logger.LogDebug("JSON doesn't match the local schema. Checking the online schema for updates");
@@ -480,10 +489,10 @@ public static class ProxyUtils
                 return localResult;
             }
 
-            return Validate(remoteSchema);
+            return Validate(remoteSchema.Schema, remoteSchema.Origin);
         }
 
-        JSchema schema;
+        (JSchema Schema, SchemaOrigin Origin) schema;
         try
         {
             schema = await GetSchemaAsync(schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, loadOptions, cancellationToken);
@@ -492,16 +501,21 @@ public static class ProxyUtils
         {
             throw;
         }
+        catch (SchemaNotTrustedException ex)
+        {
+            logger.LogDebug("Not downloading schema {SchemaUrl}: {Reason}", schemaUrl, ex.Message);
+            return new(SchemaValidationStatus.SchemaNotTrusted, [ex.Message]);
+        }
         catch (Exception ex)
         {
             logger.LogDebug(ex, "Error retrieving schema {SchemaUrl}", schemaUrl);
             return new(SchemaValidationStatus.SchemaUnavailable, [ex.Message]);
         }
 
-        return Validate(schema);
+        return Validate(schema.Schema, schema.Origin);
     }
 
-    private static async Task<JSchema?> LoadLocalSchemaAsync(string schemaUrl, ILogger logger, string? localSchemasFolder, string currentVersion, CancellationToken cancellationToken)
+    private static async Task<(JSchema Schema, SchemaOrigin Origin)?> LoadLocalSchemaAsync(string schemaUrl, ILogger logger, string? localSchemasFolder, string currentVersion, CancellationToken cancellationToken)
     {
         var localSchemaPath = GetLocalSchemaPath(schemaUrl, currentVersion, localSchemasFolder);
         if (localSchemaPath is null)
@@ -514,12 +528,13 @@ public static class ProxyUtils
             logger.LogDebug("Loading local schema {LocalSchemaPath} for {SchemaUrl}", localSchemaPath, schemaUrl);
             var schemaContents = await File.ReadAllTextAsync(localSchemaPath, cancellationToken);
             // referenced schemas must be shipped too, so that the result doesn't depend on the network
-            return await ParseSchemaAsync(schemaUrl, schemaContents, (uri, _, ct) =>
+            var schema = await ParseSchemaAsync(schemaUrl, schemaContents, (uri, _, ct) =>
             {
                 var referencedSchemaPath = GetLocalSchemaPath(uri.AbsoluteUri, currentVersion, localSchemasFolder) ??
                     throw new FileNotFoundException($"Referenced schema {uri} isn't available locally");
                 return File.ReadAllTextAsync(referencedSchemaPath, ct);
             }, cancellationToken);
+            return (schema, new(new(schemaUrl), SchemaSource.Installed, File.GetLastWriteTimeUtc(localSchemaPath)));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JSchemaReaderException or Newtonsoft.Json.JsonReaderException)
         {
@@ -561,7 +576,7 @@ public static class ProxyUtils
             return Task.FromResult(new SchemaValidationResult(SchemaValidationStatus.Valid, []));
         }
 
-        return ValidateAgainstSchemaAsync(() => ParseJson(json), schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, remoteSchemaFallbackTimeout, ignorePlaceholders: false, new(schemaCache, CheckForUpdates: false), cancellationToken);
+        return ValidateAgainstSchemaAsync(() => ParseJson(json), schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, remoteSchemaFallbackTimeout, ignorePlaceholders: false, new(schemaCache, CheckForUpdates: false, SchemaNetworkPolicy.GetTrustedDomains(SchemaNetworkPolicy.TrustedDomains)), cancellationToken);
     }
 
     private static JToken ParseJson(Stream json)
@@ -589,18 +604,25 @@ public static class ProxyUtils
 
     /// <param name="Cache">The disk cache for downloaded schemas, or null to always download them.</param>
     /// <param name="CheckForUpdates">Whether to check cached schemas for updates before using them.</param>
-    internal sealed record SchemaLoadOptions(SchemaCache? Cache, bool CheckForUpdates);
+    /// <param name="TrustedDomains">The domains from which schemas can be downloaded, in addition to Dev Proxy's schemas.</param>
+    internal sealed record SchemaLoadOptions(SchemaCache? Cache, bool CheckForUpdates, IReadOnlyCollection<string> TrustedDomains);
 
-    private static async Task<JSchema> GetSchemaAsync(string schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, SchemaLoadOptions loadOptions, CancellationToken cancellationToken)
+    /// <exception cref="SchemaNotTrustedException">The policy doesn't allow downloading the schema or a schema that it references.</exception>
+    private static async Task<(JSchema Schema, SchemaOrigin Origin)> GetSchemaAsync(string schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, SchemaLoadOptions loadOptions, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(httpClient);
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (_schemaCache.TryGetValue(schemaUrl, out var cachedSchema))
+        var schemaUri = new Uri(schemaUrl);
+        var cacheKey = $"{schemaUrl}\n{string.Join('\n', loadOptions.TrustedDomains)}";
+        if (_schemaCache.TryGetValue(cacheKey, out var cachedSchema))
         {
             logger.LogDebug("Using cached schema {SchemaUrl}", schemaUrl);
             return cachedSchema;
         }
+
+        // AsyncLocal, so it only applies to this validation
+        SchemaNetworkPolicy.CurrentTrustedDomains = loadOptions.TrustedDomains;
 
         // one deadline for downloading the schema and the schemas it references,
         // because HttpClient.Timeout doesn't cover reading a streamed response
@@ -608,18 +630,17 @@ public static class ProxyUtils
         deadlineCts.CancelAfter(_schemaLoadTimeout);
         try
         {
-            var schemaContents = await LoadSchemaDocumentAsync(new Uri(schemaUrl), MaxSchemasLength, isReference: false, deadlineCts.Token);
-
+            var document = await LoadSchemaDocumentAsync(schemaUri, MaxSchemasLength, isReference: false, deadlineCts.Token);
             logger.LogDebug("Parsing schema");
-            var schema = await ParseSchemaAsync(schemaUrl, schemaContents, (uri, maxLength, ct) => LoadSchemaDocumentAsync(uri, maxLength, isReference: true, ct), deadlineCts.Token);
-            return _schemaCache.GetOrAdd(schemaUrl, schema);
+            var schema = await ParseSchemaAsync(schemaUrl, document.Contents, async (uri, maxLength, ct) => (await LoadSchemaDocumentAsync(uri, maxLength, isReference: true, ct)).Contents, deadlineCts.Token);
+            return _schemaCache.GetOrAdd(cacheKey, (schema, new(schemaUri, document.Source, document.Date)));
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && deadlineCts.IsCancellationRequested)
         {
             throw new InvalidDataException($"Loading schema {schemaUrl} and the schemas it references took longer than {_schemaLoadTimeout.TotalSeconds} seconds", ex);
         }
 
-        async Task<string> LoadSchemaDocumentAsync(Uri uri, int maxLength, bool isReference, CancellationToken ct)
+        async Task<SchemaDocument> LoadSchemaDocumentAsync(Uri uri, int maxLength, bool isReference, CancellationToken ct)
         {
             // references to Dev Proxy's schemas for the installed version, for
             // example from an extended schema that adds custom plugins, use the
@@ -627,16 +648,26 @@ public static class ProxyUtils
             if (isReference && GetLocalSchemaPath(uri.AbsoluteUri, currentVersion, localSchemasFolder) is { } installedSchemaPath)
             {
                 logger.LogDebug("Using installed schema {LocalSchemaPath} for {SchemaUrl}", installedSchemaPath, uri);
-                return await File.ReadAllTextAsync(installedSchemaPath, ct);
+                return new(uri, await File.ReadAllTextAsync(installedSchemaPath, ct), SchemaSource.Installed, File.GetLastWriteTimeUtc(installedSchemaPath));
             }
 
+            // checked before using a cached copy too, so that the result doesn't
+            // depend on what's cached
+            if (SchemaNetworkPolicy.GetBlockedReason(uri, loadOptions.TrustedDomains) is { } blockedReason)
+            {
+                throw new SchemaNotTrustedException(blockedReason);
+            }
+
+            // the policy's client also checks redirects
+            var client = SchemaNetworkPolicy.DownloadWithCallerClient ? httpClient : SchemaNetworkPolicy.Client;
             if (loadOptions.Cache is null)
             {
                 logger.LogDebug("Downloading schema {SchemaUrl}", uri);
-                return (await SchemaCache.DownloadAsync(httpClient, uri, null, maxLength, ct)).Contents!;
+                var downloaded = await SchemaCache.DownloadAsync(client, uri, null, maxLength, ct);
+                return new(uri, downloaded.Contents!, SchemaSource.Downloaded, DateTimeOffset.UtcNow);
             }
 
-            return (await loadOptions.Cache.LoadAsync(uri, httpClient, maxLength, loadOptions.CheckForUpdates, logger, ct)).Contents;
+            return await loadOptions.Cache.LoadAsync(uri, client, maxLength, loadOptions.CheckForUpdates, logger, ct);
         }
     }
 

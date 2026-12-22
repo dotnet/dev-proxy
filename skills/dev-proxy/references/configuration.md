@@ -92,6 +92,69 @@ Reference environment variables in config files and plugin data files (mocks, CR
 - Exception: RewritePlugin rewrite rules, which belong in the rewrites file (`rewritesFile`), don't resolve placeholders at load because `${name}` in `out.url` refers to regex capture groups. Use `${env:VAR_NAME}`, which RewritePlugin resolves per request.
 - Deprecated: `@VAR_NAME` in Azure API Center plugin settings and `{VAR_NAME}` in OpenAPI specs used by MinimalPermissions plugins still work but log a warning. Use `${VAR_NAME}` instead.
 
+## Schemas
+
+Dev Proxy validates config files, inline plugin `config`, plugin config sections and plugin data files against the schemas in their `$schema` property and the schemas those reference with `$ref`.
+
+- Dev Proxy only downloads schemas, the schemas they reference, and redirects from trusted domains. Dev Proxy's own schemas (`https://raw.githubusercontent.com/dotnet/dev-proxy/...`) are always trusted. List other domains in `trustedSchemaDomains` in the root config: a host name (`contoso.com`), a wildcard that matches the domain and its subdomains (`*.contoso.com`), a URL prefix (`https://contoso.com/schemas/`) or `*` for all domains. Included configs can add trusted domains if the root config doesn't set `trustedSchemaDomains`.
+- Schemas must use HTTPS and their URLs can't contain credentials. Downloads use the system or `HTTPS_PROXY` proxy settings and don't send cookies or credentials.
+- Validation against a schema that isn't trusted, or that references a schema that isn't trusted, is skipped with a warning. It isn't reported as valid.
+- Dev Proxy caches downloaded schemas in its data folder (`schemas`). When it starts or reloads, it validates against the cached copy right away and checks it for updates in the background, at most once an hour. `devproxy config validate` checks for updates first (with a 2-second timeout) and uses the cached copy when the check fails. References to Dev Proxy's schemas for the installed version use the copy installed with Dev Proxy, so validation works offline.
+- Dev Proxy warns when the version in a Dev Proxy schema URL (`.../v4.2.0/rc.schema.json`) doesn't match the installed version. It skips this check for schema URLs without a version, such as extended schemas.
+
+### Schemas for custom plugins
+
+To validate the inline `config` of custom plugins, publish a schema for each plugin's configuration and an extended config schema that adds your plugins to Dev Proxy's config schema with `allOf` and `$ref`:
+
+```json
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://contoso.com/devproxy/rc.schema.json",
+  "allOf": [
+    { "$ref": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json" },
+    {
+      "properties": {
+        "plugins": {
+          "items": {
+            "if": { "properties": { "name": { "const": "ContosoPlugin" } }, "required": ["name"] },
+            "then": { "properties": { "config": { "$ref": "https://contoso.com/devproxy/contosoplugin.schema.json" } } }
+          }
+        }
+      }
+    }
+  ]
+}
+```
+
+Point the config's `$schema` to the extended schema and trust its domain:
+
+```json
+{
+  "$schema": "https://contoso.com/devproxy/rc.schema.json",
+  "trustedSchemaDomains": ["contoso.com"],
+  "plugins": [
+    { "name": "ContosoPlugin", "pluginPath": "./plugins/Contoso.DevProxy.dll", "config": { "mode": "strict" } }
+  ]
+}
+```
+
+To combine plugins from several authors, create a local schema in the project with one `allOf` entry per author's extended schema, point `$schema` to it with a relative path or URL, and trust each author's domain. Update the Dev Proxy schema version in the extended schemas when you upgrade Dev Proxy.
+
+### Schema validation results
+
+`devproxy config validate --output json` lists each validation in `schemas`:
+
+```json
+"schemas": [
+  { "path": "$schema", "url": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json", "status": "validated", "copy": "installed", "date": "2026-12-22T14:15:45Z" },
+  { "path": "plugins[0].config", "url": "https://fabrikam.com/plugin.schema.json", "status": "untrusted", "reason": "Domain fabrikam.com of schema ... isn't trusted ..." }
+]
+```
+
+- `status`: `validated`, `skipped` (the schema couldn't be retrieved) or `untrusted` (the schema, or a schema it references, isn't on a trusted domain). Only `validated` means that the configuration was checked.
+- `copy`: the copy of the schema that was used: `downloaded`, `cached` or `installed`. `date` is when the copy was last confirmed to match the published schema, or for an installed copy, when it was installed.
+- `source`: the included config file, for validations in included configs.
+
 ## Plugin Architecture
 
 Dev Proxy has four plugin types:
