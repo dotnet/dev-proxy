@@ -19,9 +19,13 @@ sealed class ConfigFileWatcher(
     private readonly IConfigurationRoot _configuration = configuration;
     private readonly IHostApplicationLifetime _hostApplicationLifetime = hostApplicationLifetime;
     private readonly ILogger<ConfigFileWatcher> _logger = logger;
+    private readonly Lock _reloadLock = new();
     private readonly List<FileSystemWatcher> _watchers = [];
     private DateTime _lastReloadTime = DateTime.MinValue;
     private static readonly TimeSpan _debounceInterval = TimeSpan.FromMilliseconds(500);
+    // Matches how FileSystemWatcher compares file names on each platform
+    private static readonly StringComparison _fileNameComparison =
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     /// <summary>
     /// Indicates whether the application is restarting due to a configuration change.
@@ -70,15 +74,31 @@ sealed class ConfigFileWatcher(
         return Task.CompletedTask;
     }
 
-    private void OnConfigFileChanged(object sender, FileSystemEventArgs e)
+    private void OnConfigFileRenamed(object sender, RenamedEventArgs e)
     {
-        // Debounce multiple rapid file system events
-        var now = DateTime.UtcNow;
-        if (now - _lastReloadTime < _debounceInterval)
+        // Renaming the config file away (e.g. to a backup) doesn't change the config
+        if (sender is not FileSystemWatcher watcher ||
+            !string.Equals(Path.GetFileName(e.FullPath), watcher.Filter, _fileNameComparison))
         {
             return;
         }
-        _lastReloadTime = now;
+
+        OnConfigFileChanged(sender, e);
+    }
+
+    private void OnConfigFileChanged(object sender, FileSystemEventArgs e)
+    {
+        // Debounce multiple rapid file system events, which can arrive on different
+        // threads, e.g. Created and Changed for a single save
+        lock (_reloadLock)
+        {
+            var now = DateTime.UtcNow;
+            if (now - _lastReloadTime < _debounceInterval)
+            {
+                return;
+            }
+            _lastReloadTime = now;
+        }
 
         try
         {
@@ -106,11 +126,15 @@ sealed class ConfigFileWatcher(
 
         var watcher = new FileSystemWatcher(directory, fileName)
         {
-            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size,
-            EnableRaisingEvents = true
+            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName
         };
 
         watcher.Changed += OnConfigFileChanged;
+        // Editors that save atomically write a temp file and then rename it over
+        // the config file, which raises Created or Renamed instead of Changed
+        watcher.Created += OnConfigFileChanged;
+        watcher.Renamed += OnConfigFileRenamed;
+        watcher.EnableRaisingEvents = true;
         _watchers.Add(watcher);
 
         _logger.LogDebug("Watching configuration file for changes: {ConfigFile}", filePath);
