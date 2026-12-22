@@ -294,7 +294,7 @@ internal sealed class ProxyConnectionHandler(
         var requestChecks = pipeline.BeginRequestChecks(requestUri, requestReceivedAt);
         try
         {
-            return await ExchangeCoreAsync(reader, clientStream, head, absoluteUrl, requestUri, requestReceivedAt, requestChecks, ct).ConfigureAwait(false);
+            return await ExchangeCoreAsync(reader, clientStream, head, absoluteUrl, requestUri, requestReceivedAt, requestChecks, request, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -310,6 +310,7 @@ internal sealed class ProxyConnectionHandler(
         Uri requestUri,
         DateTime requestReceivedAt,
         IDisposable? requestChecks,
+        IDisposable? requestScope,
         CancellationToken ct)
     {
         var framing = Http1RequestReader.DetectBodyFraming(head.Headers);
@@ -430,7 +431,16 @@ internal sealed class ProxyConnectionHandler(
                 if (phase == RequestPhase.Watched)
                 {
                     session.SetOriginResponse(handshakeResponse);
-                    await pipeline.RunResponseAsync(session, ct).ConfigureAwait(false);
+                    try
+                    {
+                        await pipeline.RunResponseAsync(session, ct).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        // The relay can run for a long time, so record the
+                        // request's findings once plugins handled the handshake
+                        requestScope?.Dispose();
+                    }
                 }
             }
 

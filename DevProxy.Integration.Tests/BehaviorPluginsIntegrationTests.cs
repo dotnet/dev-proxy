@@ -668,13 +668,17 @@ public sealed class BehaviorPluginsIntegrationTests
             using var host = new PluginTestHost(proxyConfig);
             await plugin.InitializeAsync(host.CreateInitArgs(), CancellationToken.None);
 
-            await using var proxy = await KestrelProxyHarness.StartAsync(origin.Host, [plugin], runRecorder: runRecorder);
-            using var client = proxy.CreateHttpClient();
+            HttpStatusCode secondStatus;
+            await using (var proxy = await KestrelProxyHarness.StartAsync(origin.Host, [plugin], runRecorder: runRecorder))
+            {
+                using var client = proxy.CreateHttpClient();
+                using var first = await client.GetAsync(new Uri($"http://{origin.Host}/get"));
+                using var second = await client.GetAsync(new Uri($"http://{origin.Host}/get"));
+                secondStatus = second.StatusCode;
+            }
 
-            using var first = await client.GetAsync(new Uri($"http://{origin.Host}/get"));
-            using var second = await client.GetAsync(new Uri($"http://{origin.Host}/get"));
-
-            Assert.Equal(expectedStatus, second.StatusCode);
+            // Stopping the proxy waits until it finished the exchanges
+            Assert.Equal(expectedStatus, secondStatus);
             var summary = runRecorder.GetSummary();
             Assert.Equal(expectedFaults, summary.Faults);
             if (expectedFaults > 0)

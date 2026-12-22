@@ -252,14 +252,13 @@ public sealed class RunRecorder : IRunRecorder
 
     internal void RecordLoggedFinding(string pluginName, string type, string finding, string? url)
     {
-        var request = _currentRequest.Value;
-        if (request is not null)
+        var loggedFinding = new LoggedFinding(type, pluginName, finding, url);
+        // After the request ended, for example while a WebSocket relays
+        // messages, findings are recorded right away
+        if (_currentRequest.Value?.TryAddLoggedFinding(loggedFinding) != true)
         {
-            request.AddLoggedFinding(new(type, pluginName, finding, url));
-            return;
+            RecordLoggedFindingCore(loggedFinding);
         }
-
-        RecordLoggedFindingCore(new(type, pluginName, finding, url));
     }
 
     private void RecordLoggedFindingCore(LoggedFinding loggedFinding)
@@ -536,10 +535,16 @@ public sealed class RunRecorder : IRunRecorder
             }
         }
 
-        public void AddLoggedFinding(LoggedFinding loggedFinding)
+        private bool _ended;
+
+        public bool TryAddLoggedFinding(LoggedFinding loggedFinding)
         {
             lock (_lock)
             {
+                if (_ended)
+                {
+                    return false;
+                }
                 // A request counts once for each finding, for example when a
                 // plugin logs each issue it found in the request
                 if (!_loggedFindings.Any(f => f.Type == loggedFinding.Type &&
@@ -548,6 +553,7 @@ public sealed class RunRecorder : IRunRecorder
                 {
                     _loggedFindings.Add(loggedFinding);
                 }
+                return true;
             }
         }
 
@@ -555,6 +561,7 @@ public sealed class RunRecorder : IRunRecorder
         {
             lock (_lock)
             {
+                _ended = true;
                 LoggedFinding[] loggedFindings = [.. _loggedFindings
                     .Where(f => !_recordedExplicitly.Contains((f.Type, f.PluginName)))];
                 _loggedFindings.Clear();

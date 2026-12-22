@@ -74,9 +74,19 @@ public interface IRunRecorder
     /// violations derived from the request logs that plugins write in this
     /// flow are recorded when the returned object is disposed, so that
     /// explicit <see cref="RecordFault"/> and <see cref="RecordViolation"/>
-    /// calls for the same request take precedence over them.
+    /// calls for the same request take precedence over them. Disposing the
+    /// returned object more than once has no effect.
     /// </summary>
-    IDisposable BeginRequest();
+    IDisposable BeginRequest() => NoOpScope.Instance;
+
+    private sealed class NoOpScope : IDisposable
+    {
+        public static readonly NoOpScope Instance = new();
+
+        public void Dispose()
+        {
+        }
+    }
 
     /// <summary>
     /// Records that a plugin evaluated an applicable expectation and the

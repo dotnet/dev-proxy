@@ -157,20 +157,68 @@ public sealed class RunRecorderRequestScopeTests
             new RunRecorderTestLogger<LogAndRecordFaultPlugin>(runRecorder),
             KestrelProxyHarness.BuildUrlsToWatch(origin.Host),
             runRecorder);
-        await using var proxy = await KestrelProxyHarness.StartAsync(origin.Host, [plugin], runRecorder: runRecorder);
-        using var client = proxy.CreateHttpClient();
-
-        using var response = await client.GetAsync(new Uri($"http://{origin.Host}/get"));
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        // The response hooks run after the request is delivered
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (runRecorder.GetSummary().Faults == 0 && DateTime.UtcNow < deadline)
+        HttpStatusCode statusCode;
+        await using (var proxy = await KestrelProxyHarness.StartAsync(origin.Host, [plugin], runRecorder: runRecorder))
         {
-            await Task.Delay(20);
+            using var client = proxy.CreateHttpClient();
+            using var response = await client.GetAsync(new Uri($"http://{origin.Host}/get"));
+            statusCode = response.StatusCode;
         }
+
+        // Stopping the proxy waits until it finished the exchange
+        Assert.Equal(HttpStatusCode.OK, statusCode);
         var finding = Assert.Single(runRecorder.GetSummary().Findings);
         Assert.Equal(("delayed response", 1L), (finding.Finding, finding.Count));
+    }
+
+    [Fact]
+    public async Task Engine_WebSocketHandshake_RecordsLoggedFaultWhileSocketIsOpen()
+    {
+        const string host = "ws.example.test";
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var runRecorder = new RunRecorder();
+        var urlsToWatch = KestrelProxyHarness.BuildUrlsToWatch(host);
+        var faultPlugin = new LogFaultPlugin(new RunRecorderTestLogger<LogFaultPlugin>(runRecorder), urlsToWatch);
+        var mockPlugin = new DevProxy.Plugins.Mocking.WebSocketMockResponsePlugin(
+            TestDefaults.HttpClient,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<DevProxy.Plugins.Mocking.WebSocketMockResponsePlugin>.Instance,
+            urlsToWatch,
+            new TestProxyConfiguration(),
+            PluginConfig.FromJson($$"""
+                { "mocks": [ { "url": "wss://{{host}}/socket", "onConnect": [ { "body": "welcome" } ] } ] }
+                """));
+        await using var proxy = await KestrelProxyHarness.StartAsync(host, [faultPlugin, mockPlugin], runRecorder: runRecorder);
+        using var ws = new System.Net.WebSockets.ClientWebSocket();
+        ws.Options.Proxy = new WebProxy($"http://127.0.0.1:{proxy.Port.ToString(CultureInfo.InvariantCulture)}");
+        // The engine's MITM leaf isn't trusted in tests
+#pragma warning disable CA5359
+        ws.Options.RemoteCertificateValidationCallback = (_, _, _, _) => true;
+#pragma warning restore CA5359
+
+        await ws.ConnectAsync(new Uri($"wss://{host}/socket"), cts.Token);
+        while (runRecorder.GetSummary().Faults == 0)
+        {
+            await Task.Delay(20, cts.Token);
+        }
+
+        Assert.Equal(System.Net.WebSockets.WebSocketState.Open, ws.State);
+        Assert.Equal("handshake fault", Assert.Single(runRecorder.GetSummary().Findings).Finding);
+    }
+
+    private sealed class LogFaultPlugin(
+        Microsoft.Extensions.Logging.ILogger<LogFaultPlugin> logger,
+        ISet<DevProxy.Abstractions.Proxy.UrlToWatch> urlsToWatch)
+        : DevProxy.Abstractions.Plugins.BasePlugin(logger, urlsToWatch)
+    {
+        public override string Name => nameof(LogFaultPlugin);
+
+        public override Task BeforeRequestAsync(DevProxy.Abstractions.Proxy.ProxyRequestArgs e, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(e);
+
+            Logger.LogRequest("Injecting fault", DevProxy.Abstractions.Proxy.MessageType.Chaos, new DevProxy.Abstractions.Proxy.LoggingContext(e.ProxySession), DevProxy.Abstractions.Proxy.RequestLogEvent.CreateFault("handshake fault"));
+            return Task.CompletedTask;
+        }
     }
 
     // A plugin written before request logs carried structured data
