@@ -51,7 +51,6 @@ sealed class ProxyConfiguration : IProxyConfiguration, IProcessTreeProxyConfigur
     public int Port { get; set; } = DefaultPort;
     public bool Record { get; set; }
     public string? ReportsFolder { get; set; }
-    public string? RequiredVersion { get; set; }
     public bool ShowSkipMessages { get; set; } = true;
     public bool ShowTimestamps { get; set; } = true;
     public long? TimeoutSeconds { get; set; }

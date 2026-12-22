@@ -135,7 +135,6 @@ static partial class ConfigPortabilityChecker
             CheckPluginSection(context, configSectionName, configuration.GetSection(configSectionName));
         }
 
-        CheckSchemaVersions(context, configuration, configSections);
         CheckNpmVersion(context, configFile);
     }
 
@@ -608,36 +607,6 @@ static partial class ConfigPortabilityChecker
             $"'{value}' might be an address of this machine, which other machines don't have. Unless your setup needs it, remove the setting to listen on {ProxyConfiguration.DefaultIPAddress}"));
     }
 
-    private static void CheckSchemaVersions(CheckContext context, IConfiguration configuration, List<string> configSections)
-    {
-        var requiredVersion = configuration[VersionRequirement.ConfigKey];
-        if (string.IsNullOrWhiteSpace(requiredVersion))
-        {
-            if (context.Portable)
-            {
-                context.Warnings.Add(new(VersionRequirement.ConfigKey,
-                    $"The configuration doesn't specify which Dev Proxy version it needs. Set '{VersionRequirement.ConfigKey}', for example to {GetSuggestedRequiredVersion(ProxyUtils.ProductVersion)}, so that everyone uses a compatible version"));
-            }
-            return;
-        }
-
-        var schemas = new List<(string SettingPath, string? Url)> { ("$schema", configuration["$schema"]) };
-        schemas.AddRange(configSections.Select(s => ($"{s.Replace(':', '.')}.$schema", configuration.GetSection(s)["$schema"])));
-
-        foreach (var (settingPath, url) in schemas)
-        {
-            var schemaVersion = GetSchemaVersion(url);
-            // an invalid requiredVersion is already reported as an error
-            if (schemaVersion is not null &&
-                VersionRequirement.TryIsSatisfiedByAnyBuildOf(requiredVersion, schemaVersion, out var isSatisfied) &&
-                !isSatisfied)
-            {
-                context.AddMachineDependent(settingPath,
-                    $"The schema is for Dev Proxy {schemaVersion}, which doesn't satisfy '{VersionRequirement.ConfigKey}' {requiredVersion.Trim()}. Use the schema for the version the configuration requires");
-            }
-        }
-    }
-
     private static void CheckNpmVersion(CheckContext context, string configFile)
     {
         var packageJsonPath = Path.Combine(context.ProjectRoot, "package.json");
@@ -694,28 +663,6 @@ static partial class ConfigPortabilityChecker
         }
     }
 
-    // A prerelease doesn't satisfy a range for its stable version, like ^4.2.0
-    // for 4.2.0-beta.1, so suggest a range that includes the running version.
-    internal static string GetSuggestedRequiredVersion(string productVersion)
-    {
-        var buildIndex = productVersion.IndexOf('+', StringComparison.Ordinal);
-        return $"^{(buildIndex >= 0 ? productVersion[..buildIndex] : productVersion)}";
-    }
-
-    // Returns the version from a schema URL like .../schemas/v4.2.0/rc.schema.json
-    private static string? GetSchemaVersion(string? schemaUrl)
-    {
-        if (string.IsNullOrWhiteSpace(schemaUrl) ||
-            !Uri.TryCreate(schemaUrl, UriKind.Absolute, out var uri) ||
-            uri.Segments.Length < 3)
-        {
-            return null;
-        }
-
-        var match = SchemaVersionSegmentRegex().Match(uri.Segments[^2].TrimEnd('/'));
-        return match.Success ? match.Groups[1].Value : null;
-    }
-
     private static bool IsWebUrl(string value) =>
         Uri.TryCreate(value.Trim(), UriKind.Absolute, out var uri) &&
         (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
@@ -734,9 +681,6 @@ static partial class ConfigPortabilityChecker
         return fullPath.StartsWith(folderWithSeparator, comparison) ||
             string.Equals(Path.TrimEndingDirectorySeparator(fullPath), Path.TrimEndingDirectorySeparator(folder), comparison);
     }
-
-    [GeneratedRegex(@"^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$")]
-    private static partial Regex SchemaVersionSegmentRegex();
 
     private static readonly SearchValues<char> WindowsInvalidNameCharacters = SearchValues.Create("<>:\"|?*");
 
