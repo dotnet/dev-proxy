@@ -64,7 +64,7 @@ Reference environment variables in config files and plugin data files (mocks, CR
 - Placeholders resolve in string values only (not property names). Config values like ports can use a string placeholder (`"port": "${PORT}"`); data files need the value's expected type.
 - Schema validation treats values with placeholders as valid, because their values are only known when Dev Proxy runs.
 - `${...}` placeholders resolve once at load; `@`-tokens such as `@dynamic` and `@request.body.*` resolve per request.
-- Exception: RewritePlugin rewrite rules (in rewrites files or inline in the plugin `config`) don't resolve placeholders at load because `${name}` in `out.url` refers to regex capture groups. Use `${env:VAR_NAME}`, which RewritePlugin resolves per request.
+- Exception: RewritePlugin rewrite rules, which belong in the rewrites file (`rewritesFile`), don't resolve placeholders at load because `${name}` in `out.url` refers to regex capture groups. Use `${env:VAR_NAME}`, which RewritePlugin resolves per request.
 - Deprecated: `@VAR_NAME` in Azure API Center plugin settings and `{VAR_NAME}` in OpenAPI specs used by MinimalPermissions plugins still work but log a warning. Use `${VAR_NAME}` instead.
 
 ## Plugin Architecture
