@@ -201,6 +201,24 @@ namespace DevProxy.Tests
         }
 
         [Fact]
+        public void AddPlugins_YamlEmptyConfigAndConfigSection_DoesNotRegisterPlugin()
+        {
+            var services = AddPlugins($$"""
+                plugins:
+                  - name: LatencyPlugin
+                    pluginPath: {{RealPluginPath}}
+                    config: {}
+                    configSection: latency
+                urlsToWatch:
+                  - https://api.example.com/*
+                latency:
+                  minMs: 20
+                """, fileName: "devproxyrc.yaml");
+
+            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IPlugin));
+        }
+
+        [Fact]
         public void AddPlugins_ConfigAndConfigSection_DoesNotRegisterPlugin()
         {
             var services = AddPlugins($$"""
@@ -227,14 +245,14 @@ namespace DevProxy.Tests
             return pluginPath;
         }
 
-        private static ServiceCollection AddPlugins(string config, Dictionary<string, string?>? settings = null)
+        private static ServiceCollection AddPlugins(string config, Dictionary<string, string?>? settings = null, string fileName = "devproxyrc.json")
         {
             var directory = Directory.CreateTempSubdirectory("devproxy-plugin-tests").FullName;
             try
             {
-                var configFile = Path.Combine(directory, "devproxyrc.json");
+                var configFile = Path.Combine(directory, fileName);
                 File.WriteAllText(configFile, config);
-                var configuration = new ConfigurationBuilder().AddJsonFile(configFile).AddInMemoryCollection(settings ?? []).Build();
+                var configuration = new ConfigurationBuilder().AddConfigFile(configFile).AddInMemoryCollection(settings ?? []).Build();
                 var services = new ServiceCollection();
                 _ = services.AddLogging();
                 _ = services.AddPlugins(configuration, new DevProxyConfigOptions());

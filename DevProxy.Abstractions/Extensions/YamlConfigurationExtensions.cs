@@ -122,6 +122,14 @@ public sealed class YamlConfigurationProvider : FileConfigurationProvider, IEnvi
             }
         }
 
+        // like the JSON provider, keep an empty mapping as a key without a value,
+        // so that it's listed as a child of its parent
+        if (prefix.Length > 0 && mergedValues.Count == 0 &&
+            mappingNode.Children.All(entry => GetScalarValue(entry.Key) is null or "<<"))
+        {
+            Data[prefix] = null;
+        }
+
         // Add merged values first (they can be overridden by explicit values)
         foreach (var kvp in mergedValues)
         {
@@ -244,6 +252,12 @@ public sealed class YamlConfigurationProvider : FileConfigurationProvider, IEnvi
 
     private void FlattenSequenceNode(YamlSequenceNode sequenceNode, string prefix)
     {
+        // like the JSON provider, keep an empty sequence as a key with an empty value
+        if (prefix.Length > 0 && sequenceNode.Children.Count == 0)
+        {
+            Data[prefix] = string.Empty;
+        }
+
         for (int i = 0; i < sequenceNode.Children.Count; i++)
         {
             var newPrefix = $"{prefix}{ConfigurationPath.KeyDelimiter}{i}";
