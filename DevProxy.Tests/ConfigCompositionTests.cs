@@ -436,6 +436,13 @@ public sealed class ConfigCompositionTests : IDisposable
     [Theory]
     [InlineData("defaults: &defaults\n  include: []\n<<: *defaults\ninclude:\n  - a/devproxyrc.json\n")]
     [InlineData("defaults: &defaults\n  include:\n    - a/devproxyrc.json\n    - b/devproxyrc.json\n<<: *defaults\ninclude:\n  - a/devproxyrc.json\n")]
+    // nested merges
+    [InlineData("base: &base\n  include:\n    - a/devproxyrc.json\n    - b/devproxyrc.json\nmid: &mid\n  <<: *base\n  include:\n    - a/devproxyrc.json\n<<: *mid\n")]
+    [InlineData("base: &base\n  include: []\nmid: &mid\n  <<: *base\n  include:\n    - a/devproxyrc.json\n<<: *mid\n")]
+    [InlineData("base: &base\n  include:\n    - a/devproxyrc.json\n    - b/devproxyrc.json\nmid: &mid\n  include:\n    - a/devproxyrc.json\n  <<: *base\n<<: *mid\n")]
+    // merging multiple mappings, of which later ones override earlier ones
+    [InlineData("x: &x\n  include:\n    - b/devproxyrc.json\n    - b/devproxyrc.json\ny: &y\n  include:\n    - a/devproxyrc.json\n<<: [*x, *y]\n")]
+    [InlineData("x: &x\n  include: []\ny: &y\n  include:\n    - a/devproxyrc.json\nmid: &mid\n  <<: [*x, *y]\n<<: *mid\n")]
     public void ExplicitYamlSequenceReplacesMergedSequence(string rootConfig)
     {
         _ = WriteFile("a/devproxyrc.json", """{ "plugins": [] }""");
