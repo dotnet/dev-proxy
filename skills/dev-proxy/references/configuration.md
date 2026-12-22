@@ -46,6 +46,31 @@ A configuration file follows a specific property order: `$schema`, then `plugins
 - File paths in Dev Proxy configuration files are relative to the file where they are defined, unless they start with `~/` (or `~\` on Windows), which expands to the user's home directory.
 - Configuration hot-reloads on file save (v2.1.0+) — no restart needed. Works for both the main config and plugin-specific files.
 
+## Composing Configs
+
+To simulate several APIs in one project, keep a config per API and compose them in the root config with `include`:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
+  "include": [
+    "./github/devproxyrc.json",
+    "./stripe/devproxyrc.json"
+  ],
+  "logLevel": "information"
+}
+```
+
+- Each included config keeps its own `plugins`, `urlsToWatch`, and plugin config sections. Its plugins only watch the URLs from that file (or their own plugin-level `urlsToWatch`), so the same plugin can have different settings per API.
+- Relative paths (plugin paths, mock and error files, and so on) resolve relative to the included file.
+- Plugins from included configs run first, in include order, followed by the root config's plugins. `--urls-to-watch` replaces only the root config's URLs.
+- Variables from the root config's `env` section (and `--env`) are available to placeholders in included configs and take precedence over their own `env` sections. An included config's own `env` section only resolves placeholders in that file: it isn't available to other included configs and isn't set for the Dev Proxy process. Put variables that several files or plugin data files need in the root config's `env` section.
+- To decide which requests to intercept, Dev Proxy stacks the URLs from all files into one list: the root config's URLs first, then each included config's URLs in include order. Each file contributes its `urlsToWatch`, followed by the `urlsToWatch` of its enabled plugins. The first matching entry wins, so an exclusion (`!`) in one file also applies to URLs from files after it. To resolve a conflict, add the URL to the root config, which comes first. `devproxy config validate` shows the stacked list and warns about URLs that an exclusion from another file hides.
+- If the same reporting plugin (for example `OpenApiValidationPlugin`) is used in more than one included config, or listed twice in one config, each instance keeps its own report. See [Reporter Plugins](analyze-api-usage.md#reporter-plugins) for how the report files are named.
+- Global settings like `logLevel` or `port` merge from included configs. The root config overrides them. If two included configs set a global setting to different values, Dev Proxy reports a conflict naming both files; set the value in the root config to resolve it.
+- The root config doesn't need its own `plugins`. Included configs can't include other configs.
+- Dev Proxy watches included configs and reloads when they change. `devproxy config validate` validates each included config and reports the file an error comes from. It checks global settings once for the composed configuration, like Dev Proxy uses them, so values that the root config overrides aren't reported.
+
 ## Environment Variable Placeholders
 
 Reference environment variables in config files and plugin data files (mocks, CRUD API definitions and data, error responses, OpenAPI specs used by MinimalPermissions plugins, and so on) with `${VAR_NAME}`. `${env:VAR_NAME}` works too and also accepts names with characters like `(`, `-`, or `.`, for example `${env:ProgramFiles(x86)}`. Dev Proxy resolves placeholders when it loads the file.
@@ -61,7 +86,7 @@ Reference environment variables in config files and plugin data files (mocks, CR
 
 - In the config file, variables resolve from `--env` values first, then the config `env` section, then the OS environment. Values in the `env` section can themselves reference OS environment variables or `--env` values.
 - Plugin data files resolve from the process environment, which includes the `env` section and `--env` values.
-- If a variable isn't set, Dev Proxy leaves the placeholder as-is and logs a warning.
+- If a variable isn't set, Dev Proxy leaves the placeholder as-is and logs a warning, naming the config file (including included config files). `devproxy config validate` reports the same warnings.
 - Use `$${VAR_NAME}` for a literal `${VAR_NAME}`.
 - Placeholders resolve in string values only (not property names). Config values like ports can use a string placeholder (`"port": "${PORT}"`); data files need the value's expected type.
 - `${...}` placeholders resolve once at load; `@`-tokens such as `@dynamic` and `@request.body.*` resolve per request.
@@ -204,7 +229,7 @@ The same applies to an early retry whose request body takes more than 5 minutes 
 
 Dev Proxy starts tracking a `Retry-After` period only after it has written the whole throttled response. If your app reads `Retry-After` from the headers of a large injected `429` response, stops the download and retries right away, Dev Proxy counts the retry as another fault, not a violation, so the verdict can report a pass.
 
-`devproxy config validate` and startup warn about plugin orders that keep plugins from checking or reporting: `RetryAfterPlugin` that isn't the first enabled plugin, or a reporter before a plugin that produces a report.
+`devproxy config validate` and startup warn about plugin orders that keep plugins from checking or reporting: `RetryAfterPlugin` that isn't the first enabled plugin, or a reporter before a plugin that produces a report. With `include`, they check the plugins of all files in the order in which they run, so they also warn when, for example, an included config's reporter comes before a reporting plugin in the root config.
 
 ## Summary Mode
 

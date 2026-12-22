@@ -1,0 +1,54 @@
+name: CI changes
+
+on:
+  workflow_call:
+    outputs:
+      required:
+        description: Whether to build and analyze this revision
+        value: ${{ jobs.changes.outputs.required }}
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      required: ${{ steps.diff.outputs.required }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      if: github.event_name == 'pull_request' || github.event_name == 'push'
+      with:
+        fetch-depth: 0
+        filter: blob:none
+        persist-credentials: false
+    - name: Check the full diff, including both paths of a rename
+      id: diff
+      shell: bash
+      env:
+        BASE: ${{ github.event.pull_request.base.sha }}
+        HEAD: ${{ github.event.pull_request.head.sha }}
+        BEFORE: ${{ github.event.before }}
+      run: |
+        case "$GITHUB_EVENT_NAME" in
+          pull_request) range="${BASE:?}...${HEAD:?}" ;;
+          push)
+            if [[ "${BEFORE:?}" =~ ^0+$ ]]; then
+              echo "required=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            range="$BEFORE..${GITHUB_SHA:?}" ;;
+          *) echo "required=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
+        esac
+
+        # Keep git's exit status and handle paths containing whitespace or newlines.
+        git diff --no-renames --name-only -z "$range" -- > "$RUNNER_TEMP/paths"
+        required=true
+        while IFS= read -r -d '' path; do
+          case "$path" in
+            samples/*|*.md|.vscode/*|*.svg) required=false ;;
+            *) required=true; break ;;
+          esac
+        done < "$RUNNER_TEMP/paths"
+        echo "required=$required" >> "$GITHUB_OUTPUT"
