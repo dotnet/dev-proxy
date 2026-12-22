@@ -9,6 +9,7 @@
     },
     "errorsFile": {
       "type": "string",
+      "default": "errors.json",
       "description": "Path to the file that contains error responses."
     },
     "rate": {
@@ -23,8 +24,5 @@
       "description": "The number of seconds to wait before retrying the request. Included on the Retry-After response header for dynamic throttling. Default: 5."
     }
   },
-  "required": [
-    "errorsFile"
-  ],
   "additionalProperties": false
 }

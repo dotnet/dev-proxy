@@ -17,8 +17,5 @@
       "description": "Set to true to return 502 Bad Gateway response for requests that aren't mocked. Default is false."
     }
   },
-  "required": [
-    "mocksFile"
-  ],
   "additionalProperties": false
 }

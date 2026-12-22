@@ -9,6 +9,7 @@
     },
     "mocksFile": {
       "type": "string",
+      "default": "stdio-mocks.json",
       "description": "Path to the file containing the stdio mock responses."
     },
     "blockUnmockedRequests": {
@@ -16,8 +17,5 @@
       "description": "Set to true to block stdin requests that aren't mocked. Default is false."
     }
   },
-  "required": [
-    "mocksFile"
-  ],
   "additionalProperties": false
 }

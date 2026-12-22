@@ -10,7 +10,8 @@
       "type": "string"
     },
     "mockFile": {
-      "type": "string"
+      "type": "string",
+      "default": "mock-request.json"
     },
     "tenant": {
       "type": "string"
@@ -18,7 +19,6 @@
   },
   "required": [
     "audience",
-    "mockFile",
     "tenant"
   ],
   "additionalProperties": false

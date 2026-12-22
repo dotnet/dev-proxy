@@ -9,11 +9,9 @@
     },
     "mocksFile": {
       "type": "string",
+      "default": "websocket-mocks.json",
       "description": "Path to the file containing the WebSocket mock responses."
     }
   },
-  "required": [
-    "mocksFile"
-  ],
   "additionalProperties": false
 }
