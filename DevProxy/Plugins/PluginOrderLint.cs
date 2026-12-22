@@ -13,8 +13,10 @@ namespace DevProxy.Plugins;
 /// </summary>
 static class PluginOrderLint
 {
+    /// <param name="Index">The plugin's index in the plugins list of its config file.</param>
     /// <param name="Configuration">The plugin's configuration section, or null when it's unknown.</param>
-    internal readonly record struct PluginInfo(int Index, string Name, Type? Type, IConfiguration? Configuration = null);
+    /// <param name="ConfigFile">The included config file that declares the plugin, or null for the root config file.</param>
+    internal readonly record struct PluginInfo(int Index, string Name, Type? Type, IConfiguration? Configuration = null, string? ConfigFile = null);
 
     // Returns a warning when the plugin at the given position of the enabled
     // plugins is out of order, otherwise null
@@ -54,9 +56,11 @@ static class PluginOrderLint
     /// <summary>
     /// Returns a warning for each enabled plugin whose position keeps it, or
     /// another plugin, from doing its job. <paramref name="plugins"/> must
-    /// contain the enabled plugins in configuration order.
+    /// contain the enabled plugins in the order in which they run: the plugins
+    /// of included config files, in the order of the includes, followed by the
+    /// plugins of the root config file.
     /// </summary>
-    internal static IEnumerable<(int Index, string Message)> GetWarnings(IReadOnlyList<PluginInfo> plugins)
+    internal static IEnumerable<(int Index, string? ConfigFile, string Message)> GetWarnings(IReadOnlyList<PluginInfo> plugins)
     {
         ArgumentNullException.ThrowIfNull(plugins);
 
@@ -66,7 +70,7 @@ static class PluginOrderLint
             {
                 if (rule(plugins, i) is { } message)
                 {
-                    yield return (plugins[i].Index, message);
+                    yield return (plugins[i].Index, plugins[i].ConfigFile, message);
                 }
             }
         }
@@ -76,18 +80,36 @@ static class PluginOrderLint
     {
         ArgumentNullException.ThrowIfNull(logger);
 
-        foreach (var (index, message) in GetWarnings(plugins))
+        foreach (var (index, configFile, message) in GetWarnings(plugins))
         {
-            logger.LogWarning("plugins[{Index}]: {Message}", index, message);
+            if (configFile is null)
+            {
+                logger.LogWarning("plugins[{Index}]: {Message}", index, message);
+            }
+            else
+            {
+                logger.LogWarning("{ConfigFile}: plugins[{Index}]: {Message}", configFile, index, message);
+            }
         }
     }
+
+    // Names the other plugin and, when it's in another config file, that file
+    private static string Describe(PluginInfo other, PluginInfo plugin) =>
+        other.ConfigFile == plugin.ConfigFile
+            ? other.Name
+            : $"{other.Name} in {other.ConfigFile ?? "the root config file"}";
+
+    private static string GetIncludeOrderNote(PluginInfo other, PluginInfo plugin) =>
+        other.ConfigFile == plugin.ConfigFile
+            ? string.Empty
+            : " Plugins from included config files run before the plugins of the root config file, in the order of the includes.";
 
     // RetryAfterPlugin checks for early retries when a request arrives. A
     // plugin before it can delay a request, and if the client cancels the
     // request meanwhile, or the plugin fails, RetryAfterPlugin never checks it.
     private static string? RetryAfterPluginFirst(IReadOnlyList<PluginInfo> plugins, int position) =>
         position > 0 && plugins[position].Name == RetryAfterPluginName
-            ? $"{RetryAfterPluginName} comes after {plugins[0].Name}. Plugins before {RetryAfterPluginName} can delay, answer or fail requests before it checks them, so an early retry can go unnoticed and the run verdict can report a false pass. Move {RetryAfterPluginName} to the top of the plugins list."
+            ? $"{RetryAfterPluginName} comes after {Describe(plugins[0], plugins[position])}. Plugins before {RetryAfterPluginName} can delay, answer or fail requests before it checks them, so an early retry can go unnoticed and the run verdict can report a false pass. Move {RetryAfterPluginName} to the top of the plugins list.{GetIncludeOrderNote(plugins[0], plugins[position])}"
             : null;
 
     // OpenApiValidationPlugin can only reject invalid requests that no plugin
@@ -99,9 +121,9 @@ static class PluginOrderLint
         {
             return null;
         }
-        var mock = FirstBefore(plugins, position, p => _mockingPlugins.Contains(p.Name));
-        return mock is not null
-            ? $"{OpenApiValidationPluginName} comes after {mock}. {OpenApiValidationPluginName} can't reject invalid requests that a plugin before it already answered, so they get mocked responses. Move {OpenApiValidationPluginName} before mocking plugins."
+        var mock = plugins.Take(position).FirstOrDefault(p => _mockingPlugins.Contains(p.Name));
+        return mock.Name is not null
+            ? $"{OpenApiValidationPluginName} comes after {Describe(mock, plugin)}. {OpenApiValidationPluginName} can't reject invalid requests that a plugin before it already answered, so they get mocked responses. Move {OpenApiValidationPluginName} before mocking plugins.{GetIncludeOrderNote(mock, plugin)}"
             : null;
     }
 
@@ -109,12 +131,14 @@ static class PluginOrderLint
     // token requests to the simulated provider must reach the mock first
     private static string? OAuthProviderMockBeforeAuth(IReadOnlyList<PluginInfo> plugins, int position)
     {
-        if (plugins[position].Name != OAuthProviderMockPluginName)
+        var plugin = plugins[position];
+        if (plugin.Name != OAuthProviderMockPluginName)
         {
             return null;
         }
-        return FirstBefore(plugins, position, p => p.Name == AuthPluginName) is not null
-            ? $"{OAuthProviderMockPluginName} comes after {AuthPluginName}. {AuthPluginName} rejects requests to the simulated provider's endpoints that it watches, such as token requests, because they don't have the credentials it requires, so the app can't sign in. Move {OAuthProviderMockPluginName} before {AuthPluginName}."
+        var auth = plugins.Take(position).FirstOrDefault(p => p.Name == AuthPluginName);
+        return auth.Name is not null
+            ? $"{OAuthProviderMockPluginName} comes after {Describe(auth, plugin)}. {AuthPluginName} rejects requests to the simulated provider's endpoints that it watches, such as token requests, because they don't have the credentials it requires, so the app can't sign in. Move {OAuthProviderMockPluginName} before {AuthPluginName}.{GetIncludeOrderNote(auth, plugin)}"
             : null;
     }
 
@@ -122,30 +146,30 @@ static class PluginOrderLint
     // it answered. OAuthProviderMockPlugin is the exception, see above.
     private static string? AuthBeforeMocks(IReadOnlyList<PluginInfo> plugins, int position)
     {
-        if (plugins[position].Name != AuthPluginName)
+        var plugin = plugins[position];
+        if (plugin.Name != AuthPluginName)
         {
             return null;
         }
-        var mock = FirstBefore(plugins, position, p => p.Name != OAuthProviderMockPluginName && _mockingPlugins.Contains(p.Name));
-        return mock is not null
-            ? $"{AuthPluginName} comes after {mock}. {AuthPluginName} can't reject unauthorized requests that a plugin before it already answered, so they get mocked responses instead of 401 Unauthorized. Move {AuthPluginName} before mocking plugins."
+        var mock = plugins.Take(position).FirstOrDefault(p => p.Name != OAuthProviderMockPluginName && _mockingPlugins.Contains(p.Name));
+        return mock.Name is not null
+            ? $"{AuthPluginName} comes after {Describe(mock, plugin)}. {AuthPluginName} can't reject unauthorized requests that a plugin before it already answered, so they get mocked responses instead of 401 Unauthorized. Move {AuthPluginName} before mocking plugins.{GetIncludeOrderNote(mock, plugin)}"
             : null;
     }
 
     // LatencyPlugin doesn't delay stdio messages that already have a response
     private static string? LatencyBeforeStdioMocks(IReadOnlyList<PluginInfo> plugins, int position)
     {
-        if (plugins[position].Name != LatencyPluginName)
+        var plugin = plugins[position];
+        if (plugin.Name != LatencyPluginName)
         {
             return null;
         }
-        return FirstBefore(plugins, position, p => p.Name == MockStdioResponsePluginName) is not null
-            ? $"{LatencyPluginName} comes after {MockStdioResponsePluginName}. {LatencyPluginName} doesn't delay stdin messages that a plugin before it already answered, so mocked responses come back without latency. Move {LatencyPluginName} before {MockStdioResponsePluginName}."
+        var mock = plugins.Take(position).FirstOrDefault(p => p.Name == MockStdioResponsePluginName);
+        return mock.Name is not null
+            ? $"{LatencyPluginName} comes after {Describe(mock, plugin)}. {LatencyPluginName} doesn't delay stdin messages that a plugin before it already answered, so mocked responses come back without latency. Move {LatencyPluginName} before {MockStdioResponsePluginName}.{GetIncludeOrderNote(mock, plugin)}"
             : null;
     }
-
-    private static string? FirstBefore(IReadOnlyList<PluginInfo> plugins, int position, Func<PluginInfo, bool> predicate) =>
-        plugins.Take(position).Where(predicate).Select(p => p.Name).FirstOrDefault();
 
     private static bool RejectsInvalidRequests(IConfiguration? configuration) =>
         configuration is not null &&
@@ -161,7 +185,7 @@ static class PluginOrderLint
         }
         var producer = plugins.Skip(position + 1).FirstOrDefault(p => IsSubclassOf(p.Type, BaseReportingPluginTypeName));
         return producer.Name is not null
-            ? $"{plugin.Name} comes before {producer.Name}. Reporters only write reports from plugins before them, so the report from {producer.Name} will be missing. Move reporters to the end of the plugins list."
+            ? $"{plugin.Name} comes before {Describe(producer, plugin)}. Reporters only write reports from plugins before them, so the report from {producer.Name} will be missing. Move reporters to the end of the plugins list.{GetIncludeOrderNote(producer, plugin)}"
             : null;
     }
 
