@@ -87,6 +87,8 @@ Add the Dev Proxy Feature to `devcontainer.json`:
 
 The Feature installs Dev Proxy, and after the container is created, generates a root certificate unique to the container and trusts it system-wide (including Node.js and Python). No first run setup is needed. Use the `version` option to install a specific version (`"version": "4.0.0"`) or the latest beta (`"version": "beta"`).
 
+For containers used by coding agents, see [agent-environments.md](agent-environments.md).
+
 ### Install a Specific Version
 
 Pass the version to the setup script:

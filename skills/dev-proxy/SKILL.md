@@ -2,7 +2,7 @@
 name: dev-proxy
 metadata:
   version: 1.3.0
-description: "Simulate API failures, mock responses, test rate limiting, and analyze API traffic using Dev Proxy's plugin-based proxy engine. WHEN: 'mock API responses', 'simulate API errors', 'test rate limiting', 'test error handling', 'mock OpenAI responses', 'test AI app', 'analyze API usage', 'configure Dev Proxy', 'install Dev Proxy', 'set up Dev Proxy', 'use Dev Proxy in CI/CD', 'chaos testing for APIs', 'run Dev Proxy in background', 'detached mode', 'run Dev Proxy detached', 'use Dev Proxy with an API emulator', 'share Dev Proxy setup', 'commit Dev Proxy config', 'portable Dev Proxy config'."
+description: "Simulate API failures, mock responses, test rate limiting, and analyze API traffic using Dev Proxy's plugin-based proxy engine. WHEN: 'mock API responses', 'simulate API errors', 'test rate limiting', 'test error handling', 'mock OpenAI responses', 'test AI app', 'analyze API usage', 'configure Dev Proxy', 'install Dev Proxy', 'set up Dev Proxy', 'use Dev Proxy in CI/CD', 'chaos testing for APIs', 'run Dev Proxy in background', 'detached mode', 'run Dev Proxy detached', 'use Dev Proxy with an API emulator', 'share Dev Proxy setup', 'commit Dev Proxy config', 'portable Dev Proxy config', 'set up Dev Proxy for a coding agent', 'copilot-setup-steps', 'Codex setup script', 'Claude Code environment', 'Dev Proxy in a devcontainer'."
 ---
 
 # Dev Proxy
@@ -74,6 +74,12 @@ STOP — Read [references/ci-cd-integration.md](references/ci-cd-integration.md)
 Commit Dev Proxy files so that teammates, CI and coding agents can use them after cloning, and check for settings that would break on other machines.
 
 STOP — Read [references/portable-setups.md](references/portable-setups.md) for the project layout, path rules, version pinning and `devproxy config validate --portable`.
+
+### Coding-Agent Environments
+
+Install Dev Proxy in a coding agent's sandbox (GitHub Copilot cloud agent, OpenAI Codex, Claude Code, dev containers) so the agent can test code against simulated APIs without network access to them.
+
+STOP — Read [references/agent-environments.md](references/agent-environments.md) for setup recipes, hosts to allow, the one-line verification check and limitations.
 
 ### Configuration & Plugin Reference
 
