@@ -78,9 +78,9 @@ static class ProxyHost
         // 2. ConfigureDevProxyConfig clears all configuration sources anyway and only uses JSON config files
         var builder = WebApplication.CreateBuilder();
 
-        _ = builder.Configuration.ConfigureDevProxyConfig(options);
         try
         {
+            _ = builder.Configuration.ConfigureDevProxyConfig(options);
             return BuildApplicationCore(builder, options, environment, proxyEnvironment, systemProxySession, configureServices, runRecorder, hotReloadPorts);
         }
         catch
