@@ -379,6 +379,8 @@ public sealed class ProcessSmokeTests
                 : ["--output", "json"];
 
             using var process = StartHost(Path.ChangeExtension(host, ".dll"), workDir.FullName, environment, args);
+            var processId = process.Id;
+            var processStartTime = new DateTimeOffset(process.StartTime.ToUniversalTime(), TimeSpan.Zero);
             // Loopback API calls mustn't go through an inherited HTTP_PROXY.
             using var handler = new HttpClientHandler { UseProxy = false };
             using var client = new HttpClient(handler);
@@ -468,12 +470,43 @@ public sealed class ProcessSmokeTests
             finally
             {
                 StopHost(process);
+                DeleteRunSummary(processId, processStartTime);
             }
         }
         finally
         {
             DeleteWorkDir(workDir);
         }
+    }
+
+    /// <summary>
+    /// Deletes the run summary that Dev Proxy stores when it's stopped through
+    /// the API. On Windows it's stored in %LOCALAPPDATA%, which the isolated
+    /// host doesn't redirect, so delete it only if it belongs to this process.
+    /// </summary>
+    private static void DeleteRunSummary(int pid, DateTimeOffset processStartTime)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "dev-proxy", $"run-summary-{pid}.json");
+        if (!File.Exists(path))
+        {
+            return;
+        }
+
+        using (var stored = JsonDocument.Parse(ReadShared(path)))
+        {
+            if (!stored.RootElement.TryGetProperty("processStartTime", out var startTime) ||
+                (startTime.GetDateTimeOffset() - processStartTime).Duration() > TimeSpan.FromSeconds(1))
+            {
+                return;
+            }
+        }
+        File.Delete(path);
     }
 
     private static string ReadShared(string path)
