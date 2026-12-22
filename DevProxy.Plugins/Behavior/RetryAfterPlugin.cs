@@ -23,6 +23,7 @@ public sealed class RetryAfterPlugin(
     IRunRecorder? runRecorder = null) : BasePlugin(logger, urlsToWatch)
 {
     public static readonly string ThrottledRequestsKey = "ThrottledRequests";
+    private const string EarlyRetryFinding = "retried before the Retry-After period";
     // URL of the request when this plugin saw it, before later plugins could rewrite it
     private const string _requestUrlKey = $"{nameof(RetryAfterPlugin)}.RequestUrl";
     // Throttlers that existed when this plugin saw the request
@@ -242,8 +243,11 @@ public sealed class RetryAfterPlugin(
         Logger.LogRequest(
             $"Calling {e.ProxySession.Request.Url} before waiting for the Retry-After period.{action} Throttling on {period.Throttler.ThrottlingKey}.",
             MessageType.Violation,
-            new LoggingContext(e.ProxySession));
-        runRecorder?.RecordViolation(Name, "retried before the Retry-After period", e.ProxySession.Request.OriginalUrl, period);
+            new LoggingContext(e.ProxySession),
+            RequestLogEvent.CreateViolation(EarlyRetryFinding));
+        // Recorded explicitly, because the violation resolves the period's
+        // expectation. It replaces the violation derived from the log.
+        runRecorder?.RecordViolation(Name, EarlyRetryFinding, e.ProxySession.Request.OriginalUrl, period);
         // Keep the period, so that other retries sent during it count as
         // violations too
         period.Violated = true;
@@ -301,8 +305,7 @@ public sealed class RetryAfterPlugin(
                     // throttling response, so it's throttled, but it isn't
                     // a violation
                     message = $"Request to {request.Url} was sent before the client received the Retry-After period. Request will be throttled. Throttling on {throttler.ThrottlingKey}.";
-                    Logger.LogRequest(message, MessageType.Chaos, new LoggingContext(e.ProxySession));
-                    runRecorder?.RecordFault(Name, "throttled request sent before Retry-After was delivered", request.OriginalUrl);
+                    Logger.LogRequest(message, MessageType.Chaos, new LoggingContext(e.ProxySession), RequestLogEvent.CreateFault("throttled request sent before Retry-After was delivered"));
                 }
 
                 throttler.ResetTime = DateTime.Now.AddSeconds(throttleInfo.ThrottleForSeconds);

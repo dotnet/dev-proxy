@@ -9,6 +9,18 @@ namespace DevProxy.Abstractions.Proxy;
 /// watched, which faults it injected and which checks plugins evaluated.
 /// The verdict is derived from this evidence, not from log severity.
 /// </summary>
+/// <remarks>
+/// Dev Proxy also records faults and violations from the request logs that
+/// plugins write: a log with a <see cref="RequestLogEvent"/> of kind
+/// <see cref="RequestLogEventKind.Fault"/> or
+/// <see cref="RequestLogEventKind.Violation"/>, or, for a log without
+/// structured data, a log with <see cref="MessageType.Chaos"/> or
+/// <see cref="MessageType.Violation"/>. When a plugin calls
+/// <see cref="RecordFault"/> or <see cref="RecordViolation"/> while Dev Proxy
+/// handles a request, the explicit call replaces the faults or violations,
+/// respectively, that Dev Proxy derived from that plugin's logs for the same
+/// request.
+/// </remarks>
 public interface IRunRecorder
 {
     /// <summary>
@@ -18,7 +30,8 @@ public interface IRunRecorder
 
     /// <summary>
     /// Records a fault that a plugin injected on purpose, such as an error
-    /// response, throttling or latency.
+    /// response, throttling or latency. Prefer logging the fault with a
+    /// <see cref="RequestLogEvent"/>, which records it automatically.
     /// </summary>
     /// <param name="pluginName">Name of the plugin that injected the fault.</param>
     /// <param name="finding">Short, stable description of the fault, such as <c>429 TooManyRequests</c>. Faults with the same plugin and finding are reported together. Don't include request-specific values, such as URLs or IDs.</param>
@@ -50,7 +63,9 @@ public interface IRunRecorder
     /// whose monitored interval includes when the request arrived stay pending
     /// until the returned object is disposed, so that a request that a plugin
     /// delayed, for example to simulate latency, is checked before the
-    /// expectation counts as passed.
+    /// expectation counts as passed. Faults and violations derived from the
+    /// request logs that plugins write in the same asynchronous flow are
+    /// recorded when the returned object is disposed.
     /// </summary>
     /// <param name="requestReceivedAt">UTC time when Dev Proxy received the request.</param>
     IDisposable BeginRequestChecks(DateTime requestReceivedAt);
@@ -60,7 +75,9 @@ public interface IRunRecorder
     /// client didn't meet it. When <paramref name="expectation"/> was
     /// registered with <see cref="ExpectCheck"/>, it no longer counts as a
     /// passed check, also when it was already counted as passed because the
-    /// request was checked after the deadline.
+    /// request was checked after the deadline. Violations that don't resolve
+    /// an expectation are recorded automatically when the plugin logs them
+    /// with a <see cref="RequestLogEvent"/>.
     /// </summary>
     /// <param name="pluginName">Name of the plugin that evaluated the expectation.</param>
     /// <param name="finding">Short, stable description of the violation, such as <c>retried before Retry-After</c>. Violations with the same plugin and finding are reported together. Don't include request-specific values, such as URLs or IDs.</param>

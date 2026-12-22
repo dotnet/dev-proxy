@@ -26,24 +26,60 @@ public sealed class RunRecorderWiringTests
     public async Task Host_ProxiedWatchedRequest_IsRecordedByTheHostRunRecorder()
     {
         await using var origin = await FakeOrigin.StartAsync(recordRequests: false);
+        var runRecorder = new RunRecorder();
+
+        var statusCode = await SendRequestThroughHostAsync(origin, runRecorder, "MockResponsePlugin", "mocksPlugin", """
+            { "mocksFile": "mocks.json" }
+            """);
+
+        Assert.Equal(HttpStatusCode.OK, statusCode);
+        Assert.Equal(1, runRecorder.GetSummary().WatchedRequests);
+    }
+
+    [Fact]
+    public async Task Host_PluginLogsFaultWithLogLevelError_RecordsFaultFromRequestLog()
+    {
+        await using var origin = await FakeOrigin.StartAsync(recordRequests: false);
+        var runRecorder = new RunRecorder();
+
+        var statusCode = await SendRequestThroughHostAsync(origin, runRecorder, "GenericRandomErrorPlugin", "genericRandomErrorPlugin", $$"""
+            {
+              "rate": 100,
+              "errors": [
+                {
+                  "request": { "url": "http://{{origin.Host}}/*" },
+                  "responses": [ { "statusCode": 503 } ]
+                }
+              ]
+            }
+            """);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, statusCode);
+        var summary = runRecorder.GetSummary();
+        Assert.Equal(1, summary.Faults);
+        var finding = Assert.Single(summary.Findings);
+        Assert.Equal(("fault", "GenericRandomErrorPlugin", "503 ServiceUnavailable"), (finding.Type, finding.Plugin, finding.Finding));
+    }
+
+    // Plugin logs are hidden at the error log level, but still count in the run summary
+    private static async Task<HttpStatusCode> SendRequestThroughHostAsync(FakeOrigin origin, RunRecorder runRecorder, string pluginName, string configSection, string pluginConfig)
+    {
         var configDir = Directory.CreateTempSubdirectory("devproxy-recorder-");
         var configPath = Path.Combine(configDir.FullName, "devproxyrc.json");
         await File.WriteAllTextAsync(configPath, $$"""
             {
               "plugins": [
                 {
-                  "name": "MockResponsePlugin",
+                  "name": "{{pluginName}}",
                   "enabled": true,
                   "pluginPath": "{{MemoryRetentionTests.JsonEncodedPluginPath()}}",
-                  "configSection": "mocksPlugin"
+                  "configSection": "{{configSection}}"
                 }
               ],
               "urlsToWatch": [
                 "http://{{origin.Host}}/*"
               ],
-              "mocksPlugin": {
-                "mocksFile": "mocks.json"
-              },
+              "{{configSection}}": {{pluginConfig}},
               "port": 0,
               "apiPort": 0,
               "asSystemProxy": false,
@@ -58,7 +94,6 @@ public sealed class RunRecorderWiringTests
         options.ParseOptions(args);
         var rootCertPath = Path.Combine(configDir.FullName, "rootCert.pfx");
         var leafCertDirectory = Path.Combine(configDir.FullName, "certificates");
-        var runRecorder = new RunRecorder();
 
         ConfigFileWatcher.Reset();
         using var environment = new ProcessEnvironment();
@@ -88,9 +123,7 @@ public sealed class RunRecorderWiringTests
             };
             using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
             using var response = await client.GetAsync(new Uri($"http://{origin.Host}/get"));
-
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            Assert.Equal(1, runRecorder.GetSummary().WatchedRequests);
+            return response.StatusCode;
         }
         finally
         {

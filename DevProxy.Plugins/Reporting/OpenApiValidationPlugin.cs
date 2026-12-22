@@ -149,12 +149,13 @@ public sealed class OpenApiValidationPlugin(
 
         var loggingContext = new LoggingContext(e.ProxySession);
         var operation = DescribeOperation(e.ProxySession.Request, outcome.Match);
+        // a request counts as one violation, regardless of how many issues
+        // it has, because the run summary counts each finding once per request
+        var violation = RequestLogEvent.CreateViolation(DescribeFinding(e.ProxySession.Request, outcome.Match));
         foreach (var issue in outcome.Issues)
         {
-            Logger.LogRequest($"OpenAPI request violation{operation}: {DescribeRequestIssue(issue)}", MessageType.Violation, loggingContext);
+            Logger.LogRequest($"OpenAPI request violation{operation}: {DescribeRequestIssue(issue)}", MessageType.Violation, loggingContext, violation);
         }
-        // a request counts as one violation, regardless of how many issues it has
-        runRecorder?.RecordViolation(Name, DescribeFinding(e.ProxySession.Request, outcome.Match), e.ProxySession.Request.OriginalUrl);
 
         if (Configuration.OnInvalidRequest == OpenApiInvalidRequestAction.Reject)
         {

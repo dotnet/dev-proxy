@@ -3,6 +3,7 @@
 // See the LICENSE file in the project root for more information.
 
 using DevProxy.Abstractions.Proxy;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
 
@@ -121,6 +122,9 @@ public sealed class RunRecorder : IRunRecorder
     // Expectations counted as passed, with the plugin that registered them
     private readonly ConditionalWeakTable<object, string> _passedExpectations = [];
     private readonly HashSet<RequestChecks> _requestsInCheck = new(ReferenceEqualityComparer.Instance);
+    // The request whose plugins are running in the current asynchronous flow,
+    // so that faults and violations derived from logs can be attributed to it
+    private readonly AsyncLocal<RequestChecks?> _currentRequest = new();
     private DateTime? _monitoringStoppedAt;
 
     public FailOn FailOn { get; set; }
@@ -175,10 +179,98 @@ public sealed class RunRecorder : IRunRecorder
 
     public void RecordFault(string pluginName, string finding, string? url)
     {
+        _currentRequest.Value?.MarkRecordedExplicitly(RunFindingType.Fault, pluginName);
+        RecordFaultCore(pluginName, finding, url);
+    }
+
+    private void RecordFaultCore(string pluginName, string finding, string? url)
+    {
         lock (_countersLock)
         {
             GetCounters(pluginName).Faults++;
             RecordFinding(RunFindingType.Fault, pluginName, finding, url);
+        }
+    }
+
+    /// <summary>
+    /// Gets the fault or violation that a request log describes: the
+    /// <see cref="RequestLogEvent"/> in its data, or, for a log without
+    /// structured data, its message type.
+    /// </summary>
+    internal static bool TryGetFinding(RequestLog requestLog, [NotNullWhen(true)] out string? type, [NotNullWhen(true)] out string? finding)
+    {
+        ArgumentNullException.ThrowIfNull(requestLog);
+
+        type = null;
+        finding = null;
+        if (requestLog.Data is not null)
+        {
+            if (!requestLog.TryGetEvent(out var requestLogEvent))
+            {
+                return false;
+            }
+            type = requestLogEvent.Kind switch
+            {
+                RequestLogEventKind.Fault => RunFindingType.Fault,
+                RequestLogEventKind.Violation => RunFindingType.Violation,
+                _ => null
+            };
+            finding = requestLogEvent.Finding;
+        }
+        else
+        {
+            // Plugins that don't log structured data
+            type = requestLog.MessageType switch
+            {
+                MessageType.Chaos => RunFindingType.Fault,
+                MessageType.Violation => RunFindingType.Violation,
+                _ => null
+            };
+        }
+
+        if (type is null)
+        {
+            return false;
+        }
+        finding ??= requestLog.Message;
+        return true;
+    }
+
+    /// <summary>
+    /// Records the fault or violation that a plugin's request log describes.
+    /// During a request, it's recorded when plugins finished checking the
+    /// request, unless the plugin recorded a fault or violation, respectively,
+    /// explicitly for that request. The same finding counts once per request.
+    /// </summary>
+    internal void RecordRequestLog(string pluginName, RequestLog requestLog)
+    {
+        if (TryGetFinding(requestLog, out var type, out var finding))
+        {
+            RecordLoggedFinding(pluginName, type, finding, requestLog.Url);
+        }
+    }
+
+    internal void RecordLoggedFinding(string pluginName, string type, string finding, string? url)
+    {
+        var request = _currentRequest.Value;
+        if (request is not null)
+        {
+            request.AddLoggedFinding(new(type, pluginName, finding, url));
+            return;
+        }
+
+        RecordLoggedFindingCore(new(type, pluginName, finding, url));
+    }
+
+    private void RecordLoggedFindingCore(LoggedFinding loggedFinding)
+    {
+        if (loggedFinding.Type == RunFindingType.Fault)
+        {
+            RecordFaultCore(loggedFinding.PluginName, loggedFinding.Finding, loggedFinding.Url);
+        }
+        else
+        {
+            RecordViolationCore(loggedFinding.PluginName, loggedFinding.Finding, loggedFinding.Url);
         }
     }
 
@@ -207,16 +299,29 @@ public sealed class RunRecorder : IRunRecorder
 
     public IDisposable BeginRequestChecks(DateTime requestReceivedAt)
     {
-        var requestChecks = new RequestChecks(this, ToUtc(requestReceivedAt));
+        var requestChecks = new RequestChecks(this, ToUtc(requestReceivedAt), _currentRequest.Value);
         lock (_expectationsLock)
         {
             _ = _requestsInCheck.Add(requestChecks);
         }
+        // Set in a synchronous method, so that it flows to the caller and the
+        // plugins it runs for this request
+        _currentRequest.Value = requestChecks;
         return requestChecks;
     }
 
     private void EndRequestChecks(RequestChecks requestChecks)
     {
+        if (ReferenceEquals(_currentRequest.Value, requestChecks))
+        {
+            _currentRequest.Value = requestChecks.Previous;
+        }
+
+        foreach (var loggedFinding in requestChecks.TakeLoggedFindings())
+        {
+            RecordLoggedFindingCore(loggedFinding);
+        }
+
         lock (_expectationsLock)
         {
             _ = _requestsInCheck.Remove(requestChecks);
@@ -225,6 +330,8 @@ public sealed class RunRecorder : IRunRecorder
 
     public void RecordViolation(string pluginName, string finding, string? url, object? expectation = null)
     {
+        _currentRequest.Value?.MarkRecordedExplicitly(RunFindingType.Violation, pluginName);
+
         if (expectation is not null)
         {
             lock (_expectationsLock)
@@ -244,6 +351,11 @@ public sealed class RunRecorder : IRunRecorder
             }
         }
 
+        RecordViolationCore(pluginName, finding, url);
+    }
+
+    private void RecordViolationCore(string pluginName, string finding, string? url)
+    {
         lock (_countersLock)
         {
             var counters = GetCounters(pluginName);
@@ -391,12 +503,52 @@ public sealed class RunRecorder : IRunRecorder
     private static DateTime ToUtc(DateTime value) =>
         value.Kind == DateTimeKind.Local ? value.ToUniversalTime() : value;
 
-    private sealed class RequestChecks(RunRecorder recorder, DateTime requestReceivedAt) : IDisposable
+    private sealed class RequestChecks(RunRecorder recorder, DateTime requestReceivedAt, RequestChecks? previous) : IDisposable
     {
+        private readonly Lock _lock = new();
+        // Plugins that recorded a fault or violation explicitly for this request
+        private readonly HashSet<(string Type, string PluginName)> _recordedExplicitly = [];
+        private readonly List<LoggedFinding> _loggedFindings = [];
+
         public DateTime RequestReceivedAt { get; } = requestReceivedAt;
+        public RequestChecks? Previous { get; } = previous;
+
+        public void MarkRecordedExplicitly(string type, string pluginName)
+        {
+            lock (_lock)
+            {
+                _ = _recordedExplicitly.Add((type, pluginName));
+            }
+        }
+
+        public void AddLoggedFinding(LoggedFinding loggedFinding)
+        {
+            lock (_lock)
+            {
+                // A request counts once for each finding, for example when a
+                // plugin logs each issue it found in the request
+                if (!_loggedFindings.Contains(loggedFinding))
+                {
+                    _loggedFindings.Add(loggedFinding);
+                }
+            }
+        }
+
+        public LoggedFinding[] TakeLoggedFindings()
+        {
+            lock (_lock)
+            {
+                LoggedFinding[] loggedFindings = [.. _loggedFindings
+                    .Where(f => !_recordedExplicitly.Contains((f.Type, f.PluginName)))];
+                _loggedFindings.Clear();
+                return loggedFindings;
+            }
+        }
 
         public void Dispose() => recorder.EndRequestChecks(this);
     }
+
+    private sealed record LoggedFinding(string Type, string PluginName, string Finding, string? Url);
 
     // Call while holding _countersLock
     private PluginCounters GetCounters(string pluginName)

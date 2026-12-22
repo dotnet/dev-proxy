@@ -12,6 +12,19 @@ public static class ILoggerExtensions
         logger.Log(new RequestLog(message, messageType, context));
     }
 
+    /// <summary>
+    /// Logs a request message with a <see cref="RequestLogEvent"/> that
+    /// describes what happened. Dev Proxy builds the run summary from the
+    /// event, so don't also call <see cref="IRunRecorder.RecordFault"/> or
+    /// <see cref="IRunRecorder.RecordViolation"/> for it.
+    /// </summary>
+    public static void LogRequest(this ILogger logger, string message, MessageType messageType, LoggingContext? context, RequestLogEvent requestLogEvent)
+    {
+        ArgumentNullException.ThrowIfNull(requestLogEvent);
+
+        logger.Log(new RequestLog(message, messageType, context) { Data = requestLogEvent.ToJsonElement() });
+    }
+
     public static void LogRequest(this ILogger logger, string message, MessageType messageType, string method, string url)
     {
         logger.Log(new RequestLog(message, messageType, method, url));
