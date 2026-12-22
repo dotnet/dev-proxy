@@ -278,17 +278,11 @@ public sealed class GraphRandomErrorPlugin(
 
                 if (errorStatus == HttpStatusCode.TooManyRequests)
                 {
-                    var retryAfterDate = DateTime.Now.AddSeconds(Configuration.RetryAfterInSeconds);
+                    var retryAfterInSeconds = Configuration.RetryAfterInSeconds;
                     var requestUrl = ProxyUtils.GetAbsoluteRequestUrlFromBatch(e.ProxySession.Request.RequestUri, request.Url);
-
-                    if (!e.GlobalData.TryGetValue(RetryAfterPlugin.ThrottledRequestsKey, out var value))
-                    {
-                        value = new List<ThrottlerInfo>();
-                        e.GlobalData.Add(RetryAfterPlugin.ThrottledRequestsKey, value);
-                    }
-                    var throttledRequests = value as List<ThrottlerInfo>;
-                    throttledRequests?.Add(new(GraphUtils.BuildThrottleKey(requestUrl), ShouldThrottle, retryAfterDate));
-                    response.Headers = new() { { "Retry-After", Configuration.RetryAfterInSeconds.ToString(CultureInfo.InvariantCulture) } };
+                    RetryAfterPlugin.RegisterThrottler(e.GlobalData, this,
+                        CreateThrottler(GraphUtils.BuildThrottleKey(requestUrl), retryAfterInSeconds));
+                    response.Headers = new() { { "Retry-After", retryAfterInSeconds.ToString(CultureInfo.InvariantCulture) } };
                 }
 
                 responses.Add(response);
@@ -301,11 +295,10 @@ public sealed class GraphRandomErrorPlugin(
         return true;
     }
 
-    private ThrottlingInfo ShouldThrottle(IHttpRequest request, string throttlingKey)
-    {
-        var throttleKeyForRequest = GraphUtils.BuildThrottleKey(request);
-        return new(throttleKeyForRequest == throttlingKey ? Configuration.RetryAfterInSeconds : 0, "Retry-After");
-    }
+    private static ThrottlerInfo CreateThrottler(string key, int retryAfterInSeconds) => new(
+        key,
+        (request, throttleKey) => new(GraphUtils.BuildThrottleKey(request) == throttleKey ? retryAfterInSeconds : 0, "Retry-After"),
+        DateTime.Now.AddSeconds(retryAfterInSeconds));
 
     private void UpdateProxyResponse(ProxyRequestArgs e, HttpStatusCode errorStatus)
     {
@@ -317,16 +310,10 @@ public sealed class GraphRandomErrorPlugin(
         var headers = ProxyUtils.BuildGraphResponseHeaders(request, requestId, requestDateHeader);
         if (errorStatus == HttpStatusCode.TooManyRequests)
         {
-            var retryAfterDate = DateTime.Now.AddSeconds(Configuration.RetryAfterInSeconds);
-            if (!e.GlobalData.TryGetValue(RetryAfterPlugin.ThrottledRequestsKey, out var value))
-            {
-                value = new List<ThrottlerInfo>();
-                e.GlobalData.Add(RetryAfterPlugin.ThrottledRequestsKey, value);
-            }
-
-            var throttledRequests = value as List<ThrottlerInfo>;
-            throttledRequests?.Add(new(GraphUtils.BuildThrottleKey(request), ShouldThrottle, retryAfterDate));
-            headers.Add(new("Retry-After", Configuration.RetryAfterInSeconds.ToString(CultureInfo.InvariantCulture)));
+            var retryAfterInSeconds = Configuration.RetryAfterInSeconds;
+            RetryAfterPlugin.RegisterThrottler(e.GlobalData, this,
+                CreateThrottler(GraphUtils.BuildThrottleKey(request), retryAfterInSeconds));
+            headers.Add(new("Retry-After", retryAfterInSeconds.ToString(CultureInfo.InvariantCulture)));
         }
 
         var body = JsonSerializer.Serialize(new GraphErrorResponseBody(

@@ -17,12 +17,13 @@ namespace DevProxy.Tests;
 /// </summary>
 public sealed class InteractiveConsoleServiceTests
 {
-    private static (InteractiveConsoleService service, FakeProxyStateController controller) CreateService()
+    private static (InteractiveConsoleService service, FakeProxyStateController controller) CreateService(
+        FakeProxyConfiguration? configuration = null)
     {
         var controller = new FakeProxyStateController();
         var service = new InteractiveConsoleService(
             controller,
-            new FakeProxyConfiguration(),
+            configuration ?? new FakeProxyConfiguration(),
             new RecordingConsole { IsInputRedirected = true },
             new FakeServer(),
             new FakeLifetime(),
@@ -38,6 +39,7 @@ public sealed class InteractiveConsoleServiceTests
 
         await service.StopAsync(CancellationToken.None);
 
+        Assert.True(service.WasRecordingAtShutdown);
         Assert.Equal(1, controller.StopRecordingCalls);
     }
 
@@ -48,7 +50,25 @@ public sealed class InteractiveConsoleServiceTests
 
         await service.StopAsync(CancellationToken.None);
 
+        Assert.False(service.WasRecordingAtShutdown);
         Assert.Equal(0, controller.StopRecordingCalls);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task StartAsync_AfterReload_UsesPreviousRecordingState(bool wasRecording, bool configuredRecord)
+    {
+        var configuration = new FakeProxyConfiguration { Record = configuredRecord };
+        var (service, _) = CreateService(configuration);
+        service.ResumeRecording = wasRecording;
+
+        using (service)
+        {
+            await service.StartAsync(CancellationToken.None);
+            Assert.Equal(wasRecording, configuration.Record);
+            await service.StopAsync(CancellationToken.None);
+        }
     }
 
     private sealed class FakeServer : IServer

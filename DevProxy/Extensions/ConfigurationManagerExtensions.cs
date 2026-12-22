@@ -20,7 +20,8 @@ static class ConfigurationManagerExtensions
         {
             if (!string.IsNullOrEmpty(configFile) && File.Exists(configFile))
             {
-                _ = configuration.AddConfigFile(configFile, optional: false, reloadOnChange: true, environmentVariables: options.Env);
+                // ConfigFileWatcher rebuilds the host. Keep its configuration stable while it drains and writes reports.
+                _ = configuration.AddConfigFile(configFile, optional: false, reloadOnChange: false, environmentVariables: options.Env);
                 return configuration;
             }
         }

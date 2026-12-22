@@ -79,6 +79,8 @@ static class PluginServiceExtensions
 
         pluginReferences ??= [];
         _ = services.AddSingleton(new EnabledPluginDeclarations(pluginReferences.Count(p => p.Enabled)));
+        var reloadState = new ProxyReloadState();
+        _ = services.AddSingleton(reloadState);
 
         var defaultUrlsToWatch = globallyWatchedUrls.ToHashSet();
         var configFileDirectory = string.Empty;
@@ -147,7 +149,8 @@ static class PluginServiceExtensions
                     configuration,
                     services,
                     logger,
-                    options.IsStdioMode);
+                    options.IsStdioMode,
+                    reloadState);
                 var pluginConfiguration = pluginRef.ConfigSection is null ? null : configuration.GetSection(pluginRef.ConfigSection);
                 enabledPlugins.Add(new(pluginIndex, pluginRef.Name, FindPluginType(assembly, pluginRef.Name), pluginConfiguration));
             }
@@ -194,7 +197,8 @@ static class PluginServiceExtensions
         IConfiguration configuration,
         IServiceCollection services,
         ILogger logger,
-        bool isStdioMode)
+        bool isStdioMode,
+        ProxyReloadState reloadState)
     {
         var pluginType = FindPluginType(assembly, pluginRef.Name);
         if (pluginType is null)
@@ -220,6 +224,9 @@ static class PluginServiceExtensions
         }
 
         var isConfigurable = IsConfigurablePlugin(pluginType, out var configType);
+        var registration = reloadState.AddPlugin(pluginType,
+            pluginRef.ConfigSection is { } section ? configuration.GetSection(section) : null,
+            urlsToWatch);
 
         if (!isConfigurable || configType is null)
         {
@@ -227,6 +234,7 @@ static class PluginServiceExtensions
             {
                 var plugin = (IPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, urlsToWatch) ??
                     throw new InvalidOperationException($"Failed to create instance of plugin type {pluginType}");
+                PluginReloadIdentity.Instances.Add(plugin, registration.Identity);
                 InitializePlugin(plugin, sp);
                 return plugin;
             });
@@ -241,6 +249,7 @@ static class PluginServiceExtensions
         {
             var plugin = (IPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, configSection, urlsToWatch) ??
                 throw new InvalidOperationException($"Failed to create instance of plugin type {pluginType}");
+            PluginReloadIdentity.Instances.Add(plugin, registration.Identity);
             InitializePlugin(plugin, sp);
             return plugin;
         });
