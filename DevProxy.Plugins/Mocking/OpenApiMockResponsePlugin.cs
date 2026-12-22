@@ -176,7 +176,7 @@ public sealed partial class OpenApiMockResponsePlugin(
         }
         if (request.Headers.Any(h => h.Name.Equals("Origin", StringComparison.OrdinalIgnoreCase)))
         {
-            headers.Add(new("Access-Control-Allow-Origin", "*"));
+            ProxyUtils.AddCorsHeaders(request.Headers, headers);
         }
         if (e.SessionData.TryGetValue(nameof(RateLimitingPlugin), out var pluginData) &&
             pluginData is List<MockResponseHeader> rateLimitingHeaders)

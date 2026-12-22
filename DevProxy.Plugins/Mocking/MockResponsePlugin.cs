@@ -452,6 +452,8 @@ public class MockResponsePlugin(
             ProxyUtils.MergeHeaders(headers, [.. matchingResponse.Response.Headers]);
         }
 
+        ProxyUtils.AddCorsHeaders(e.ProxySession.Request.Headers, headers);
+
         // default the content type to application/json unless set in the mock response
         if (!headers.Any(h => h.Name.Equals("content-type", StringComparison.OrdinalIgnoreCase)) &&
             matchingResponse.Response?.Body is not null)

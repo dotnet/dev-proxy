@@ -448,7 +448,7 @@ public sealed class OpenApiValidationPlugin(
 
         if (request.Headers.Any(h => h.Name.Equals("Origin", StringComparison.OrdinalIgnoreCase)))
         {
-            headers.Add(new("Access-Control-Allow-Origin", "*"));
+            ProxyUtils.AddCorsHeaders(request.Headers, headers);
         }
 
         e.ProxySession.Respond(body, statusCode, headers);
