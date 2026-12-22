@@ -10,22 +10,19 @@ Randomly fails requests with errors from a configured file. Works with any API.
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
     {
       "name": "GenericRandomErrorPlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "genericRandomErrorPlugin"
+      "config": {
+        "errorsFile": "errors.json",
+        "rate": 50,
+        "retryAfterInSeconds": 5
+      }
     }
   ],
-  "urlsToWatch": ["https://api.contoso.com/*"],
-  "genericRandomErrorPlugin": {
-    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/genericrandomerrorplugin.schema.json",
-    "errorsFile": "errors.json",
-    "rate": 50,
-    "retryAfterInSeconds": 5
-  }
+  "urlsToWatch": ["https://api.contoso.com/*"]
 }
 ```
 
@@ -105,24 +102,21 @@ Fails Microsoft Graph requests with Graph-specific error responses. Supports bat
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
     {
       "name": "GraphRandomErrorPlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "graphRandomErrorPlugin"
+      "config": {
+        "allowedErrors": [429, 500, 502, 503, 504, 507],
+        "rate": 50
+      }
     }
   ],
   "urlsToWatch": [
     "https://graph.microsoft.com/v1.0/*",
     "https://graph.microsoft.com/beta/*"
-  ],
-  "graphRandomErrorPlugin": {
-    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/graphrandomerrorplugin.schema.json",
-    "allowedErrors": [429, 500, 502, 503, 504, 507],
-    "rate": 50
-  }
+  ]
 }
 ```
 
@@ -130,7 +124,7 @@ To simulate only throttling: `"allowedErrors": [429]`.
 
 ### Multiple APIs with Different Error Configs
 
-Use per-plugin `urlsToWatch` overrides and different `configSection` names:
+Add a separate plugin reference for each API, with its own `urlsToWatch` override and inline `config`:
 
 ```json
 {
@@ -138,20 +132,16 @@ Use per-plugin `urlsToWatch` overrides and different `configSection` names:
     {
       "name": "GenericRandomErrorPlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "errorsContosoApi",
+      "config": { "errorsFile": "errors-contoso.json" },
       "urlsToWatch": ["https://api.contoso.com/*"]
     },
     {
       "name": "GenericRandomErrorPlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "errorsPaymentApi",
+      "config": { "errorsFile": "errors-payment.json", "rate": 30 },
       "urlsToWatch": ["https://payments.example.com/*"]
     }
-  ],
-  "errorsContosoApi": { "errorsFile": "errors-contoso.json" },
-  "errorsPaymentApi": { "errorsFile": "errors-payment.json", "rate": 30 }
+  ]
 }
 ```
 
@@ -163,23 +153,20 @@ Simulates rate-limit behavior with configurable headers, thresholds, and respons
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
     {
       "name": "RateLimitingPlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "rateLimiting"
+      "config": {
+        "costPerRequest": 2,
+        "rateLimit": 120,
+        "resetTimeWindowSeconds": 60,
+        "warningThresholdPercent": 80,
+        "whenLimitExceeded": "Throttle"
+      }
     }
-  ],
-  "rateLimiting": {
-    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/ratelimitingplugin.schema.json",
-    "costPerRequest": 2,
-    "rateLimit": 120,
-    "resetTimeWindowSeconds": 60,
-    "warningThresholdPercent": 80,
-    "whenLimitExceeded": "Throttle"
-  }
+  ]
 }
 ```
 
@@ -201,7 +188,9 @@ Simulates rate-limit behavior with configurable headers, thresholds, and respons
 
 ```json
 {
-  "rateLimiting": {
+  "name": "RateLimitingPlugin",
+  "enabled": true,
+  "config": {
     "headerLimit": "X-RateLimit-Limit",
     "headerRemaining": "X-RateLimit-Remaining",
     "headerReset": "X-RateLimit-Reset",
@@ -243,23 +232,20 @@ Combine `RetryAfterPlugin` + `GraphRandomErrorPlugin` with `allowedErrors: [429]
   "plugins": [
     {
       "name": "RetryAfterPlugin",
-      "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
+      "enabled": true
     },
     {
       "name": "GraphRandomErrorPlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "graphRandomErrorPlugin"
+      "config": {
+        "allowedErrors": [429]
+      }
     }
   ],
   "urlsToWatch": [
     "https://graph.microsoft.com/v1.0/*",
     "https://graph.microsoft.com/beta/*"
-  ],
-  "graphRandomErrorPlugin": {
-    "allowedErrors": [429]
-  }
+  ]
 }
 ```
 
@@ -271,26 +257,23 @@ Adds random delay to responses. Works with both HTTP and STDIO.
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
     {
       "name": "LatencyPlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "latencyPlugin"
+      "config": {
+        "minMs": 200,
+        "maxMs": 10000
+      }
     }
-  ],
-  "latencyPlugin": {
-    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/latencyplugin.schema.json",
-    "minMs": 200,
-    "maxMs": 10000
-  }
+  ]
 }
 ```
 
 ## Failure Rate Tuning
 
-- Config: `"rate": 80` in plugin config or root level
+- Config: `"rate": 80` in the plugin's `config` or root level
 - CLI: `devproxy --failure-rate 80`
 - `0` = all requests pass through
 - `100` = all targeted requests fail
@@ -318,22 +301,24 @@ Pass the emulator URL in an environment variable so the rewrite rule doesn't har
 {
   "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
-    { "name": "RetryAfterPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" },
-    { "name": "RewritePlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "routeToEmulator" },
-    { "name": "RateLimitingPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "rateLimiting" }
+    { "name": "RetryAfterPlugin", "enabled": true },
+    { "name": "RewritePlugin", "enabled": true, "config": { "rewritesFile": "rewrites.json" } },
+    {
+      "name": "RateLimitingPlugin",
+      "enabled": true,
+      "config": {
+        "headerLimit": "X-RateLimit-Limit",
+        "headerRemaining": "X-RateLimit-Remaining",
+        "headerReset": "X-RateLimit-Reset",
+        "resetFormat": "UtcEpochSeconds",
+        "rateLimit": 5,
+        "costPerRequest": 1,
+        "warningThresholdPercent": 0,
+        "whenLimitExceeded": "Throttle"
+      }
+    }
   ],
-  "urlsToWatch": ["https://api.github.com/*"],
-  "routeToEmulator": { "rewritesFile": "rewrites.json" },
-  "rateLimiting": {
-    "headerLimit": "X-RateLimit-Limit",
-    "headerRemaining": "X-RateLimit-Remaining",
-    "headerReset": "X-RateLimit-Reset",
-    "resetFormat": "UtcEpochSeconds",
-    "rateLimit": 5,
-    "costPerRequest": 1,
-    "warningThresholdPercent": 0,
-    "whenLimitExceeded": "Throttle"
-  }
+  "urlsToWatch": ["https://api.github.com/*"]
 }
 ```
 
@@ -363,16 +348,13 @@ A runnable, CI-tested example lives in the Dev Proxy repo at `tests/emulators/gi
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
-    { "name": "LatencyPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "latencyPlugin" },
-    { "name": "RateLimitingPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "rateLimiting" },
-    { "name": "GenericRandomErrorPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "genericRandomErrorPlugin" }
+    { "name": "LatencyPlugin", "enabled": true, "config": { "minMs": 100, "maxMs": 3000 } },
+    { "name": "RateLimitingPlugin", "enabled": true, "config": { "rateLimit": 60, "costPerRequest": 1, "resetTimeWindowSeconds": 60 } },
+    { "name": "GenericRandomErrorPlugin", "enabled": true, "config": { "errorsFile": "errors.json", "rate": 30 } }
   ],
-  "urlsToWatch": ["https://api.contoso.com/*"],
-  "latencyPlugin": { "minMs": 100, "maxMs": 3000 },
-  "rateLimiting": { "rateLimit": 60, "costPerRequest": 1, "resetTimeWindowSeconds": 60 },
-  "genericRandomErrorPlugin": { "errorsFile": "errors.json", "rate": 30 }
+  "urlsToWatch": ["https://api.contoso.com/*"]
 }
 ```
 
@@ -380,15 +362,14 @@ A runnable, CI-tested example lives in the Dev Proxy repo at `tests/emulators/gi
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
-    { "name": "RetryAfterPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" },
-    { "name": "GraphRandomErrorPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "graphRandomErrorPlugin" },
-    { "name": "ExecutionSummaryPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" },
-    { "name": "MarkdownReporter", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" }
+    { "name": "RetryAfterPlugin", "enabled": true },
+    { "name": "GraphRandomErrorPlugin", "enabled": true, "config": { "allowedErrors": [429] } },
+    { "name": "ExecutionSummaryPlugin", "enabled": true },
+    { "name": "MarkdownReporter", "enabled": true }
   ],
   "urlsToWatch": ["https://graph.microsoft.com/v1.0/*", "https://graph.microsoft.com/beta/*"],
-  "graphRandomErrorPlugin": { "allowedErrors": [429] },
   "rate": 80
 }
 ```

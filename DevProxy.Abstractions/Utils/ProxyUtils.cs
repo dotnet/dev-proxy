@@ -11,6 +11,7 @@ using Newtonsoft.Json.Schema;
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Reflection;
 using System.Text.Encodings.Web;
 using System.Runtime.InteropServices;
@@ -361,6 +362,33 @@ public static class ProxyUtils
         return File.Exists(localSchemaPath) ? localSchemaPath : null;
     }
 
+    /// <summary>
+    /// Returns the URL of the configuration schema of a plugin shipped with
+    /// Dev Proxy, or null if the plugin isn't built in or has no schema.
+    /// Plugins that reuse the configuration of the plugin they inherit from
+    /// get the schema of that plugin.
+    /// </summary>
+#pragma warning disable CA1055 // schema URLs are passed around as strings, like in $schema
+    public static string? GetBuiltInPluginSchemaUrl(Type pluginType) =>
+        GetBuiltInPluginSchemaUrl(pluginType, NormalizeVersion(ProductVersion), Path.Combine(AppFolder ?? string.Empty, "schemas"));
+#pragma warning restore CA1055
+
+    internal static string? GetBuiltInPluginSchemaUrl(Type pluginType, string currentVersion, string? localSchemasFolder)
+    {
+        ArgumentNullException.ThrowIfNull(pluginType);
+
+        for (var type = pluginType; type is not null && DocsLinks.IsBuiltInPluginAssembly(type.Assembly); type = type.BaseType)
+        {
+            var schemaUrl = $"https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v{currentVersion}/{type.Name.ToLowerInvariant()}.schema.json";
+            if (GetLocalSchemaPath(schemaUrl, currentVersion, localSchemasFolder) is not null)
+            {
+                return schemaUrl;
+            }
+        }
+
+        return null;
+    }
+
     private static async Task<SchemaValidationResult> ValidateAgainstSchemaAsync(Func<JToken> parseJson, string schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, TimeSpan remoteSchemaFallbackTimeout, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -392,8 +420,8 @@ public static class ProxyUtils
             try
             {
                 logger.LogDebug("Validating JSON");
-                var isValid = token!.IsValid(schema, out IList<string> errorMessages);
-                return new(isValid ? SchemaValidationStatus.Valid : SchemaValidationStatus.Invalid, errorMessages);
+                var isValid = token!.IsValid(schema, out IList<ValidationError> errors);
+                return new(isValid ? SchemaValidationStatus.Valid : SchemaValidationStatus.Invalid, [.. errors.SelectMany(GetErrorMessages)]);
             }
             catch (Exception ex)
             {
@@ -461,7 +489,13 @@ public static class ProxyUtils
         {
             logger.LogDebug("Loading local schema {LocalSchemaPath} for {SchemaUrl}", localSchemaPath, schemaUrl);
             var schemaContents = await File.ReadAllTextAsync(localSchemaPath, cancellationToken);
-            return JSchema.Parse(schemaContents);
+            // referenced schemas must be shipped too, so that the result doesn't depend on the network
+            return await ParseSchemaAsync(schemaUrl, schemaContents, (uri, ct) =>
+            {
+                var referencedSchemaPath = GetLocalSchemaPath(uri.AbsoluteUri, currentVersion, localSchemasFolder) ??
+                    throw new FileNotFoundException($"Referenced schema {uri} isn't available locally");
+                return File.ReadAllTextAsync(referencedSchemaPath, ct);
+            }, cancellationToken);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JSchemaReaderException or Newtonsoft.Json.JsonReaderException)
         {
@@ -538,9 +572,69 @@ public static class ProxyUtils
         var schemaContents = await httpClient.GetStringAsync(schemaUrl, cancellationToken);
 
         logger.LogDebug("Parsing schema");
-        var schema = JSchema.Parse(schemaContents);
+        var schema = await ParseSchemaAsync(schemaUrl, schemaContents, httpClient.GetStringAsync, cancellationToken);
         return _schemaCache.GetOrAdd(schemaUrl, schema);
     }
+
+    /// <summary>
+    /// Parses a schema and the schemas it references by URL, such as the
+    /// plugin schemas that the config schema references for inline plugin
+    /// configuration. References are resolved relative to <paramref name="schemaUrl"/>.
+    /// </summary>
+    private static async Task<JSchema> ParseSchemaAsync(string schemaUrl, string schemaContents, Func<Uri, CancellationToken, Task<string>> loadReferencedSchemaAsync, CancellationToken cancellationToken)
+    {
+        if (!Uri.TryCreate(schemaUrl, UriKind.Absolute, out var baseUri))
+        {
+            return JSchema.Parse(schemaContents);
+        }
+
+        var resolver = new JSchemaPreloadedResolver();
+        var loaded = new HashSet<string>(StringComparer.Ordinal) { GetUriWithoutFragment(baseUri).AbsoluteUri };
+        var pending = new Queue<(Uri BaseUri, string Contents)>([(baseUri, schemaContents)]);
+        while (pending.TryDequeue(out var schema))
+        {
+            foreach (var reference in GetExternalSchemaReferences(schema.Contents))
+            {
+                if (!Uri.TryCreate(schema.BaseUri, reference, out var referenceUri))
+                {
+                    continue;
+                }
+
+                referenceUri = GetUriWithoutFragment(referenceUri);
+                if (!loaded.Add(referenceUri.AbsoluteUri))
+                {
+                    continue;
+                }
+
+                var contents = await loadReferencedSchemaAsync(referenceUri, cancellationToken);
+                resolver.Add(referenceUri, contents);
+                pending.Enqueue((referenceUri, contents));
+            }
+        }
+
+        return JSchema.Parse(schemaContents, new JSchemaReaderSettings { Resolver = resolver, BaseUri = baseUri });
+    }
+
+    // Errors in subschemas that must all match, like the plugin schemas that the
+    // config schema applies to inline plugin config, are reported as a single
+    // error without details, so report the underlying errors instead
+    private static IEnumerable<string> GetErrorMessages(ValidationError error) =>
+        error.ErrorType is (ErrorType.AllOf or ErrorType.Then or ErrorType.Else or ErrorType.Ref) && error.ChildErrors.Count > 0
+            ? error.ChildErrors.SelectMany(GetErrorMessages)
+            : [error.LineNumber > 0
+                ? string.Format(CultureInfo.InvariantCulture, "{0} Path '{1}', line {2}, position {3}.", error.Message, error.Path, error.LineNumber, error.LinePosition)
+                : string.Format(CultureInfo.InvariantCulture, "{0} Path '{1}'.", error.Message, error.Path)];
+
+    private static IEnumerable<string> GetExternalSchemaReferences(string schemaContents) =>
+        (JToken.Parse(schemaContents) is JContainer container ? container.DescendantsAndSelf() : [])
+            .OfType<JProperty>()
+            .Where(p => p.Name == "$ref" && p.Value.Type == JTokenType.String)
+            .Select(p => p.Value.Value<string>()!)
+            .Where(r => r.Length > 0 && r[0] != '#')
+            .Distinct(StringComparer.Ordinal);
+
+    private static Uri GetUriWithoutFragment(Uri uri) =>
+        new UriBuilder(uri) { Fragment = string.Empty }.Uri;
 
     /// <summary>
     /// Reads the value of the top-level <c>$schema</c> property from UTF-8 JSON without

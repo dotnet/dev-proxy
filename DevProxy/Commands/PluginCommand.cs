@@ -26,7 +26,7 @@ sealed class PluginInfo
 
 sealed class PluginCommand : Command
 {
-    internal const string DefaultPluginPath = "~appFolder/plugins/DevProxy.Plugins.dll";
+    internal const string DefaultPluginPath = PluginReference.BuiltInPluginsPath;
 
     public PluginCommand(ILogger<PluginCommand> logger) : base("plugin", "Manage Dev Proxy plugins")
     {
@@ -184,8 +184,15 @@ sealed class PluginCommand : Command
             logger.LogInformation("  {Name}{ConfigurationHint}", plugin.Name, plugin.IsConfigurable ? " (configurable)" : "");
         }
         logger.LogInformation("");
-        logger.LogInformation("To use a plugin, add it to the plugins array in your config with \"name\": \"<plugin name>\" and \"pluginPath\": {PluginPath}.",
-            JsonSerializer.Serialize(pluginPath, ProxyUtils.JsonSerializerOptions));
+        if (string.Equals(pluginPath, DefaultPluginPath, StringComparison.Ordinal))
+        {
+            logger.LogInformation("To use a plugin, add it to the plugins array in your config with \"name\": \"<plugin name>\". Put the settings of a configurable plugin in its \"config\" property.");
+        }
+        else
+        {
+            logger.LogInformation("To use a plugin, add it to the plugins array in your config with \"name\": \"<plugin name>\" and \"pluginPath\": {PluginPath}. Put the settings of a configurable plugin in its \"config\" property.",
+                JsonSerializer.Serialize(pluginPath, ProxyUtils.JsonSerializerOptions));
+        }
     }
 
     internal static IReadOnlyList<PluginInfo> GetPlugins(string assemblyPath, string pluginPath)

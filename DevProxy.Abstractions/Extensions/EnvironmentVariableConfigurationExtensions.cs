@@ -171,7 +171,13 @@ public static class ConfigurationPlaceholderResolver
                 e.Key.EndsWith(nameSuffix, StringComparison.OrdinalIgnoreCase) &&
                 e.Key.Count(c => c == ':') == 2 &&
                 string.Equals(resolve(e.Value), rewritePluginName, StringComparison.Ordinal))
-            .Select(e => data.TryGetValue($"{e.Key[..^nameSuffix.Length]}:configSection", out var section) ? resolve(section) : null)
+            .SelectMany(e =>
+            {
+                var pluginPath = e.Key[..^nameSuffix.Length];
+                // rules can be inline in the plugin reference or in a separate section
+                var section = data.TryGetValue($"{pluginPath}:configSection", out var configSection) ? resolve(configSection) : null;
+                return new[] { $"{pluginPath}:config", section };
+            })
             .Where(section => !string.IsNullOrEmpty(section))
             .Select(section => $"{section}:rewrites:")];
     }

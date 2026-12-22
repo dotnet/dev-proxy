@@ -135,6 +135,40 @@ namespace DevProxy.Tests
             Assert.Contains(services, d => d.ServiceType == typeof(IPlugin));
         }
 
+        [Fact]
+        public void AddPlugins_InlineConfig_PassesConfigToPlugin()
+        {
+            var services = AddPlugins($$"""
+                {
+                  "plugins": [ { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": { "minMs": 10 } } ],
+                  "urlsToWatch": ["https://api.example.com/*"]
+                }
+                """);
+
+            using var provider = services
+                .AddSingleton<IProxyConfiguration>(new FakeProxyConfiguration())
+                .AddSingleton<HttpClient>()
+                .BuildServiceProvider();
+            var plugin = Assert.Single(provider.GetServices<IPlugin>());
+            var section = Assert.IsAssignableFrom<IConfigurationSection>(plugin.GetType().GetProperty("ConfigurationSection")!.GetValue(plugin));
+            Assert.Equal("plugins:0:config", section.Path);
+            Assert.Equal("10", section["minMs"]);
+        }
+
+        [Fact]
+        public void AddPlugins_ConfigAndConfigSection_DoesNotRegisterPlugin()
+        {
+            var services = AddPlugins($$"""
+                {
+                  "plugins": [ { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": { "minMs": 10 }, "configSection": "latency" } ],
+                  "urlsToWatch": ["https://api.example.com/*"],
+                  "latency": { "minMs": 20 }
+                }
+                """);
+
+            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IPlugin));
+        }
+
         // Copied without its deps.json so that, like in Dev Proxy, shared
         // assemblies resolve from the default context.
         private static readonly string RealPluginPath = JsonSerializer.Serialize(CopyPluginAssembly());

@@ -6,32 +6,28 @@ Dev Proxy uses a plugin-based architecture configured through a JSON configurati
 
 Store all Dev Proxy files in a `.devproxy` folder in the workspace. The configuration file is named `devproxyrc.json` (or `devproxyrc.jsonc` for comments).
 
-A configuration file follows a specific property order: `$schema`, then `plugins` array, then `urlsToWatch`, then plugin config sections, then general settings.
+A configuration file follows a specific property order: `$schema`, then `plugins` array, then `urlsToWatch`, then shared plugin config sections, then general settings.
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
     {
       "name": "RetryAfterPlugin",
-      "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
+      "enabled": true
     },
     {
       "name": "GenericRandomErrorPlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "genericRandomErrorPlugin"
+      "config": {
+        "errorsFile": "devproxy-errors.json",
+        "rate": 50
+      }
     }
   ],
   "urlsToWatch": [
     "https://jsonplaceholder.typicode.com/*"
   ],
-  "genericRandomErrorPlugin": {
-    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/genericrandomerrorplugin.schema.json",
-    "errorsFile": "devproxy-errors.json",
-    "rate": 50
-  },
   "logLevel": "information"
 }
 ```
@@ -40,9 +36,11 @@ A configuration file follows a specific property order: `$schema`, then `plugins
 
 - Store Dev Proxy files in a `.devproxy` folder in the workspace root.
 - The schema version must match the installed Dev Proxy version. If the project already has Dev Proxy files, use the same version for compatibility.
-- Include `$schema` in both the root config and each plugin config section for validation.
-- The `pluginPath` is always `~appFolder/plugins/DevProxy.Plugins.dll` — `~appFolder` resolves to the Dev Proxy installation directory.
-- The `configSection` value can be any string. Use different, descriptive names for multiple instances of the same plugin.
+- Include `$schema` in the root config. It validates inline plugin `config` for built-in plugins.
+- Built-in plugins don't need `pluginPath`. Set `pluginPath` only for custom plugins.
+- Put plugin settings inline in the plugin's `config` property. For multiple instances of the same plugin, add separate plugin references, each with its own `config`.
+- Use a root-level section referenced with `configSection` only for settings that multiple plugins share (for example, one `mocksPlugin` section used by both `MockResponsePlugin` and `GraphMockResponsePlugin`). Include `$schema` in that section. Never set both `config` and `configSection` on one plugin.
+- Inline `config` and optional `pluginPath` need Dev Proxy v4.2.0 or later. For older versions, set `"pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"` and move settings to a root-level section referenced with `configSection`, with `$schema` URLs matching the installed version.
 - File paths in Dev Proxy configuration files are relative to the file where they are defined, unless they start with `~/` (or `~\` on Windows), which expands to the user's home directory.
 - Configuration hot-reloads on file save (v2.1.0+) — no restart needed. Works for both the main config and plugin-specific files.
 
@@ -65,7 +63,7 @@ Reference environment variables in config files and plugin data files (mocks, CR
 - Use `$${VAR_NAME}` for a literal `${VAR_NAME}`.
 - Placeholders resolve in string values only (not property names). Config values like ports can use a string placeholder (`"port": "${PORT}"`); data files need the value's expected type.
 - `${...}` placeholders resolve once at load; `@`-tokens such as `@dynamic` and `@request.body.*` resolve per request.
-- Exception: RewritePlugin rewrite rules (in rewrites files or inline in the plugin config section) don't resolve placeholders at load because `${name}` in `out.url` refers to regex capture groups. Use `${env:VAR_NAME}`, which RewritePlugin resolves per request.
+- Exception: RewritePlugin rewrite rules (in rewrites files or inline in the plugin `config`) don't resolve placeholders at load because `${name}` in `out.url` refers to regex capture groups. Use `${env:VAR_NAME}`, which RewritePlugin resolves per request.
 - Deprecated: `@VAR_NAME` in Azure API Center plugin settings and `{VAR_NAME}` in OpenAPI specs used by MinimalPermissions plugins still work but log a warning. Use `${VAR_NAME}` instead.
 
 ## Plugin Architecture
@@ -104,10 +102,10 @@ Example:
 ```json
 {
   "plugins": [
-    { "name": "RetryAfterPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" },
-    { "name": "GraphRandomErrorPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "graphRandomErrorPlugin" },
-    { "name": "ExecutionSummaryPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" },
-    { "name": "MarkdownReporter", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" }
+    { "name": "RetryAfterPlugin", "enabled": true },
+    { "name": "GraphRandomErrorPlugin", "enabled": true },
+    { "name": "ExecutionSummaryPlugin", "enabled": true },
+    { "name": "MarkdownReporter", "enabled": true }
   ]
 }
 ```
@@ -138,8 +136,9 @@ Plugin-specific override:
 {
   "name": "GenericRandomErrorPlugin",
   "enabled": true,
-  "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-  "configSection": "errorsContosoApi",
+  "config": {
+    "errorsFile": "errors-contoso.json"
+  },
   "urlsToWatch": ["https://api.contoso.com/*"]
 }
 ```

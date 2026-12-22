@@ -21,21 +21,18 @@ The most common mocking plugin. Returns predefined responses matched by URL, HTT
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
     {
       "name": "MockResponsePlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "mocksPlugin"
+      "config": {
+        "mocksFile": "mocks.json",
+        "blockUnmockedRequests": false
+      }
     }
   ],
-  "urlsToWatch": ["https://api.contoso.com/*"],
-  "mocksPlugin": {
-    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/mockresponseplugin.schema.json",
-    "mocksFile": "mocks.json",
-    "blockUnmockedRequests": false
-  }
+  "urlsToWatch": ["https://api.contoso.com/*"]
 }
 ```
 
@@ -175,19 +172,16 @@ Creates a fully functional CRUD API backed by an in-memory JSON data store. Supp
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
     {
       "name": "CrudApiPlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "customersApi"
+      "config": {
+        "apiFile": "customers-api.json"
+      }
     }
-  ],
-  "customersApi": {
-    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/crudapiplugin.schema.json",
-    "apiFile": "customers-api.json"
-  }
+  ]
 }
 ```
 
@@ -345,20 +339,17 @@ Mocks STDIO communication for MCP servers and STDIO-based apps. Use with `devpro
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
     {
       "name": "MockStdioResponsePlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "mockStdioResponsePlugin"
+      "config": {
+        "mocksFile": "stdio-mocks.json",
+        "blockUnmockedRequests": false
+      }
     }
-  ],
-  "mockStdioResponsePlugin": {
-    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/mockstdioresponseplugin.schema.json",
-    "mocksFile": "stdio-mocks.json",
-    "blockUnmockedRequests": false
-  }
+  ]
 }
 ```
 
@@ -410,26 +401,23 @@ Simulates API authentication. Place **before** `MockResponsePlugin` or `CrudApiP
     {
       "name": "AuthPlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "auth"
+      "config": {
+        "type": "apiKey",
+        "apiKey": {
+          "parameters": [
+            { "in": "header", "name": "x-api-key" },
+            { "in": "query", "name": "code" }
+          ],
+          "allowedKeys": ["my-secret-key"]
+        }
+      }
     },
     {
       "name": "MockResponsePlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "mocks"
+      "config": { "mocksFile": "mocks.json" }
     }
-  ],
-  "auth": {
-    "type": "apiKey",
-    "apiKey": {
-      "parameters": [
-        { "in": "header", "name": "x-api-key" },
-        { "in": "query", "name": "code" }
-      ],
-      "allowedKeys": ["my-secret-key"]
-    }
-  }
+  ]
 }
 ```
 
@@ -439,7 +427,9 @@ Parameter locations: `header`, `query`, `cookie`. Multiple parameters checked â€
 
 ```json
 {
-  "auth": {
+  "name": "AuthPlugin",
+  "enabled": true,
+  "config": {
     "type": "oauth2",
     "oauth2": {
       "metadataUrl": "https://login.microsoftonline.com/organizations/v2.0/.well-known/openid-configuration",
@@ -473,20 +463,18 @@ Add all provider endpoints to `urlsToWatch`; the plugin warns about endpoints it
     {
       "name": "OAuthProviderMockPlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "oauthProvider"
+      "config": {
+        "issuer": "https://login.contoso.com",
+        "audience": "api://contoso-api",
+        "claims": { "roles": "admin" },
+        "users": [
+          { "sub": "alice", "name": "Alice", "email": "alice@contoso.com" },
+          { "sub": "bob", "name": "Bob", "email": "bob@contoso.com" }
+        ]
+      }
     }
   ],
-  "urlsToWatch": ["https://login.contoso.com/*"],
-  "oauthProvider": {
-    "issuer": "https://login.contoso.com",
-    "audience": "api://contoso-api",
-    "claims": { "roles": "admin" },
-    "users": [
-      { "sub": "alice", "name": "Alice", "email": "alice@contoso.com" },
-      { "sub": "bob", "name": "Bob", "email": "bob@contoso.com" }
-    ]
-  }
+  "urlsToWatch": ["https://login.contoso.com/*"]
 }
 ```
 
@@ -508,16 +496,22 @@ Example with the Auth0 preset:
 
 ```json
 {
-  "urlsToWatch": ["https://contoso.auth0.com/*"],
-  "oauthProvider": {
-    "preset": "auth0",
-    "issuer": "https://contoso.auth0.com/",
-    "audience": "https://api.contoso.com",
-    "clients": [
-      { "clientId": "spa-client", "redirectUris": ["http://localhost:3000/callback"] },
-      { "clientId": "daemon", "clientSecret": "daemon-secret" }
-    ]
-  }
+  "plugins": [
+    {
+      "name": "OAuthProviderMockPlugin",
+      "enabled": true,
+      "config": {
+        "preset": "auth0",
+        "issuer": "https://contoso.auth0.com/",
+        "audience": "https://api.contoso.com",
+        "clients": [
+          { "clientId": "spa-client", "redirectUris": ["http://localhost:3000/callback"] },
+          { "clientId": "daemon", "clientSecret": "daemon-secret" }
+        ]
+      }
+    }
+  ],
+  "urlsToWatch": ["https://contoso.auth0.com/*"]
 }
 ```
 
@@ -545,21 +539,23 @@ Place `OAuthProviderMockPlugin` **before** `AuthPlugin` and set `metadataUrl` to
 ```json
 {
   "plugins": [
-    { "name": "OAuthProviderMockPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "oauthProvider" },
-    { "name": "AuthPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "auth" },
-    { "name": "MockResponsePlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "mocks" }
+    { "name": "OAuthProviderMockPlugin", "enabled": true, "config": { "issuer": "https://login.contoso.com", "audience": "api://contoso-api" } },
+    {
+      "name": "AuthPlugin",
+      "enabled": true,
+      "config": {
+        "type": "oauth2",
+        "oauth2": {
+          "metadataUrl": "https://login.contoso.com/.well-known/openid-configuration",
+          "issuer": "https://login.contoso.com",
+          "allowedAudiences": ["api://contoso-api"],
+          "validateLifetime": true
+        }
+      }
+    },
+    { "name": "MockResponsePlugin", "enabled": true, "config": { "mocksFile": "mocks.json" } }
   ],
-  "urlsToWatch": ["https://login.contoso.com/*", "https://api.contoso.com/*"],
-  "oauthProvider": { "issuer": "https://login.contoso.com", "audience": "api://contoso-api" },
-  "auth": {
-    "type": "oauth2",
-    "oauth2": {
-      "metadataUrl": "https://login.contoso.com/.well-known/openid-configuration",
-      "issuer": "https://login.contoso.com",
-      "allowedAudiences": ["api://contoso-api"],
-      "validateLifetime": true
-    }
-  }
+  "urlsToWatch": ["https://login.contoso.com/*", "https://api.contoso.com/*"]
 }
 ```
 
@@ -582,12 +578,10 @@ Same config as `MockResponsePlugin` but adds Microsoft Graph batch request suppo
     {
       "name": "GraphMockResponsePlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "graphMocks"
+      "config": { "mocksFile": "graph-mocks.json" }
     }
   ],
-  "urlsToWatch": ["https://graph.microsoft.com/v1.0/*", "https://graph.microsoft.com/beta/*"],
-  "graphMocks": { "mocksFile": "graph-mocks.json" }
+  "urlsToWatch": ["https://graph.microsoft.com/v1.0/*", "https://graph.microsoft.com/beta/*"]
 }
 ```
 
@@ -598,10 +592,9 @@ Same config as `MockResponsePlugin` but adds Microsoft Graph batch request suppo
 ```json
 {
   "plugins": [
-    { "name": "LatencyPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "latency" },
-    { "name": "MockResponsePlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "mocks" }
-  ],
-  "latency": { "minMs": 200, "maxMs": 2000 }
+    { "name": "LatencyPlugin", "enabled": true, "config": { "minMs": 200, "maxMs": 2000 } },
+    { "name": "MockResponsePlugin", "enabled": true, "config": { "mocksFile": "mocks.json" } }
+  ]
 }
 ```
 
@@ -612,8 +605,15 @@ Place `AuthPlugin` before `MockResponsePlugin`:
 ```json
 {
   "plugins": [
-    { "name": "AuthPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "auth" },
-    { "name": "MockResponsePlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "mocks" }
+    {
+      "name": "AuthPlugin",
+      "enabled": true,
+      "config": {
+        "type": "apiKey",
+        "apiKey": { "parameters": [{ "in": "header", "name": "x-api-key" }], "allowedKeys": ["my-secret-key"] }
+      }
+    },
+    { "name": "MockResponsePlugin", "enabled": true, "config": { "mocksFile": "mocks.json" } }
   ]
 }
 ```
@@ -623,12 +623,10 @@ Place `AuthPlugin` before `MockResponsePlugin`:
 ```json
 {
   "plugins": [
-    { "name": "LatencyPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "latency" },
-    { "name": "DevToolsPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" },
-    { "name": "MockStdioResponsePlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "stdioMocks" }
-  ],
-  "latency": { "minMs": 100, "maxMs": 500 },
-  "stdioMocks": { "mocksFile": "stdio-mocks.json" }
+    { "name": "LatencyPlugin", "enabled": true, "config": { "minMs": 100, "maxMs": 500 } },
+    { "name": "DevToolsPlugin", "enabled": true },
+    { "name": "MockStdioResponsePlugin", "enabled": true, "config": { "mocksFile": "stdio-mocks.json" } }
+  ]
 }
 ```
 

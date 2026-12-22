@@ -152,6 +152,108 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
+    public async Task AcceptsInlinePluginConfig()
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": { "$schema": "{{SectionSchemaUrl}}", "rate": 1 } }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+        // the test schema's version doesn't match Dev Proxy's
+        Assert.Equal(["plugins[0].config.$schema"], GetPaths(result, "warnings").Where(p => p.StartsWith("plugins", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task ValidatesInlineConfigOfBuiltInPluginWithoutSchema()
+    {
+        var result = await ValidateAsync($$"""
+            {
+              "plugins": [
+                { "name": "GenericRandomErrorPlugin", "pluginPath": {{RealPluginPath}}, "config": { "errorsFile": "errors.json", "rate": "high" } }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        Assert.Contains("plugins[0].config", GetPaths(result, "errors"));
+    }
+
+    [Fact]
+    public async Task ValidatesInlineConfigOfBuiltInPluginWithConfigSchema()
+    {
+        var schemaUrl = $"https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v{ProxyUtils.NormalizeVersion(ProxyUtils.ProductVersion)}/rc.schema.json";
+        var result = await ValidateAsync($$"""
+            {
+              "$schema": "{{schemaUrl}}",
+              "plugins": [
+                { "name": "GenericRandomErrorPlugin", "config": { "errorsFile": "errors.json", "rate": "high" } }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        var errors = GetMessages(result, "errors");
+        Assert.Contains(errors, e => e.Path == "schema" && e.Message.Contains("plugins[0].config.rate", StringComparison.Ordinal));
+        Assert.DoesNotContain(errors, e => e.Path == "plugins[0].config");
+    }
+
+    [Fact]
+    public async Task ReportsInvalidInlinePluginConfig()
+    {
+        var result = await ValidateAsync($$"""
+            {
+              "plugins": [
+                { "name": "Plugin", "pluginPath": "plugin.dll", "config": { "$schema": "{{SectionSchemaUrl}}", "rate": "high" } }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        Assert.Contains("plugins[0].config", GetPaths(result, "errors"));
+    }
+
+    [Fact]
+    public async Task ReportsPluginWithBothConfigAndConfigSection()
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": {}, "configSection": "mySection" }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"],
+              "mySection": {}
+            }
+            """);
+
+        Assert.Equal(2, exitCode);
+        var error = Assert.Single(GetMessages(result, "errors"));
+        Assert.Equal("plugins[0]", error.Path);
+        Assert.Contains("'config' and 'configSection'", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task UsesBuiltInPluginsAssemblyWhenPluginPathIsOmitted()
+    {
+        var result = await ValidateAsync("""
+            {
+              "plugins": [ { "name": "LatencyPlugin" } ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        // the tests don't ship the built-in plugins assembly
+        var error = Assert.Single(GetMessages(result, "errors"));
+        Assert.Equal("plugins[0].pluginPath", error.Path);
+        Assert.EndsWith($"plugins{Path.DirectorySeparatorChar}DevProxy.Plugins.dll' not found", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ResolvesConfigSectionWithColonInPropertyName()
     {
         var result = await ValidateAsync($$"""
@@ -589,6 +691,20 @@ public sealed class ConfigValidateTests : IDisposable
 
         Assert.Equal(2, exitCode);
         Assert.Equal([expectedPath], GetPaths(result, "errors"));
+    }
+
+    [Fact]
+    public async Task ReportsMissingDefaultInputFileOfInlinePluginConfig()
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
+            {
+              "plugins": [{ "name": "MockResponsePlugin", "pluginPath": {{RealPluginPath}}, "config": {} }],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """, portable: true);
+
+        Assert.Equal(2, exitCode);
+        Assert.Contains("plugins[0].config.mocksFile", GetPaths(result, "errors"));
     }
 
     [Theory]

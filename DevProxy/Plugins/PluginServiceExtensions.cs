@@ -24,8 +24,6 @@ static class PluginServiceExtensions
     private static readonly Dictionary<string, PluginLoadContext> _pluginLoadContexts = [];
     private static readonly Lock _pluginLoadContextsLock = new();
 
-    private const string BuiltInPluginsPath = "~appFolder/plugins/DevProxy.Plugins.dll";
-
     public static IServiceCollection AddPlugins(
         this IServiceCollection services,
         IConfiguration configuration,
@@ -62,16 +60,8 @@ static class PluginServiceExtensions
                 pluginReferences.Clear();
             }
 
-            pluginReferences.Add(new()
-            {
-                Name = "UrlDiscoveryPlugin",
-                PluginPath = BuiltInPluginsPath
-            });
-            pluginReferences.Add(new()
-            {
-                Name = "PlainTextReporter",
-                PluginPath = BuiltInPluginsPath
-            });
+            pluginReferences.Add(new() { Name = "UrlDiscoveryPlugin" });
+            pluginReferences.Add(new() { Name = "PlainTextReporter" });
 
             globallyWatchedUrls.Clear();
             globallyWatchedUrls.Add(ConvertToRegex("https://*/*"));
@@ -105,8 +95,25 @@ static class PluginServiceExtensions
                 continue;
             }
 
+            // in discovery mode, plugin references don't come from the config file
+            var hasInlineConfig = !options.Discover && PluginReference.HasInlineConfig(configuration, pluginIndex);
+            if (hasInlineConfig && !string.IsNullOrEmpty(pluginRef.ConfigSection))
+            {
+                logger.LogError("Plugin {PluginName} has both config and configSection. Remove one of them to load the plugin.", pluginRef.Name);
+                continue;
+            }
+
+            var configPath = hasInlineConfig ? PluginReference.GetInlineConfigPath(pluginIndex) : pluginRef.ConfigSection;
+            if (!hasInlineConfig && !string.IsNullOrEmpty(configPath) &&
+                DevProxyCommand.IsProxyCommand &&
+                !PluginReference.SectionExists(configuration, configPath))
+            {
+                logger.LogWarning("Config section {ConfigSection} for plugin {PluginName} not found. The plugin will use its default configuration.", configPath, pluginRef.Name);
+            }
+
             // Load Handler Assembly if enabled
-            var pluginLocation = Path.GetFullPath(Path.Combine(configFileDirectory, ProxyUtils.ReplacePathTokens(pluginRef.PluginPath.Replace('\\', Path.DirectorySeparatorChar))));
+            var pluginPath = PluginReference.GetPluginPath(pluginRef.PluginPath);
+            var pluginLocation = Path.GetFullPath(Path.Combine(configFileDirectory, ProxyUtils.ReplacePathTokens(pluginPath.Replace('\\', Path.DirectorySeparatorChar))));
 
             logger.LogDebug("Loading plugin {PluginName} from: {PluginLocation}", pluginRef.Name, pluginLocation);
             Assembly assembly;
@@ -142,13 +149,14 @@ static class PluginServiceExtensions
             {
                 RegisterPlugin(
                     pluginRef,
+                    configPath,
                     (pluginUrls != null && pluginUrls.Count > 0) ? pluginUrls : defaultUrlsToWatch,
                     assembly,
                     configuration,
                     services,
                     logger,
                     options.IsStdioMode);
-                var pluginConfiguration = pluginRef.ConfigSection is null ? null : configuration.GetSection(pluginRef.ConfigSection);
+                var pluginConfiguration = string.IsNullOrEmpty(configPath) ? null : configuration.GetSection(configPath);
                 enabledPlugins.Add(new(pluginIndex, pluginRef.Name, FindPluginType(assembly, pluginRef.Name), pluginConfiguration));
             }
             catch (Exception ex)
@@ -182,13 +190,14 @@ static class PluginServiceExtensions
 
     private static bool IsBuiltInPluginsPath(string pluginLocation)
     {
-        var builtInPluginsLocation = Path.GetFullPath(ProxyUtils.ReplacePathTokens(BuiltInPluginsPath.Replace('/', Path.DirectorySeparatorChar)));
+        var builtInPluginsLocation = Path.GetFullPath(ProxyUtils.ReplacePathTokens(PluginReference.BuiltInPluginsPath.Replace('/', Path.DirectorySeparatorChar)));
         var comparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
         return string.Equals(pluginLocation, builtInPluginsLocation, comparison);
     }
 
     private static void RegisterPlugin(
         PluginReference pluginRef,
+        string? configPath,
         HashSet<UrlToWatch> urlsToWatch,
         Assembly assembly,
         IConfiguration configuration,
@@ -235,7 +244,7 @@ static class PluginServiceExtensions
         }
 
         // if no section specified, use guid to create an empty section
-        var configSection = configuration.GetSection(pluginRef.ConfigSection ?? Guid.NewGuid().ToString());
+        var configSection = configuration.GetSection(string.IsNullOrEmpty(configPath) ? Guid.NewGuid().ToString() : configPath);
 
         _ = services.AddSingleton(typeof(IPlugin), sp =>
         {

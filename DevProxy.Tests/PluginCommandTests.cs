@@ -110,6 +110,17 @@ public class PluginCommandTests
         Assert.Contains(@"""pluginPath"": ""C:\\plugins\\MyPlugins.dll""", logger.Text, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void WritePlugins_TextOutput_OmitsPluginPathForBuiltInPlugins()
+    {
+        var logger = new RecordingLogger();
+
+        PluginCommand.WritePlugins(GetTestPlugins(), "/full/DevProxy.Plugins.dll", PluginCommand.DefaultPluginPath, OutputFormat.Text, logger);
+
+        Assert.DoesNotContain("pluginPath", logger.Text, StringComparison.Ordinal);
+        Assert.Contains("\"config\"", logger.Text, StringComparison.Ordinal);
+    }
+
     private sealed class RecordingLogger : ILogger
     {
         public List<LogEntry<string>> Entries { get; } = [];

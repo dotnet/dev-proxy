@@ -202,13 +202,18 @@ public abstract class BasePlugin<TConfiguration>(
         try
         {
             var schemaUrl = ConfigurationSection.GetValue<string>("$schema");
+            // inline config doesn't need $schema, because the plugin reference identifies the plugin
+            if (string.IsNullOrWhiteSpace(schemaUrl) && IsInlinePluginConfiguration(ConfigurationSection.Path))
+            {
+                schemaUrl = ProxyUtils.GetBuiltInPluginSchemaUrl(GetType());
+            }
             if (string.IsNullOrWhiteSpace(schemaUrl))
             {
                 Logger.LogDebug("No schema URL found in configuration file");
                 return (true, []);
             }
 
-            var configSectionName = ConfigurationSection.Key;
+            var configSectionName = ConfigurationSection.Path;
             var cacheKey = SchemaValidationCache.CreateKey(ProxyConfiguration.ConfigFile, schemaUrl, configSectionName);
             // read before the contents so that a change while validating isn't missed
             var fileVersion = SchemaValidationCache.GetFileVersion(ProxyConfiguration.ConfigFile);
@@ -220,11 +225,15 @@ public abstract class BasePlugin<TConfiguration>(
             }
 
             var configFile = await File.ReadAllTextAsync(ProxyConfiguration.ConfigFile, cancellationToken);
+            if (ProxyYaml.IsYamlFile(ProxyConfiguration.ConfigFile))
+            {
+                configFile = ProxyYaml.ConvertYamlToJson(configFile);
+            }
 
             using var document = JsonDocument.Parse(configFile, ProxyUtils.JsonDocumentOptions);
             var root = document.RootElement;
 
-            if (!root.TryGetProperty(configSectionName, out var configSection))
+            if (!root.TryGetConfigurationSection(configSectionName, out var configSection))
             {
                 Logger.LogError("Configuration section {SectionName} not found in configuration file", configSectionName);
                 return (false, [string.Format(CultureInfo.InvariantCulture, "Configuration section {0} not found in configuration file", configSectionName)]);
@@ -249,5 +258,15 @@ public abstract class BasePlugin<TConfiguration>(
         {
             return (false, [ex.Message]);
         }
+    }
+
+    // plugins:<index>:config
+    private static bool IsInlinePluginConfiguration(string path)
+    {
+        var segments = path.Split(ConfigurationPath.KeyDelimiter);
+        return segments.Length == 3 &&
+            string.Equals(segments[0], "plugins", StringComparison.OrdinalIgnoreCase) &&
+            int.TryParse(segments[1], NumberStyles.None, CultureInfo.InvariantCulture, out _) &&
+            string.Equals(segments[2], "config", StringComparison.OrdinalIgnoreCase);
     }
 }

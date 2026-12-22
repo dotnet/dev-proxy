@@ -90,6 +90,39 @@ public sealed class BasePluginSchemaValidationTests : IDisposable
         Assert.Equal(0, ValidationCount(valid));
     }
 
+    [Fact]
+    public async Task InitializeAsync_InlineConfig_ValidatesConfigInPluginReference()
+    {
+        var configFile = await WriteConfigAsync("""
+            {
+              "plugins": [ { "name": "TestPlugin", "config": { "$schema": "{schema}", "name": "toolong" } } ]
+            }
+            """);
+
+        var logger = await InitializeAsync(configFile, "plugins:0:config");
+
+        Assert.Equal(1, ValidationCount(logger));
+        Assert.Contains(logger.Messages, m => m.LogLevel == LogLevel.Error && m.Message.Contains("validation failed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task InitializeAsync_InlineConfigInYaml_ValidatesConfigInPluginReference()
+    {
+        var configFile = Path.Combine(_folder, "devproxyrc.yaml");
+        await File.WriteAllTextAsync(configFile, $"""
+            plugins:
+              - name: TestPlugin
+                config:
+                  $schema: {_schemaUrl}
+                  name: toolong
+            """);
+
+        var logger = await InitializeAsync(configFile, "plugins:0:config");
+
+        Assert.Equal(1, ValidationCount(logger));
+        Assert.Contains(logger.Messages, m => m.LogLevel == LogLevel.Error && m.Message.Contains("toolong", StringComparison.Ordinal));
+    }
+
     private static int ValidationCount(RecordingLogger logger) =>
         logger.Messages.Count(m => m.Message.StartsWith("Validating JSON against schema", StringComparison.Ordinal));
 
@@ -102,7 +135,7 @@ public sealed class BasePluginSchemaValidationTests : IDisposable
 
     private static async Task<RecordingLogger> InitializeAsync(string configFile, string sectionName)
     {
-        var configurationSection = new ConfigurationBuilder().AddJsonFile(configFile).Build().GetSection(sectionName);
+        var configurationSection = new ConfigurationBuilder().AddConfigFile(configFile).Build().GetSection(sectionName);
         var proxyConfiguration = new FakeProxyConfiguration { ConfigFile = configFile, ValidateSchemas = true };
         var logger = new RecordingLogger();
         using var handler = new FakeHttpMessageHandler(_ => new(HttpStatusCode.OK) { Content = new StringContent(Schema) });

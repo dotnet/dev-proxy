@@ -1,7 +1,7 @@
 ---
 name: dev-proxy
 metadata:
-  version: 1.3.0
+  version: 1.4.0
 description: "Simulate API failures, mock responses, test rate limiting, and analyze API traffic using Dev Proxy's plugin-based proxy engine. WHEN: 'mock API responses', 'simulate API errors', 'test rate limiting', 'test error handling', 'mock OpenAI responses', 'test AI app', 'analyze API usage', 'configure Dev Proxy', 'install Dev Proxy', 'set up Dev Proxy', 'use Dev Proxy in CI/CD', 'chaos testing for APIs', 'run Dev Proxy in background', 'detached mode', 'run Dev Proxy detached', 'use Dev Proxy with an API emulator', 'share Dev Proxy setup', 'commit Dev Proxy config', 'portable Dev Proxy config', 'set up Dev Proxy for a coding agent', 'copilot-setup-steps', 'Codex setup script', 'Claude Code environment', 'Dev Proxy in a devcontainer'."
 ---
 
@@ -93,26 +93,24 @@ A quick reference. All configuration details are in [references/configuration.md
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
     {
       "name": "PluginName",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "pluginConfig"
+      "config": {
+        "setting": "value"
+      }
     }
   ],
-  "urlsToWatch": ["https://api.contoso.com/*"],
-  "pluginConfig": {
-    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/pluginname.schema.json"
-  }
+  "urlsToWatch": ["https://api.contoso.com/*"]
 }
 ```
 
 ### Critical Rules
 
-- Property order: `$schema` → `plugins` → `urlsToWatch` → plugin config sections → general settings
-- `pluginPath` is always `~appFolder/plugins/DevProxy.Plugins.dll`
+- Property order: `$schema` → `plugins` → `urlsToWatch` → shared plugin config sections → general settings
+- Built-in plugins don't need `pluginPath`; put plugin settings inline in `config` (v4.2.0+; older versions need `pluginPath` and `configSection`, see [references/configuration.md](references/configuration.md))
 - Schema version must match the installed Dev Proxy version
 - Reporter plugins MUST be listed AFTER reporting plugins
 - Plugin execution order follows the config array order

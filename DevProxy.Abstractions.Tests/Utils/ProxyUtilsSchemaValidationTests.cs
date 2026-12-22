@@ -149,6 +149,38 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
         Assert.Equal(1, handler.CallCount);
     }
 
+    [Fact]
+    public async Task ValidateJsonAgainstSchemaAsync_LocalSchemaWithReference_ResolvesReferenceLocally()
+    {
+        var referencedFile = $"{Guid.NewGuid()}.schema.json";
+        File.WriteAllText(Path.Combine(_schemasFolder, referencedFile), RequireNameSchema);
+        WriteLocalSchema($$"""{ "type": "object", "properties": { "config": { "$ref": "{{referencedFile}}" } } }""");
+        using var handler = new FakeHandler(_ => throw new HttpRequestException("offline"));
+
+        var (isValid, _) = await ValidateAsync("""{ "config": { "name": "a" } }""", UniqueSchemaUrl(), handler);
+        var (isInvalidValid, errors) = await ValidateAsync("""{ "config": { "other": 1 } }""", UniqueSchemaUrl(), handler);
+
+        Assert.True(isValid);
+        Assert.False(isInvalidValid);
+        Assert.Contains(errors, e => e.Contains("name", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ValidateJsonAgainstSchemaAsync_RemoteSchemaWithReference_DownloadsReference()
+    {
+        var referencedFile = $"{Guid.NewGuid()}.schema.json";
+        var calls = 0;
+        // the referenced schema is downloaded after the schema that references it
+        using var handler = new FakeHandler(_ => Ok(calls++ == 0
+            ? $$"""{ "type": "object", "properties": { "config": { "$ref": "{{referencedFile}}" } } }"""
+            : RequireNameSchema));
+
+        var (isValid, _) = await ValidateAsync("""{ "config": { "other": 1 } }""", UniqueSchemaUrl("4.0.0"), handler);
+
+        Assert.False(isValid);
+        Assert.Equal(2, handler.CallCount);
+    }
+
     private void WriteLocalSchema(string contents) =>
         File.WriteAllText(Path.Combine(_schemasFolder, _schemaFile), contents);
 

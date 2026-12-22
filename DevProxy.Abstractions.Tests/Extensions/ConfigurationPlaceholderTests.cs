@@ -120,6 +120,31 @@ public sealed class ConfigurationPlaceholderTests : IDisposable
     }
 
     [Fact]
+    public void AddConfigFile_SkipsInlineRewriteRules_InInlinePluginConfig()
+    {
+        var path = Write("devproxyrc.json", $$"""
+        {
+          "plugins": [
+            {
+              "name": "RewritePlugin",
+              "config": {
+                "rewritesFile": "${{{OsVariable}}}.json",
+                "rewrites": [ { "out": { "url": "/users/${{{OsVariable}}}" } } ]
+              }
+            },
+            { "name": "OtherPlugin", "config": { "rewrites": [ "${{{OsVariable}}}" ] } }
+          ]
+        }
+        """);
+
+        var (config, _) = Build(path, null);
+
+        Assert.Equal("from-os.json", config["plugins:0:config:rewritesFile"]);
+        Assert.Equal($"/users/${{{OsVariable}}}", config["plugins:0:config:rewrites:0:out:url"]);
+        Assert.Equal("from-os", config["plugins:1:config:rewrites:0"]);
+    }
+
+    [Fact]
     public void AddConfigFile_Yaml_ResolvesPlaceholders()
     {
         var path = Write("devproxyrc.yaml", $$"""

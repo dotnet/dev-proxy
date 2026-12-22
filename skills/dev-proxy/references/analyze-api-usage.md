@@ -47,28 +47,24 @@ Use `OpenApiSpecGeneratorPlugin` to reverse-engineer OpenAPI specs from intercep
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
     {
       "name": "OpenApiSpecGeneratorPlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "openApiSpecGeneratorPlugin"
+      "config": {
+        "specVersion": "v3_0",
+        "specFormat": "Json",
+        "includeOptionsRequests": false,
+        "includeParameters": ["api-version"]
+      }
     },
     {
       "name": "PlainTextReporter",
-      "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
+      "enabled": true
     }
   ],
-  "urlsToWatch": ["https://api.contoso.com/*"],
-  "openApiSpecGeneratorPlugin": {
-    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/openapispecgeneratorplugin.schema.json",
-    "specVersion": "v3_0",
-    "specFormat": "Json",
-    "includeOptionsRequests": false,
-    "includeParameters": ["api-version"]
-  }
+  "urlsToWatch": ["https://api.contoso.com/*"]
 }
 ```
 
@@ -92,13 +88,11 @@ Use `TypeSpecGeneratorPlugin` to generate TypeSpec definitions:
     {
       "name": "TypeSpecGeneratorPlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "typeSpecGeneratorPlugin"
+      "config": {
+        "ignoreResponseTypes": false
+      }
     }
-  ],
-  "typeSpecGeneratorPlugin": {
-    "ignoreResponseTypes": false
-  }
+  ]
 }
 ```
 
@@ -112,13 +106,11 @@ Use `HttpFileGeneratorPlugin` to create `.http` files from captured requests. Th
     {
       "name": "HttpFileGeneratorPlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "httpFileGeneratorPlugin"
+      "config": {
+        "includeOptionsRequests": false
+      }
     }
-  ],
-  "httpFileGeneratorPlugin": {
-    "includeOptionsRequests": false
-  }
+  ]
 }
 ```
 
@@ -132,14 +124,12 @@ Use `HarGeneratorPlugin` to export HTTP Archive (HAR) files:
     {
       "name": "HarGeneratorPlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "harGeneratorPlugin"
+      "config": {
+        "includeSensitiveInformation": false,
+        "includeResponse": true
+      }
     }
-  ],
-  "harGeneratorPlugin": {
-    "includeSensitiveInformation": false,
-    "includeResponse": true
-  }
+  ]
 }
 ```
 
@@ -155,13 +145,11 @@ Use `ExecutionSummaryPlugin` to create a summary of all intercepted requests:
     {
       "name": "ExecutionSummaryPlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "executionSummaryPlugin"
+      "config": {
+        "groupBy": "url"
+      }
     }
-  ],
-  "executionSummaryPlugin": {
-    "groupBy": "url"
-  }
+  ]
 }
 ```
 
@@ -176,13 +164,11 @@ Use `UrlDiscoveryPlugin` to list all URLs an app calls (useful as a first step b
   "plugins": [
     {
       "name": "UrlDiscoveryPlugin",
-      "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
+      "enabled": true
     },
     {
       "name": "PlainTextReporter",
-      "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
+      "enabled": true
     }
   ],
   "urlsToWatch": ["https://*/*"]
@@ -198,8 +184,7 @@ Use `MockGeneratorPlugin` to auto-generate mock files from real API traffic. Aft
   "plugins": [
     {
       "name": "MockGeneratorPlugin",
-      "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
+      "enabled": true
     }
   ]
 }
@@ -217,22 +202,19 @@ Use `GraphMinimalPermissionsPlugin` to find the minimum permissions needed for r
     {
       "name": "GraphMinimalPermissionsPlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "graphMinimalPermissionsPlugin"
+      "config": {
+        "type": "delegated"
+      }
     },
     {
       "name": "MarkdownReporter",
-      "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
+      "enabled": true
     }
   ],
   "urlsToWatch": [
     "https://graph.microsoft.com/v1.0/*",
     "https://graph.microsoft.com/beta/*"
-  ],
-  "graphMinimalPermissionsPlugin": {
-    "type": "delegated"
-  }
+  ]
 }
 ```
 
@@ -248,13 +230,11 @@ Use `GraphMinimalPermissionsGuidancePlugin` to compare JWT token permissions aga
     {
       "name": "GraphMinimalPermissionsGuidancePlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "graphMinimalPermissionsGuidancePlugin"
+      "config": {
+        "permissionsToExclude": ["profile", "openid", "offline_access", "email"]
+      }
     }
-  ],
-  "graphMinimalPermissionsGuidancePlugin": {
-    "permissionsToExclude": ["profile", "openid", "offline_access", "email"]
-  }
+  ]
 }
 ```
 
@@ -270,17 +250,15 @@ Use `ApiCenterOnboardingPlugin` to check whether the APIs an app uses are regist
     {
       "name": "ApiCenterOnboardingPlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "apiCenterOnboardingPlugin"
+      "config": {
+        "subscriptionId": "aaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e",
+        "resourceGroupName": "resource-group-name",
+        "serviceName": "apic-instance",
+        "workspaceName": "default",
+        "createApicEntryForNewApis": true
+      }
     }
-  ],
-  "apiCenterOnboardingPlugin": {
-    "subscriptionId": "aaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e",
-    "resourceGroupName": "resource-group-name",
-    "serviceName": "apic-instance",
-    "workspace": "default",
-    "createApicEntryForNewApis": true
-  }
+  ]
 }
 ```
 
@@ -288,11 +266,13 @@ For CI/CD, reference environment variables with `${VAR_NAME}` (the older `@VAR_N
 
 ```json
 {
-  "apiCenterOnboardingPlugin": {
+  "name": "ApiCenterOnboardingPlugin",
+  "enabled": true,
+  "config": {
     "subscriptionId": "${AZURE_SUBSCRIPTION_ID}",
     "resourceGroupName": "${AZURE_RESOURCE_GROUP_NAME}",
     "serviceName": "${AZURE_APIC_INSTANCE_NAME}",
-    "workspace": "${AZURE_APIC_WORKSPACE_NAME}",
+    "workspaceName": "${AZURE_APIC_WORKSPACE_NAME}",
     "createApicEntryForNewApis": false
   }
 }
@@ -310,16 +290,14 @@ Use `ApiCenterProductionVersionPlugin` to verify that apps use production-ready 
     {
       "name": "ApiCenterProductionVersionPlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "apiCenterProductionVersionPlugin"
+      "config": {
+        "subscriptionId": "aaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e",
+        "resourceGroupName": "resource-group-name",
+        "serviceName": "apic-instance",
+        "workspaceName": "default"
+      }
     }
-  ],
-  "apiCenterProductionVersionPlugin": {
-    "subscriptionId": "aaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e",
-    "resourceGroupName": "resource-group-name",
-    "serviceName": "apic-instance",
-    "workspace": "default"
-  }
+  ]
 }
 ```
 
@@ -356,19 +334,16 @@ Reporter plugins format report output. Always place them AFTER reporting plugins
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
-    { "name": "ExecutionSummaryPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "executionSummaryPlugin" },
-    { "name": "GraphMinimalPermissionsPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "graphMinimalPermissionsPlugin" },
-    { "name": "GraphMinimalPermissionsGuidancePlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" },
-    { "name": "OpenApiSpecGeneratorPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "openApiSpecGeneratorPlugin" },
-    { "name": "MockGeneratorPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" },
-    { "name": "MarkdownReporter", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" }
+    { "name": "ExecutionSummaryPlugin", "enabled": true, "config": { "groupBy": "url" } },
+    { "name": "GraphMinimalPermissionsPlugin", "enabled": true, "config": { "type": "delegated" } },
+    { "name": "GraphMinimalPermissionsGuidancePlugin", "enabled": true },
+    { "name": "OpenApiSpecGeneratorPlugin", "enabled": true, "config": { "specVersion": "v3_0", "specFormat": "Json" } },
+    { "name": "MockGeneratorPlugin", "enabled": true },
+    { "name": "MarkdownReporter", "enabled": true }
   ],
-  "urlsToWatch": ["https://graph.microsoft.com/v1.0/*", "https://graph.microsoft.com/beta/*"],
-  "executionSummaryPlugin": { "groupBy": "url" },
-  "graphMinimalPermissionsPlugin": { "type": "delegated" },
-  "openApiSpecGeneratorPlugin": { "specVersion": "v3_0", "specFormat": "Json" }
+  "urlsToWatch": ["https://graph.microsoft.com/v1.0/*", "https://graph.microsoft.com/beta/*"]
 }
 ```
 
@@ -376,15 +351,13 @@ Reporter plugins format report output. Always place them AFTER reporting plugins
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
-    { "name": "ApiCenterOnboardingPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "apiCenterOnboardingPlugin" },
-    { "name": "ApiCenterProductionVersionPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "apiCenterProductionVersionPlugin" },
-    { "name": "MarkdownReporter", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" }
+    { "name": "ApiCenterOnboardingPlugin", "enabled": true, "config": { "subscriptionId": "@AZURE_SUBSCRIPTION_ID", "resourceGroupName": "@AZURE_RESOURCE_GROUP_NAME", "serviceName": "@AZURE_APIC_INSTANCE_NAME", "workspaceName": "default", "createApicEntryForNewApis": false } },
+    { "name": "ApiCenterProductionVersionPlugin", "enabled": true, "config": { "subscriptionId": "@AZURE_SUBSCRIPTION_ID", "resourceGroupName": "@AZURE_RESOURCE_GROUP_NAME", "serviceName": "@AZURE_APIC_INSTANCE_NAME", "workspaceName": "default" } },
+    { "name": "MarkdownReporter", "enabled": true }
   ],
-  "urlsToWatch": ["https://api.contoso.com/*", "https://*.example.com/*"],
-  "apiCenterOnboardingPlugin": { "subscriptionId": "@AZURE_SUBSCRIPTION_ID", "resourceGroupName": "@AZURE_RESOURCE_GROUP_NAME", "serviceName": "@AZURE_APIC_INSTANCE_NAME", "workspace": "default", "createApicEntryForNewApis": false },
-  "apiCenterProductionVersionPlugin": { "subscriptionId": "@AZURE_SUBSCRIPTION_ID", "resourceGroupName": "@AZURE_RESOURCE_GROUP_NAME", "serviceName": "@AZURE_APIC_INSTANCE_NAME", "workspace": "default" }
+  "urlsToWatch": ["https://api.contoso.com/*", "https://*.example.com/*"]
 }
 ```
 
@@ -392,18 +365,16 @@ Reporter plugins format report output. Always place them AFTER reporting plugins
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
-    { "name": "UrlDiscoveryPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" },
-    { "name": "OpenApiSpecGeneratorPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "openApiSpecGeneratorPlugin" },
-    { "name": "HttpFileGeneratorPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" },
-    { "name": "HarGeneratorPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "harGeneratorPlugin" },
-    { "name": "MockGeneratorPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" },
-    { "name": "PlainTextReporter", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" }
+    { "name": "UrlDiscoveryPlugin", "enabled": true },
+    { "name": "OpenApiSpecGeneratorPlugin", "enabled": true, "config": { "specVersion": "v3_0", "specFormat": "Yaml" } },
+    { "name": "HttpFileGeneratorPlugin", "enabled": true },
+    { "name": "HarGeneratorPlugin", "enabled": true, "config": { "includeSensitiveInformation": false, "includeResponse": true } },
+    { "name": "MockGeneratorPlugin", "enabled": true },
+    { "name": "PlainTextReporter", "enabled": true }
   ],
   "urlsToWatch": ["https://*/*"],
-  "openApiSpecGeneratorPlugin": { "specVersion": "v3_0", "specFormat": "Yaml" },
-  "harGeneratorPlugin": { "includeSensitiveInformation": false, "includeResponse": true },
   "languageModel": { "enabled": true, "model": "llama3.2", "url": "http://localhost:11434/v1/" }
 }
 ```

@@ -983,7 +983,7 @@ sealed class ConfigCommand : Command
             }
 
             string? schemaUrl = null;
-            if (TryGetPropertyIgnoreCase(configDoc.RootElement, "$schema", out var schemaProp))
+            if (configDoc.RootElement.TryGetPropertyIgnoreCase("$schema", out var schemaProp))
             {
                 if (schemaProp.ValueKind == JsonValueKind.String)
                 {
@@ -995,10 +995,13 @@ sealed class ConfigCommand : Command
                 }
             }
 
+            // whether the config schema, which also describes inline plugin config, was applied
+            var isValidatedAgainstSchema = false;
             if (!string.IsNullOrWhiteSpace(schemaUrl))
             {
                 var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync(
                     configJson, schemaUrl, httpClient, logger, cancellationToken);
+                isValidatedAgainstSchema = result.Status != SchemaValidationStatus.SchemaUnavailable;
                 if (result.Status == SchemaValidationStatus.SchemaUnavailable)
                 {
                     warnings.Add(new("$schema", $"Could not retrieve schema, skipping schema validation: {string.Join(", ", result.Errors)}"));
@@ -1021,21 +1024,22 @@ sealed class ConfigCommand : Command
             var configFileDirectory = Path.GetDirectoryName(resolvedConfigFile) ?? ".";
 
             List<PluginEntry>? pluginEntries = null;
-            if (!TryGetPropertyIgnoreCase(configDoc.RootElement, "plugins", out var pluginsElement))
+            Dictionary<int, Type> pluginTypes = [];
+            if (!configDoc.RootElement.TryGetPropertyIgnoreCase("plugins", out var pluginsElement))
             {
                 warnings.Add(new("plugins", NoEnabledPluginsWarning));
             }
             else if (pluginsElement.ValueKind == JsonValueKind.Array)
             {
                 pluginEntries = GetPluginEntries(pluginsElement, configuration);
-                ValidatePlugins(pluginEntries, configuration, configFileDirectory, errors, warnings, pluginNames);
+                pluginTypes = ValidatePlugins(pluginEntries, configuration, configFileDirectory, errors, warnings, pluginNames);
             }
             else
             {
                 errors.Add(new("plugins", $"Expected an array but got {pluginsElement.ValueKind}"));
             }
 
-            if (TryGetPropertyIgnoreCase(configDoc.RootElement, "urlsToWatch", out var urlsElement) &&
+            if (configDoc.RootElement.TryGetPropertyIgnoreCase("urlsToWatch", out var urlsElement) &&
                 urlsElement.ValueKind == JsonValueKind.Array)
             {
                 ValidateUrls(urlsElement, errors, warnings, urlPatterns);
@@ -1048,14 +1052,14 @@ sealed class ConfigCommand : Command
             if (pluginEntries is not null)
             {
                 await ValidatePluginSettingsAsync(
-                    configDoc.RootElement, configuration, pluginEntries, urlPatterns.Count > 0, httpClient, logger, errors, warnings, cancellationToken);
+                    configDoc.RootElement, configuration, pluginEntries, pluginTypes, urlPatterns.Count > 0, isValidatedAgainstSchema, httpClient, logger, errors, warnings, cancellationToken);
             }
 
             if (configuration is not null)
             {
                 var enabledPlugins = (pluginEntries ?? [])
-                    .Where(p => p.Enabled && p.Error is null)
-                    .Select(p => (p.Index, p.Name, p.PluginPath, p.ConfigSection));
+                    .Where(p => p.Enabled && p.Error is null && !p.HasConflictingConfig)
+                    .Select(p => (p.Index, p.Name, p.PluginPath, p.ConfigPath, p.ConfigDisplayPath));
                 ConfigPortabilityChecker.Check(resolvedConfigFile, configuration, enabledPlugins, portable, errors, warnings);
             }
         }
@@ -1096,22 +1100,22 @@ sealed class ConfigCommand : Command
                 {
                     error = $"Invalid plugin definition: '{enabledValue}' is not a valid value for 'enabled'";
                 }
-                entries.Add(new(i, plugin, pluginSection["name"], enabled, pluginSection["pluginPath"], pluginSection["configSection"], error));
+                entries.Add(new(i, plugin, pluginSection["name"], enabled, pluginSection["pluginPath"], pluginSection["configSection"], HasInlineConfig(plugin), error));
             }
             else
             {
                 try
                 {
-                    var name = TryGetPropertyIgnoreCase(plugin, "name", out var nameProp) ? nameProp.GetString() : null;
-                    var enabled = !TryGetPropertyIgnoreCase(plugin, "enabled", out var enabledProp) || enabledProp.GetBoolean();
-                    var pluginPath = TryGetPropertyIgnoreCase(plugin, "pluginPath", out var pathProp) ? pathProp.GetString() : null;
-                    var configSection = TryGetPropertyIgnoreCase(plugin, "configSection", out var sectionProp) &&
+                    var name = plugin.TryGetPropertyIgnoreCase("name", out var nameProp) ? nameProp.GetString() : null;
+                    var enabled = !plugin.TryGetPropertyIgnoreCase("enabled", out var enabledProp) || enabledProp.GetBoolean();
+                    var pluginPath = plugin.TryGetPropertyIgnoreCase("pluginPath", out var pathProp) ? pathProp.GetString() : null;
+                    var configSection = plugin.TryGetPropertyIgnoreCase("configSection", out var sectionProp) &&
                         sectionProp.ValueKind == JsonValueKind.String ? sectionProp.GetString() : null;
-                    entries.Add(new(i, plugin, name, enabled, pluginPath, configSection, null));
+                    entries.Add(new(i, plugin, name, enabled, pluginPath, configSection, HasInlineConfig(plugin), null));
                 }
                 catch (InvalidOperationException ex)
                 {
-                    entries.Add(new(i, plugin, null, false, null, null, $"Invalid plugin definition: {ex.Message}"));
+                    entries.Add(new(i, plugin, null, false, null, null, false, $"Invalid plugin definition: {ex.Message}"));
                 }
             }
             i++;
@@ -1120,7 +1124,11 @@ sealed class ConfigCommand : Command
         return entries;
     }
 
-    private static void ValidatePlugins(
+    private static bool HasInlineConfig(JsonElement plugin) =>
+        plugin.TryGetPropertyIgnoreCase(PluginReference.InlineConfigKey, out _);
+
+    /// <returns>The types of the enabled plugins that could be loaded, by plugin index.</returns>
+    private static Dictionary<int, Type> ValidatePlugins(
         List<PluginEntry> pluginEntries,
         IConfiguration? configuration,
         string configFileDirectory,
@@ -1130,9 +1138,11 @@ sealed class ConfigCommand : Command
     {
         var hasEnabledPlugins = false;
         var enabledPlugins = new List<PluginOrderLint.PluginInfo>();
+        var pluginTypes = new Dictionary<int, Type>();
 
-        foreach (var (i, _, name, enabled, pluginPath, configSection, error) in pluginEntries)
+        foreach (var entry in pluginEntries)
         {
+            var (i, name, error) = (entry.Index, entry.Name, entry.Error);
             if (error is not null)
             {
                 errors.Add(new($"plugins[{i}]", error));
@@ -1145,8 +1155,15 @@ sealed class ConfigCommand : Command
                 continue;
             }
 
-            if (!enabled)
+            if (!entry.Enabled)
             {
+                continue;
+            }
+
+            // Dev Proxy doesn't load a plugin that has both
+            if (entry.HasConflictingConfig)
+            {
+                errors.Add(new($"plugins[{i}]", $"Plugin '{name}' has both 'config' and 'configSection'. Remove one of them"));
                 continue;
             }
 
@@ -1155,14 +1172,9 @@ sealed class ConfigCommand : Command
             // Name-only checks still apply when the plugin assembly can't be loaded
             var lintIndex = enabledPlugins.Count;
             enabledPlugins.Add(new(i, name, null,
-                configSection is null ? null : configuration?.GetSection(configSection)));
+                string.IsNullOrEmpty(entry.ConfigPath) ? null : configuration?.GetSection(entry.ConfigPath)));
 
-            if (string.IsNullOrEmpty(pluginPath))
-            {
-                errors.Add(new($"plugins[{i}].pluginPath", $"Plugin path is required for '{name}'"));
-                continue;
-            }
-
+            var pluginPath = PluginReference.GetPluginPath(entry.PluginPath);
             var resolvedPluginPath = Path.GetFullPath(
                 Path.Combine(
                     configFileDirectory,
@@ -1183,7 +1195,11 @@ sealed class ConfigCommand : Command
                 var pluginType = assembly.GetTypes()
                     .FirstOrDefault(t => t.Name == name && typeof(IPlugin).IsAssignableFrom(t));
                 enabledPlugins[lintIndex] = enabledPlugins[lintIndex] with { Type = pluginType };
-                if (pluginType is null)
+                if (pluginType is not null)
+                {
+                    pluginTypes[i] = pluginType;
+                }
+                else
                 {
                     errors.Add(new($"plugins[{i}].name",
                         $"Plugin '{name}' not found in assembly '{Path.GetFileName(resolvedPluginPath)}'"));
@@ -1203,6 +1219,8 @@ sealed class ConfigCommand : Command
         {
             warnings.Add(new("plugins", NoEnabledPluginsWarning));
         }
+
+        return pluginTypes;
     }
 
     /// <summary>
@@ -1214,7 +1232,9 @@ sealed class ConfigCommand : Command
         JsonElement rootElement,
         IConfiguration? configuration,
         List<PluginEntry> pluginEntries,
+        Dictionary<int, Type> pluginTypes,
         bool hasGlobalUrls,
+        bool isValidatedAgainstSchema,
         HttpClient httpClient,
         ILogger logger,
         List<ValidationMessage> errors,
@@ -1223,16 +1243,17 @@ sealed class ConfigCommand : Command
     {
         var validateSchemas = configuration is not null
             ? !(bool.TryParse(configuration["validateSchemas"], out var validateSchemasValue) && !validateSchemasValue)
-            : !TryGetPropertyIgnoreCase(rootElement, "validateSchemas", out var validateSchemasProp) || !IsFalse(validateSchemasProp);
+            : !rootElement.TryGetPropertyIgnoreCase("validateSchemas", out var validateSchemasProp) || !IsFalse(validateSchemasProp);
 
-        foreach (var (i, plugin, name, enabled, _, configSectionName, pluginError) in pluginEntries)
+        foreach (var entry in pluginEntries)
         {
-            if (pluginError is not null || string.IsNullOrEmpty(name) || !enabled)
+            var (i, plugin, name) = (entry.Index, entry.Element, entry.Name);
+            if (entry.Error is not null || string.IsNullOrEmpty(name) || !entry.Enabled || entry.HasConflictingConfig)
             {
                 continue;
             }
 
-            var hasPluginUrls = TryGetPropertyIgnoreCase(plugin, "urlsToWatch", out var pluginUrlsProp) &&
+            var hasPluginUrls = plugin.TryGetPropertyIgnoreCase("urlsToWatch", out var pluginUrlsProp) &&
                 pluginUrlsProp.ValueKind == JsonValueKind.Array &&
                 pluginUrlsProp.GetArrayLength() > 0;
             if (!hasPluginUrls && !hasGlobalUrls)
@@ -1241,17 +1262,30 @@ sealed class ConfigCommand : Command
                     $"Plugin '{name}' has no URLs to watch and won't be loaded. Add URLs to the global or plugin-level urlsToWatch, or pass --urls-to-watch when starting Dev Proxy"));
             }
 
-            if (string.IsNullOrEmpty(configSectionName))
+            var configPath = entry.ConfigPath;
+            if (string.IsNullOrEmpty(configPath))
             {
                 continue;
             }
 
-            var hasRawSection = TryGetConfigSection(rootElement, configSectionName.Split(':'), 0, out var configSection);
-            if (!hasRawSection && configuration?.GetSection(configSectionName).Exists() != true)
+            JsonElement configSection;
+            bool hasRawSection;
+            string messagePath;
+            if (entry.HasInlineConfig)
             {
-                warnings.Add(new($"plugins[{i}].configSection",
-                    $"Config section '{configSectionName}' for plugin '{name}' not found. The plugin will use its default configuration"));
-                continue;
+                hasRawSection = plugin.TryGetPropertyIgnoreCase(PluginReference.InlineConfigKey, out configSection);
+                messagePath = $"plugins[{i}].{PluginReference.InlineConfigKey}";
+            }
+            else
+            {
+                hasRawSection = rootElement.TryGetConfigurationSection(configPath, out configSection);
+                messagePath = configPath;
+                if (!hasRawSection && configuration?.GetSection(configPath).Exists() != true)
+                {
+                    warnings.Add(new($"plugins[{i}].configSection",
+                        $"Config section '{configPath}' for plugin '{name}' not found. The plugin will use its default configuration"));
+                    continue;
+                }
             }
 
             if (!validateSchemas || !hasRawSection)
@@ -1260,12 +1294,12 @@ sealed class ConfigCommand : Command
             }
 
             string? rawSectionSchemaUrl = null;
-            if (TryGetPropertyIgnoreCase(configSection, "$schema", out var sectionSchemaProp) &&
+            if (configSection.TryGetPropertyIgnoreCase("$schema", out var sectionSchemaProp) &&
                 sectionSchemaProp.ValueKind != JsonValueKind.Null)
             {
                 if (sectionSchemaProp.ValueKind != JsonValueKind.String)
                 {
-                    errors.Add(new($"{configSectionName}.$schema", $"Expected a string but got {sectionSchemaProp.ValueKind}"));
+                    errors.Add(new($"{messagePath}.$schema", $"Expected a string but got {sectionSchemaProp.ValueKind}"));
                     continue;
                 }
                 rawSectionSchemaUrl = sectionSchemaProp.GetString();
@@ -1273,7 +1307,18 @@ sealed class ConfigCommand : Command
 
             // the schema URL can also come from a root key like "mySection:$schema",
             // which startup reads through IConfiguration
-            var sectionSchemaUrl = configuration?.GetSection(configSectionName)["$schema"] ?? rawSectionSchemaUrl;
+            var sectionSchemaUrl = configuration?.GetSection(configPath)["$schema"] ?? rawSectionSchemaUrl;
+            var hasOwnSchema = !string.IsNullOrWhiteSpace(sectionSchemaUrl);
+            // like at startup, inline config of built-in plugins is validated against
+            // the plugin's schema, unless the config schema already did that, which
+            // it does for plugins loaded from the built-in plugins assembly path
+            var isValidatedByConfigSchema = isValidatedAgainstSchema &&
+                PluginReference.GetPluginPath(entry.PluginPath) == PluginReference.BuiltInPluginsPath;
+            if (!hasOwnSchema && entry.HasInlineConfig && !isValidatedByConfigSchema &&
+                pluginTypes.TryGetValue(i, out var pluginType))
+            {
+                sectionSchemaUrl = ProxyUtils.GetBuiltInPluginSchemaUrl(pluginType);
+            }
             if (string.IsNullOrWhiteSpace(sectionSchemaUrl))
             {
                 continue;
@@ -1284,86 +1329,27 @@ sealed class ConfigCommand : Command
                     configSection.GetRawText(), sectionSchemaUrl, httpClient, logger, cancellationToken);
                 if (result.Status == SchemaValidationStatus.SchemaUnavailable)
                 {
-                    warnings.Add(new($"{configSectionName}.$schema", $"Could not retrieve schema, skipping schema validation: {string.Join(", ", result.Errors)}"));
+                    warnings.Add(new($"{messagePath}.$schema", $"Could not retrieve schema, skipping schema validation: {string.Join(", ", result.Errors)}"));
                 }
                 else if (result.Status == SchemaValidationStatus.Invalid)
                 {
                     foreach (var error in result.Errors)
                     {
-                        errors.Add(new(configSectionName, error));
+                        errors.Add(new(messagePath, error));
                     }
                 }
             }
             catch (Exception ex)
             {
-                warnings.Add(new($"{configSectionName}.$schema", $"Could not validate schema: {ex.Message}"));
+                warnings.Add(new($"{messagePath}.$schema", $"Could not validate schema: {ex.Message}"));
             }
 
-            var versionWarning = ProxyUtils.GetSchemaVersionMismatchWarning(sectionSchemaUrl);
+            var versionWarning = hasOwnSchema ? ProxyUtils.GetSchemaVersionMismatchWarning(sectionSchemaUrl) : null;
             if (versionWarning is not null)
             {
-                warnings.Add(new($"{configSectionName}.$schema", versionWarning));
+                warnings.Add(new($"{messagePath}.$schema", versionWarning));
             }
         }
-    }
-
-    /// <summary>
-    /// Resolves a config section using the same semantics as IConfiguration:
-    /// case-insensitive keys, ':' as the path separator (including literal
-    /// keys that contain ':') and numeric array indices.
-    /// </summary>
-    private static bool TryGetConfigSection(JsonElement element, string[] segments, int start, out JsonElement section)
-    {
-        if (start == segments.Length)
-        {
-            section = element;
-            return true;
-        }
-
-        for (var end = segments.Length; end > start; end--)
-        {
-            var key = string.Join(':', segments, start, end - start);
-            if (TryGetPropertyIgnoreCase(element, key, out var child) &&
-                TryGetConfigSection(child, segments, end, out section))
-            {
-                return true;
-            }
-        }
-
-        if (element.ValueKind == JsonValueKind.Array &&
-            int.TryParse(segments[start], NumberStyles.None, CultureInfo.InvariantCulture, out var index) &&
-            index < element.GetArrayLength() &&
-            TryGetConfigSection(element[index], segments, start + 1, out section))
-        {
-            return true;
-        }
-
-        section = default;
-        return false;
-    }
-
-    /// <summary>
-    /// Gets a property case-insensitively, like IConfiguration does. When keys
-    /// differ only by case, the last one wins.
-    /// </summary>
-    private static bool TryGetPropertyIgnoreCase(JsonElement element, string name, out JsonElement value)
-    {
-        value = default;
-        if (element.ValueKind != JsonValueKind.Object)
-        {
-            return false;
-        }
-
-        var found = false;
-        foreach (var property in element.EnumerateObject())
-        {
-            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
-            {
-                value = property.Value;
-                found = true;
-            }
-        }
-        return found;
     }
 
     private static bool IsFalse(JsonElement element) =>
@@ -1514,5 +1500,16 @@ sealed class ConfigCommand : Command
         bool Enabled,
         string? PluginPath,
         string? ConfigSection,
-        string? Error);
+        bool HasInlineConfig,
+        string? Error)
+    {
+        public bool HasConflictingConfig => HasInlineConfig && !string.IsNullOrEmpty(ConfigSection);
+
+        // the configuration path of the plugin's settings, which startup passes to the plugin
+        public string? ConfigPath => HasInlineConfig ? PluginReference.GetInlineConfigPath(Index) : ConfigSection;
+
+        public string? ConfigDisplayPath => HasInlineConfig
+            ? $"plugins[{Index}].{PluginReference.InlineConfigKey}"
+            : ConfigSection?.Replace(':', '.');
+    }
 }
