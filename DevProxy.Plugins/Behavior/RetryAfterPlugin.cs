@@ -24,11 +24,11 @@ public sealed class RetryAfterPlugin(
 {
     public static readonly string ThrottledRequestsKey = "ThrottledRequests";
     // URL of the request when this plugin saw it, before later plugins could rewrite it
-    private const string _requestUrlKey = $"{nameof(RetryAfterPlugin)}.RequestUrl";
+    private readonly string _requestUrlKey = SessionDataKey.ForInstance(nameof(RetryAfterPlugin), "RequestUrl");
     // Throttlers that existed when this plugin saw the request
-    private const string _knownThrottlersKey = $"{nameof(RetryAfterPlugin)}.KnownThrottlers";
+    private readonly string _knownThrottlersKey = SessionDataKey.ForInstance(nameof(RetryAfterPlugin), "KnownThrottlers");
     // Throttler whose window this plugin extended when it throttled the request
-    private const string _extendedThrottlerKey = $"{nameof(RetryAfterPlugin)}.ExtendedThrottler";
+    private readonly string _extendedThrottlerKey = SessionDataKey.ForInstance(nameof(RetryAfterPlugin), "ExtendedThrottler");
     // How long to keep a Retry-After period after it ended, so that requests
     // that arrived during it, but that a plugin delayed, are still checked
     private static readonly TimeSpan _expiredRetryAfterRetention = TimeSpan.FromMinutes(5);
