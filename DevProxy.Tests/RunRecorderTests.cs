@@ -622,7 +622,7 @@ public sealed class RunRecorderTests
         var batch = CreateSession(
             "https://graph.microsoft.com/v1.0/$batch",
             requestBody: """{"requests":[{"id":"1","method":"GET","url":"/me"},{"id":"2","method":"GET","url":"/users?$top=1"}]}""",
-            responseBody: """{"responses":[{"id":"1","status":200,"body":{}},{"id":"2","status":429,"headers":{"retry-after":"60"},"body":{}}]}""");
+            responseBody: """{"responses":[{"id":null,"status":429,"headers":{"Retry-After":"60"}},{"id":"1","status":200,"body":{}},{"id":"2","status":429,"headers":{"retry-after":"60"},"body":{}}]}""");
         var sessionData = new Dictionary<string, object>();
 
         await plugin.BeforeRequestAsync(new(batch, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);

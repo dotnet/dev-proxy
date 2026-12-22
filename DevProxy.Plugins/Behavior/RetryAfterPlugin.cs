@@ -151,7 +151,8 @@ public sealed class RetryAfterPlugin(
         {
             foreach (var batchResponse in GetGraphBatchResponses(response))
             {
-                if (batchResponse.Headers is null ||
+                if (batchResponse.Id is null ||
+                    batchResponse.Headers is null ||
                     !batchRequests.TryGetValue(batchResponse.Id, out var batchRequest))
                 {
                     continue;
