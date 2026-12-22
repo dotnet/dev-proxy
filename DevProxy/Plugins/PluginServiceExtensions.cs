@@ -458,7 +458,10 @@ static class PluginServiceExtensions
             baseType = baseType.BaseType;
         }
 
-        return false;
+        // Capability plugins that aren't IPlugin<TConfiguration> get their
+        // configuration section when their constructor accepts it
+        return !typeof(IPlugin).IsAssignableFrom(pluginType) &&
+            pluginType.GetConstructors().Any(c => c.GetParameters().Any(p => p.ParameterType == typeof(IConfigurationSection)));
     }
 
     private static UrlToWatch ConvertToRegex(string stringMatcher)

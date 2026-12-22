@@ -204,6 +204,13 @@ namespace DevProxy.Tests
             Assert.Null(plugin.Section);
         }
 
+        [Fact]
+        public void IsConfigurablePlugin_CapabilityPluginWithConfigSection_ReturnsTrue()
+        {
+            Assert.True(PluginServiceExtensions.IsConfigurablePlugin(typeof(SectionOnlyHttpPlugin), out _));
+            Assert.False(PluginServiceExtensions.IsConfigurablePlugin(typeof(HttpOnlyPlugin), out _));
+        }
+
         private static readonly IConfigurationSection EmptySection = new ConfigurationBuilder().Build().GetSection("section");
 
         [Fact]
