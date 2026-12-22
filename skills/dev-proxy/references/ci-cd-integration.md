@@ -33,9 +33,17 @@ Environment variables set for the command:
 
 Exit codes: when the command exits with a non-zero exit code, `devproxy run` exits with it. Otherwise it applies the run verdict. `devproxy run` uses `--fail-on violations,no-traffic` by default, so a run without traffic to `urlsToWatch` fails with `4`. Pass `--fail-on` to replace the default. When the command can't start, `devproxy run` exits with `127`.
 
+The `no-traffic` verdict means that none of the command's requests to `urlsToWatch` reached Dev Proxy, so it catches a command that bypassed Dev Proxy completely. It doesn't prove the opposite: when one request reached Dev Proxy, another HTTP client in the same command could still have bypassed it. To confirm that a client goes through Dev Proxy, mock a response that only Dev Proxy returns and check that the client gets it. The summary lists the likely causes of `no-traffic`: `urlsToWatch` doesn't match the URLs the command calls, the command's HTTP client ignores the proxy environment variables, the hosts are in `NO_PROXY`, or the command mocks HTTP in-process.
+
 On Windows, `devproxy run` resolves the command through `PATH` and `PATHEXT`, so `devproxy run -- npm test` runs `npm.cmd`. Batch files (`.cmd`, `.bat`) run through `cmd.exe`. Their arguments can't contain `^ & | < > % !` or `"`, because `cmd.exe` would interpret them; `devproxy run` exits with `2` instead. To use `cmd.exe` syntax, run it explicitly: `devproxy run -- cmd /d /c "npm test > out.txt"`.
 
-Clients that ignore proxy environment variables, or that don't read these certificate variables, need their own configuration. For example, Java uses its own trust store, and .NET on macOS and Windows validates certificates against the native certificate store, so `HttpClient` fails TLS validation unless you trust the Dev Proxy certificate there or configure the client to trust it.
+Clients that ignore proxy environment variables, or that don't read these certificate variables, need their own configuration:
+
+- **Browsers** ignore the proxy environment variables. Start them with a proxy flag, such as `--proxy-server` for Chromium-based browsers, and trust the Dev Proxy certificate in the browser.
+- **Java** ignores the proxy environment variables and uses its own trust store.
+- **.NET** on macOS and Windows validates certificates against the native certificate store, so `HttpClient` fails TLS validation unless you trust the Dev Proxy certificate there or configure the client to trust it.
+- **Go** reads `SSL_CERT_FILE` only on Linux and other Unix systems except macOS. On macOS and Windows, it validates certificates with the OS, so trust the Dev Proxy certificate there.
+- **Tests that mock HTTP in-process** don't send requests over the network, so Dev Proxy has nothing to intercept and the run ends with `no-traffic`.
 
 ## GitHub Actions (Recommended)
 

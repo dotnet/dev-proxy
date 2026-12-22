@@ -464,8 +464,20 @@ public sealed class RunRecorder : IRunRecorder, IProxyFailureRecorder
 static class RunSummaryFormatter
 {
     private const string NoTrafficHint = "No requests matched the URLs to watch. Check that your app uses Dev Proxy and that urlsToWatch matches the URLs it calls.";
+    private const string ProxyFailuresReference = "See also the proxy connection failures above.";
+    private const string NoTrafficCommandHint = """
+        None of the command's requests matched the URLs to watch. Likely causes:
+          - urlsToWatch doesn't match the URLs that the command calls
+          - the command's HTTP client ignores the proxy environment variables, for example browsers and Java
+          - the hosts that the command calls are in NO_PROXY, which always includes localhost, 127.0.0.1 and ::1
+          - the command mocks HTTP in-process, so it doesn't send requests over the network
+        """;
 
-    public static string FormatText(RunSummary summary)
+    /// <param name="forCommand">
+    /// <see langword="true"/> when Dev Proxy ran a command with <c>devproxy run</c>,
+    /// so that hints name the causes that apply to the command.
+    /// </param>
+    public static string FormatText(RunSummary summary, bool forCommand = false)
     {
         ArgumentNullException.ThrowIfNull(summary);
 
@@ -485,18 +497,23 @@ static class RunSummaryFormatter
             _ = sb.AppendLine().Append(System.Globalization.CultureInfo.InvariantCulture,
                 $"  Additional proxy connection failures without a host breakdown: {summary.AdditionalProxyFailures}");
         }
-        var hint = GetHint(summary);
+        var hint = GetHint(summary, forCommand);
         if (hint is not null)
         {
-            _ = sb.AppendLine().Append("  ").Append(hint);
+            foreach (var line in hint.AsSpan().EnumerateLines())
+            {
+                _ = sb.AppendLine().Append("  ").Append(line);
+            }
         }
         return sb.ToString();
     }
 
-    private static string? GetHint(RunSummary summary) => summary.Verdict switch
+    private static string? GetHint(RunSummary summary, bool forCommand) => summary.Verdict switch
     {
-        RunVerdict.NoTraffic when summary.ProxyFailures.Count > 0 =>
-            $"{NoTrafficHint} See also the proxy connection failures above.",
+        RunVerdict.NoTraffic when forCommand && summary.ProxyFailures.Count > 0 =>
+            $"{NoTrafficCommandHint}\n{ProxyFailuresReference}",
+        RunVerdict.NoTraffic when forCommand => NoTrafficCommandHint,
+        RunVerdict.NoTraffic when summary.ProxyFailures.Count > 0 => $"{NoTrafficHint} {ProxyFailuresReference}",
         RunVerdict.NoTraffic => NoTrafficHint,
         RunVerdict.NotVerified => "Dev Proxy intercepted requests but no plugin verified how your app handled them. Injected faults alone don't prove that your app handles them correctly.",
         _ => null
