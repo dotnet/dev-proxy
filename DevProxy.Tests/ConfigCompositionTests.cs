@@ -122,6 +122,37 @@ public sealed class ConfigCompositionTests : IDisposable
         Assert.True(Watches(plugins[1], "https://root.example.com/items"));
     }
 
+    [Fact]
+    public async Task KeepsReportsOfReportingPluginInstancesFromDifferentIncludedConfigs()
+    {
+        foreach (var api in new[] { "a", "b" })
+        {
+            WriteFile($"{api}/devproxyrc.json", $$"""
+                {
+                  "plugins": [
+                    { "name": "ExecutionSummaryPlugin", "enabled": true, "pluginPath": {{PluginPath}}, "configSection": "executionSummary" }
+                  ],
+                  "urlsToWatch": ["https://{{api}}.example.com/*"],
+                  "executionSummary": { "groupBy": "url" }
+                }
+                """);
+        }
+        var rootConfigFile = WriteFile("devproxyrc.json", """{ "include": ["a/devproxyrc.json", "b/devproxyrc.json"] }""");
+
+        using var provider = BuildPlugins(rootConfigFile);
+        var reports = new Dictionary<string, object>();
+        var args = new RecordingArgs([new RequestLog("GET https://a.example.com/", MessageType.InterceptedRequest, "GET", "https://a.example.com/")])
+        {
+            GlobalData = { [ProxyUtils.ReportsKey] = reports }
+        };
+        foreach (var plugin in provider.GetServices<IPlugin>())
+        {
+            await plugin.AfterRecordingStopAsync(args, CancellationToken.None);
+        }
+
+        Assert.Equal(["ExecutionSummaryPlugin-1", "ExecutionSummaryPlugin-2"], reports.Keys.Order());
+    }
+
     [Theory]
     [InlineData("""{ "include": ["a/devproxyrc.json", "b/devproxyrc.json"] }""", false)]
     [InlineData("""{ "include": ["a/devproxyrc.json", "b/devproxyrc.json"], "urlsToWatch": ["https://api.stripe.com/*"] }""", true)]
