@@ -192,11 +192,11 @@ static class PluginServiceExtensions
         _ = services.AddSingleton<IEnumerable<IPlugin>>(sp =>
             sp.GetServices<IProxyPlugin>().OfType<IPlugin>().ToList());
         _ = services.AddSingleton<IEnumerable<IHttpPlugin>>(sp =>
-            sp.GetServices<IProxyPlugin>().OfType<IHttpPlugin>().ToList());
+            sp.GetServices<IProxyPlugin>().Select(PluginCapabilities.ForHost).OfType<IHttpPlugin>().ToList());
         _ = services.AddSingleton<IEnumerable<IOptionsPlugin>>(sp =>
-            sp.GetServices<IProxyPlugin>().OfType<IOptionsPlugin>().ToList());
+            sp.GetServices<IProxyPlugin>().Select(PluginCapabilities.ForHost).OfType<IOptionsPlugin>().ToList());
         _ = services.AddSingleton<IEnumerable<ICommandsPlugin>>(sp =>
-            sp.GetServices<IProxyPlugin>().OfType<ICommandsPlugin>().ToList());
+            sp.GetServices<IProxyPlugin>().Select(PluginCapabilities.ForHost).OfType<ICommandsPlugin>().ToList());
         _ = services.AddSingleton<IEnumerable<IStdioPlugin>>(sp =>
             sp.GetServices<IProxyPlugin>().OfType<IStdioPlugin>().Where(PluginCapabilities.HandlesStdio).ToList());
 
@@ -253,21 +253,8 @@ static class PluginServiceExtensions
             return;
         }
 
-        var isConfigurable = IsConfigurablePlugin(pluginType, out var configType);
-
-        if (!isConfigurable || configType is null)
-        {
-            _ = services.AddSingleton(typeof(IProxyPlugin), sp =>
-            {
-                var plugin = CreatePlugin(sp, pluginType, includedConfigFile, urlsToWatch, configSection: null);
-                InitializePlugin(plugin, sp);
-                return plugin;
-            });
-            logger.LogDebug("Registered plugin {PluginName}.", pluginRef.Name);
-            return;
-        }
-
-        // if no section specified, use guid to create an empty section
+        // Passed to plugins whose constructor accepts it. If no section is
+        // specified, use a guid to create an empty section.
         var configSection = configuration.GetSection(pluginRef.ConfigSection ?? Guid.NewGuid().ToString());
 
         _ = services.AddSingleton(typeof(IProxyPlugin), sp =>

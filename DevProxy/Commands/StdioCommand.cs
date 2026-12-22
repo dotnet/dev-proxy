@@ -4,6 +4,7 @@
 
 using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
+using DevProxy.Plugins;
 using DevProxy.Proxy;
 using DevProxy.Stdio;
 using System.CommandLine;
@@ -75,6 +76,7 @@ sealed class StdioCommand : Command
         var options = new List<Option> { _configFileOption };
         // Add plugin options
         options.AddRange(_allStdioPlugins
+            .OfType<IProxyPlugin>().Select(PluginCapabilities.ForHost)
             .OfType<IOptionsPlugin>()
             .SelectMany(p => p.GetOptions())
             // remove duplicates by comparing the option names
@@ -123,7 +125,7 @@ sealed class StdioCommand : Command
 
         // Notify plugins that options have been loaded (triggers mocks file loading, etc.)
         var optionsLoadedArgs = new OptionsLoadedArgs(parseResult);
-        foreach (var plugin in _allStdioPlugins.Where(p => p.Enabled).OfType<IOptionsPlugin>())
+        foreach (var plugin in _allStdioPlugins.Where(p => p.Enabled).OfType<IProxyPlugin>().Select(PluginCapabilities.ForHost).OfType<IOptionsPlugin>())
         {
             plugin.OptionsLoaded(optionsLoadedArgs);
         }
