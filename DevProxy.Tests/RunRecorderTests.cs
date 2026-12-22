@@ -11,6 +11,7 @@ using DevProxy.Plugins.Behavior;
 using DevProxy.Plugins.Reporters;
 using DevProxy.Plugins.Reporting;
 using DevProxy.Proxy;
+using DevProxy.Proxy.Kestrel;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -23,6 +24,28 @@ namespace DevProxy.Tests;
 
 public sealed class RunRecorderTests
 {
+    [Fact]
+    public void GetSummary_CapsFailureGroupsWithoutLosingCounts()
+    {
+        var recorder = new RunRecorder();
+        IProxyFailureRecorder failures = recorder;
+        const string diagnostic = "Could not resolve the upstream host";
+        for (var i = 0; i < 100; i++)
+        {
+            Assert.True(failures.RecordProxyFailure($"host{i.ToString(CultureInfo.InvariantCulture)}.example.test", diagnostic));
+        }
+
+        Assert.False(failures.RecordProxyFailure("overflow.example.test", diagnostic));
+        Assert.False(failures.RecordProxyFailure("overflow.example.test", diagnostic));
+        Assert.False(failures.RecordProxyFailure("host0.example.test", diagnostic));
+
+        var summary = recorder.GetSummary();
+        Assert.Equal(100, summary.ProxyFailures.Count);
+        Assert.Equal(2, Assert.Single(summary.ProxyFailures, f => f.Host == "host0.example.test").Count);
+        Assert.Equal(2, summary.AdditionalProxyFailures);
+        Assert.Contains("without a host breakdown: 2", RunSummaryFormatter.FormatText(summary), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void GetSummary_SameTrafficWithAndWithoutChecks_DistinguishesPassedFromNotVerified()
     {

@@ -3,7 +3,6 @@
 // See the LICENSE file in the project root for more information.
 
 using System.Buffers;
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO.Pipelines;
 using System.Net;
@@ -72,11 +71,13 @@ internal sealed class ProxyConnectionHandler(
     // a2afac1 (DevProxy.Abstractions/Proxy/Http/BodyModeResolver.cs + BodyHandling.cs) and
     // can be restored with `git show a2afac1:<path>`. See plan.md follow-ups.
     private const int InMemoryInspectionCapBytes = 4 * 1024 * 1024;
+    private const int MaxReportedFailures = 100;
 
     private static int _requestCounter;
     private readonly WebSocketRelay _webSocketRelay = new(logger);
     private readonly WebSocketMockResponder _webSocketMockResponder = new(logger);
-    private readonly ConcurrentDictionary<(string Host, string Diagnostic), byte> _reportedFailures = new();
+    private readonly Lock _reportedFailuresLock = new();
+    private readonly HashSet<(string Host, string Diagnostic)> _reportedFailures = [];
 
     public override async Task OnConnectedAsync(ConnectionContext connection)
     {
@@ -537,7 +538,7 @@ internal sealed class ProxyConnectionHandler(
                 return false;
             }
 
-            if (UpstreamFailure.GetConnectivityDiagnostic(ex) is { } diagnostic)
+            if (phase == RequestPhase.Watched && UpstreamFailure.GetConnectivityDiagnostic(ex) is { } diagnostic)
             {
                 ReportFailure(request.RequestUri.IdnHost, diagnostic, ex);
             }
@@ -580,12 +581,20 @@ internal sealed class ProxyConnectionHandler(
     {
         host = host.ToLowerInvariant();
         var firstOccurrence = failureRecorder?.RecordProxyFailure(host, diagnostic)
-            ?? _reportedFailures.TryAdd((host, diagnostic), 0);
+            ?? TryRememberFailure(host, diagnostic);
         if (firstOccurrence)
         {
-            logger.LogError("Proxy connection to {Host}: {Diagnostic}", host, diagnostic);
+            logger.LogError("{Diagnostic}", $"Proxy connection to {host}: {diagnostic}");
         }
         logger.LogDebug(exception, "Proxy connection to {Host}: {Diagnostic}", host, diagnostic);
+    }
+
+    private bool TryRememberFailure(string host, string diagnostic)
+    {
+        lock (_reportedFailuresLock)
+        {
+            return _reportedFailures.Count < MaxReportedFailures && _reportedFailures.Add((host, diagnostic));
+        }
     }
 
     private static byte[] DecodeRequestBody(byte[] body, HeaderCollection headers)

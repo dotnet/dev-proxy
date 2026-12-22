@@ -3,7 +3,6 @@
 // See the LICENSE file in the project root for more information.
 
 using System.Net;
-using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using DevProxy.Abstractions.Plugins;
@@ -22,15 +21,18 @@ namespace DevProxy.Integration.Tests;
 /// </summary>
 public sealed class RequestLogCompletionIntegrationTests
 {
-    [Fact]
-    public async Task UnreachableUpstream_ReportsOneDiagnosticAndFinishesBothRequestLogs()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UnreachableUpstream_OnlyTracksWatchedTraffic(bool watched)
     {
         using var originSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         originSocket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         var host = originSocket.LocalEndPoint!.ToString()!;
         var factory = new CapturingLoggerFactory(captureDiagnostics: true);
         var recorder = new RunRecorder();
-        await using var proxy = await KestrelProxyHarness.StartAsync(host, loggerFactory: factory, runRecorder: recorder);
+        await using var proxy = await KestrelProxyHarness.StartAsync(
+            watched ? host : "unrelated.example.test", loggerFactory: factory, runRecorder: recorder);
         using var client = proxy.CreateHttpClient();
 
         for (var i = 0; i < 2; i++)
@@ -39,7 +41,13 @@ public sealed class RequestLogCompletionIntegrationTests
             Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
         }
 
-        Assert.Equal(2, factory.LogsOfType(MessageType.InterceptedRequest).Count);
+        Assert.Equal(watched ? 2 : 0, factory.LogsOfType(MessageType.InterceptedRequest).Count);
+        if (!watched)
+        {
+            Assert.Empty(recorder.GetSummary().ProxyFailures);
+            return;
+        }
+
         Assert.Equal(2, factory.LogsOfType(MessageType.FinishedProcessingRequest).Count);
         var error = Assert.Single(factory.Diagnostics, log => log.Level == LogLevel.Error);
         Assert.Contains("127.0.0.1: Could not connect", error.Message, StringComparison.Ordinal);
@@ -49,7 +57,7 @@ public sealed class RequestLogCompletionIntegrationTests
     }
 
     [Fact]
-    public async Task RejectedClientCertificate_ExplainsNoTrafficInRunSummary()
+    public async Task ClientHandshakeAlert_ExplainsNoTrafficInRunSummary()
     {
         const string host = "api.example.test";
         var factory = new CapturingLoggerFactory(captureDiagnostics: true);
@@ -65,9 +73,9 @@ public sealed class RequestLogCompletionIntegrationTests
         await stream.ReadExactlyAsync(response, timeout.Token);
         Assert.Equal(established, response);
 
-        using var tls = new SslStream(stream, leaveInnerStreamOpen: true, (_, _, _, _) => false);
-        _ = await Assert.ThrowsAsync<AuthenticationException>(() => tls.AuthenticateAsClientAsync(
-            new SslClientAuthenticationOptions { TargetHost = host, EnabledSslProtocols = SslProtocols.Tls12 }, timeout.Token));
+        // Send the peer's fatal unknown_ca alert explicitly. A client-side validation
+        // callback doesn't guarantee the platform sends a handshake-time alert.
+        await stream.WriteAsync(new byte[] { 21, 3, 3, 0, 2, 2, 48 }, timeout.Token);
 
         while (!factory.Diagnostics.Any(log => log.Exception is AuthenticationException))
         {
@@ -83,7 +91,9 @@ public sealed class RequestLogCompletionIntegrationTests
         Assert.Equal(4, summary.ExitCode);
         Assert.Equal(0, summary.Faults);
         Assert.Equal(host, Assert.Single(summary.ProxyFailures).Host);
-        Assert.Contains(error.Message, RunSummaryFormatter.FormatText(summary), StringComparison.Ordinal);
+        var text = RunSummaryFormatter.FormatText(summary);
+        Assert.Contains(error.Message, text, StringComparison.Ordinal);
+        Assert.Contains("urlsToWatch", text, StringComparison.Ordinal);
     }
 
     [Fact]

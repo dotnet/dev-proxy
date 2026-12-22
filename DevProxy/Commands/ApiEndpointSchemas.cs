@@ -197,7 +197,7 @@ static class ApiEndpointSchemas
             ["proxyFailures"] = new JsonObject
             {
                 ["type"] = "array",
-                ["description"] = "Connection failures reported by the proxy engine, grouped by host and diagnostic",
+                ["description"] = "Connection failures for watched traffic, grouped by host and diagnostic (up to 100 groups)",
                 ["items"] = new JsonObject
                 {
                     ["type"] = "object",
@@ -210,13 +210,14 @@ static class ApiEndpointSchemas
                     ["required"] = new JsonArray("host", "diagnostic", "count")
                 }
             },
+            ["additionalProxyFailures"] = CountSchema("Connection failure occurrences outside the retained groups"),
             ["exitCode"] = new JsonObject
             {
                 ["type"] = "integer",
                 ["description"] = "Exit code Dev Proxy exits with for this verdict, given --fail-on. 0 when --fail-on isn't set or doesn't match the verdict"
             }
         },
-        ["required"] = new JsonArray("verdict", "watchedRequests", "faults", "checks", "violations", "plugins", "findings", "proxyFailures", "exitCode")
+        ["required"] = new JsonArray("verdict", "watchedRequests", "faults", "checks", "violations", "plugins", "findings", "proxyFailures", "additionalProxyFailures", "exitCode")
     };
 
     private static JsonObject ProxyInfoSchema() => new()

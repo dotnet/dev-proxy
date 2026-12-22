@@ -11,8 +11,8 @@ namespace DevProxy.Proxy.Kestrel;
 public interface IProxyFailureRecorder
 {
     /// <summary>
-    /// Records an occurrence and returns true only for the first occurrence of this
-    /// diagnostic for the host during the run.
+    /// Records an occurrence and returns true if this is a newly tracked host and diagnostic
+    /// that should be shown at error level. Implementations may limit the groups they track.
     /// </summary>
     bool RecordProxyFailure(string host, string diagnostic);
 }
