@@ -204,7 +204,7 @@ internal sealed class RunChildEnvironment : IDisposable
             .Where(entry => !entry.Contains('/', StringComparison.Ordinal))
             .SelectMany(entry => entry switch
             {
-                _ when IPAddress.TryParse(entry, out var address) => address.AddressFamily == AddressFamily.InterNetworkV6 ? [$"[{entry}]"] : [entry],
+                _ when IPAddress.TryParse(entry, out var address) => address.AddressFamily == AddressFamily.InterNetworkV6 ? [$"[{entry.Trim('[', ']')}]"] : [entry],
                 _ when entry.Contains('*', StringComparison.Ordinal) => [entry],
                 _ => (string[])[entry.TrimStart('.'), $"*.{entry.TrimStart('.')}"]
             })
