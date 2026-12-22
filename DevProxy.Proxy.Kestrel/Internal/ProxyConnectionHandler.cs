@@ -57,6 +57,7 @@ internal sealed class ProxyConnectionHandler(
     ProcessFilter processFilter,
     ILogger logger,
     UpstreamConnection? upstream,
+    ProxyErrorRedactor? redactor,
     Action? onRequest = null) : ConnectionHandler
 {
     // Largest streamed-response body retained in memory for read-only AfterResponse
@@ -72,7 +73,9 @@ internal sealed class ProxyConnectionHandler(
     private const int InMemoryInspectionCapBytes = 4 * 1024 * 1024;
 
     private static int _requestCounter;
-    private readonly WebSocketRelay _webSocketRelay = new(logger, upstream);
+
+    private Exception Redact(Exception exception) => redactor?.Redact(exception) ?? exception;
+    private readonly WebSocketRelay _webSocketRelay = new(logger, upstream, redactor);
     private readonly WebSocketMockResponder _webSocketMockResponder = new(logger);
 
     public override async Task OnConnectedAsync(ConnectionContext connection)
@@ -109,7 +112,7 @@ internal sealed class ProxyConnectionHandler(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Error handling proxy connection");
+            logger.LogError(Redact(ex), "Error handling proxy connection");
         }
     }
 
@@ -236,7 +239,7 @@ internal sealed class ProxyConnectionHandler(
         }
         catch (Exception ex) when (ex is SocketException or HttpRequestException)
         {
-            logger.LogDebug(ex, "Blind-tunnel connect to {Host}:{Port} failed", host, port);
+            logger.LogDebug(Redact(ex), "Blind-tunnel connect to {Host}:{Port} failed", host, port);
             return;
         }
 
@@ -482,11 +485,11 @@ internal sealed class ProxyConnectionHandler(
             catch (Exception ex) when (ConnectionTeardown.IsExpected(ex))
             {
                 // Client or origin closed the WebSocket mid-handshake/relay — normal teardown.
-                logger.LogDebug(ex, "WebSocket relay to {Url} ended on connection close", absoluteUrl);
+                logger.LogDebug(Redact(ex), "WebSocket relay to {Url} ended on connection close", absoluteUrl);
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Error relaying WebSocket to {Url}", absoluteUrl);
+                logger.LogError(Redact(ex), "Error relaying WebSocket to {Url}", absoluteUrl);
             }
 
             // The relay never reached a handshake response (origin connect failed or it
@@ -527,7 +530,7 @@ internal sealed class ProxyConnectionHandler(
                 return false;
             }
 
-            logger.LogError(ex, "Error forwarding to origin {Url}", absoluteUrl);
+            logger.LogError(Redact(ex), "Error forwarding to origin {Url}", absoluteUrl);
             await WriteErrorAsync(clientStream, outcome.Value.Status, outcome.Value.Message, ct).ConfigureAwait(false);
             return false;
         }

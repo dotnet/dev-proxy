@@ -90,11 +90,12 @@ public sealed class KestrelProxyEngine(
         var ca = certificateAuthority;
         rootCertificateTrust?.EnsureTrusted(ca.RootCertificate);
         Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions? listenOptions = null;
-        using var upstream = OutboundProxy is null ? null : new UpstreamConnection(OutboundProxy, () => listenOptions?.IPEndPoint);
+        var outboundProxy = OutboundProxy is null ? null : new ProxyErrorRedactor(OutboundProxy);
+        using var upstream = outboundProxy is null ? null : new UpstreamConnection(outboundProxy, () => listenOptions?.IPEndPoint);
         using var httpHandler = new SocketsHttpHandler
         {
-            UseProxy = OutboundProxy is not null,
-            Proxy = OutboundProxy,
+            UseProxy = outboundProxy is not null,
+            Proxy = outboundProxy,
             ConnectCallback = upstream is null ? null : upstream.ConnectHttpAsync,
             AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.All,
@@ -126,7 +127,7 @@ public sealed class KestrelProxyEngine(
             })
             : null;
         var handler = new ProxyConnectionHandler(
-            ca, forwarder, pipeline, watchList, processFilter, _logger, upstream,
+            ca, forwarder, pipeline, watchList, processFilter, _logger, upstream, outboundProxy,
             inactivityTimer is null ? null : inactivityTimer.Reset);
 
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());

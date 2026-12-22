@@ -43,7 +43,7 @@ namespace DevProxy.Proxy.Kestrel.Internal;
 /// them to plugins for inspection/mocking. Until then this is a transparent relay.
 /// </para>
 /// </summary>
-internal sealed class WebSocketRelay(ILogger logger, UpstreamConnection? upstream = null)
+internal sealed class WebSocketRelay(ILogger logger, UpstreamConnection? upstream = null, ProxyErrorRedactor? redactor = null)
 {
     private const int MaxResponseHeadBytes = 64 * 1024;
 
@@ -89,7 +89,7 @@ internal sealed class WebSocketRelay(ILogger logger, UpstreamConnection? upstrea
         }
         catch (Exception ex) when (ex is SocketException or HttpRequestException)
         {
-            logger.LogDebug(ex, "WebSocket connect to {Host}:{Port} failed", origin.Host, origin.Port);
+            logger.LogDebug(redactor?.Redact(ex) ?? ex, "WebSocket connect to {Host}:{Port} failed", origin.Host, origin.Port);
             return false;
         }
 

@@ -11,6 +11,7 @@ using System.Text;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Proxy.Kestrel;
 using DevProxy.Proxy.Kestrel.Internal;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -131,5 +132,99 @@ public sealed class OutboundProxyIntegrationTests
         {
             paths.Delete(recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task ForwardError_DoesNotLogProxyCredentials()
+    {
+        using var upstream = new TcpListener(IPAddress.Loopback, 0);
+        upstream.Start();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        var paths = Directory.CreateTempSubdirectory("devproxy-upstream-redaction-");
+        try
+        {
+            using var ca = new CertificateAuthority(Path.Combine(paths.FullName, "root.pfx"), Path.Combine(paths.FullName, "leaves"));
+            var config = new TestProxyConfiguration { Port = 0, IPAddress = "127.0.0.1", AsSystemProxy = false };
+            var logs = new ExceptionCapturingLoggerFactory();
+            using var engine = new KestrelProxyEngine(ca, [], KestrelProxyHarness.BuildUrlsToWatch("127.0.0.2"), config, [], logs)
+            {
+                OutboundProxy = new FixedProxy(new Uri($"http://test-user:s%40cret-pass@{upstream.LocalEndpoint}")),
+            };
+            await engine.StartAsync(ct);
+            try
+            {
+                Assert.True(await engine.Started.WaitAsync(ct));
+                var rejection = RejectConnectAsync(upstream, ct);
+                using var handler = new HttpClientHandler
+                {
+                    Proxy = new WebProxy($"http://127.0.0.1:{config.Port}"),
+                    ServerCertificateCustomValidationCallback = (_, _, _, _) => true,
+                };
+                using var client = new HttpClient(handler);
+                using var response = await client.GetAsync(new Uri("https://127.0.0.2/"), ct);
+                Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+                await rejection;
+            }
+            finally
+            {
+                await engine.StopAsync(CancellationToken.None);
+            }
+
+            var logged = logs.Entries;
+            Assert.Contains(logged, entry => entry.Contains("407", StringComparison.Ordinal) &&
+                entry.Contains(upstream.LocalEndpoint.ToString()!, StringComparison.Ordinal));
+            Assert.All(logged, entry =>
+            {
+                Assert.DoesNotContain("test-user", entry, StringComparison.Ordinal);
+                Assert.DoesNotContain("cret-pass", entry, StringComparison.Ordinal);
+            });
+        }
+        finally
+        {
+            paths.Delete(recursive: true);
+        }
+
+        static async Task RejectConnectAsync(TcpListener listener, CancellationToken ct)
+        {
+            using var client = await listener.AcceptTcpClientAsync(ct);
+            await using var stream = client.GetStream();
+            var request = await new Http1ConnectionReader(stream).ReadHeadAsync(ct);
+            Assert.Equal("CONNECT", request?.Method);
+            await stream.WriteAsync("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(), ct);
+        }
+    }
+
+    private sealed class FixedProxy(Uri address) : IWebProxy
+    {
+        public ICredentials? Credentials { get; set; }
+
+        public Uri GetProxy(Uri destination) => address;
+
+        public bool IsBypassed(Uri host) => false;
+    }
+
+    private sealed class ExceptionCapturingLoggerFactory : ILoggerFactory, ILogger
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _entries = new();
+
+        public IReadOnlyList<string> Entries => [.. _entries];
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public void AddProvider(ILoggerProvider provider)
+        {
+        }
+
+        public void Dispose()
+        {
+        }
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            _entries.Enqueue($"{formatter(state, exception)} {exception} {exception?.Message} {exception?.StackTrace}");
     }
 }
