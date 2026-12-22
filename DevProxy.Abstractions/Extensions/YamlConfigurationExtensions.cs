@@ -150,6 +150,25 @@ public sealed class YamlConfigurationProvider : FileConfigurationProvider, IEnvi
                 ? key
                 : $"{prefix}{ConfigurationPath.KeyDelimiter}{key}";
 
+            // An explicit sequence or scalar replaces the merged value, so remove
+            // what the merge added for this key, such as the marker of an empty
+            // sequence or items beyond the length of the explicit sequence
+            if (entry.Value is not YamlMappingNode && mergedValues.Count > 0)
+            {
+                var childPrefix = newPrefix + ConfigurationPath.KeyDelimiter;
+                foreach (var mergedKey in mergedValues.Keys)
+                {
+                    var fullKey = string.IsNullOrEmpty(prefix)
+                        ? mergedKey
+                        : $"{prefix}{ConfigurationPath.KeyDelimiter}{mergedKey}";
+                    if (fullKey.Equals(newPrefix, StringComparison.OrdinalIgnoreCase) ||
+                        fullKey.StartsWith(childPrefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _ = Data.Remove(fullKey);
+                    }
+                }
+            }
+
             FlattenYamlNode(entry.Value, newPrefix);
         }
     }

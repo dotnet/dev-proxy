@@ -434,6 +434,21 @@ public sealed class ConfigCompositionTests : IDisposable
     }
 
     [Theory]
+    [InlineData("defaults: &defaults\n  include: []\n<<: *defaults\ninclude:\n  - a/devproxyrc.json\n")]
+    [InlineData("defaults: &defaults\n  include:\n    - a/devproxyrc.json\n    - b/devproxyrc.json\n<<: *defaults\ninclude:\n  - a/devproxyrc.json\n")]
+    public void ExplicitYamlSequenceReplacesMergedSequence(string rootConfig)
+    {
+        _ = WriteFile("a/devproxyrc.json", """{ "plugins": [] }""");
+        _ = WriteFile("b/devproxyrc.json", """{ "plugins": [] }""");
+        var rootConfigFile = WriteFile("devproxyrc.yaml", rootConfig);
+
+        var configuration = BuildConfiguration(rootConfigFile);
+
+        Assert.Equal([Path.Combine(_tempDir, "a", "devproxyrc.json")],
+            ConfigComposition.GetIncludePaths(configuration, rootConfigFile).Select(Path.GetFullPath));
+    }
+
+    [Theory]
     [InlineData("devproxyrc.json", """{ "include": ["a/devproxyrc.json"], "watchPids": [] }""")]
     [InlineData("devproxyrc.json", """{ "include": ["a/devproxyrc.json"], "watchPids": null }""")]
     [InlineData("devproxyrc.yaml", "include:\n  - a/devproxyrc.json\nwatchPids: []\n")]
