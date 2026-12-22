@@ -51,7 +51,8 @@ isolated_pids() {
     pid=${environ#/proc/}
     pid=${pid%/environ}
     # Silence stderr before the input redirect: other users' environ files are unreadable.
-    tr '\0' '\n' 2>/dev/null <"$environ" | grep -qxF "XDG_CONFIG_HOME=$proxy_home/.config" && echo "$pid"
+    # grep reads all input (no -q), so tr can't get SIGPIPE and fail the pipeline under pipefail.
+    tr '\0' '\n' 2>/dev/null <"$environ" | grep -xF "XDG_CONFIG_HOME=$proxy_home/.config" >/dev/null && echo "$pid"
   done
   return 0
 }
