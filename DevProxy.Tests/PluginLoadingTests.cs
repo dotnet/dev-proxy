@@ -206,6 +206,36 @@ namespace DevProxy.Tests
         }
 
         [Fact]
+        public void CreatePlugin_CapabilityPluginWithKeyedService_ResolvesKeyedInstance()
+        {
+            var unkeyed = new KeyedDependency();
+            var keyed = new KeyedDependency();
+            using var serviceProvider = new ServiceCollection()
+                .AddSingleton(unkeyed)
+                .AddKeyedSingleton(KeyedHttpPlugin.ServiceKey, keyed)
+                .BuildServiceProvider();
+
+            var plugin = Assert.IsType<KeyedHttpPlugin>(
+                PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(KeyedHttpPlugin), includedConfigFile: null, new HashSet<UrlToWatch>(), EmptySection));
+
+            Assert.Same(keyed, plugin.Dependency);
+        }
+
+        [Fact]
+        public void CreatePlugin_CapabilityPluginWithKeyedOnlyService_UsesKeyedConstructor()
+        {
+            var keyed = new KeyedDependency();
+            using var serviceProvider = new ServiceCollection()
+                .AddKeyedSingleton(KeyedHttpPlugin.ServiceKey, keyed)
+                .BuildServiceProvider();
+
+            var plugin = Assert.IsType<KeyedHttpPlugin>(
+                PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(KeyedHttpPlugin), includedConfigFile: null, new HashSet<UrlToWatch>(), EmptySection));
+
+            Assert.Same(keyed, plugin.Dependency);
+        }
+
+        [Fact]
         public void IsConfigurablePlugin_CapabilityPluginWithConfigSection_ReturnsTrue()
         {
             Assert.True(PluginServiceExtensions.IsConfigurablePlugin(typeof(SectionOnlyHttpPlugin), out _));
@@ -540,6 +570,24 @@ namespace DevProxy.Tests
         {
             Section = section;
             ArgumentNullException.ThrowIfNull(name);
+        }
+    }
+
+    public sealed class KeyedDependency;
+
+    public sealed class KeyedHttpPlugin : HttpPluginBase
+    {
+        public const string ServiceKey = "keyed";
+
+        public KeyedDependency? Dependency { get; }
+
+        public KeyedHttpPlugin()
+        {
+        }
+
+        public KeyedHttpPlugin([FromKeyedServices(ServiceKey)] KeyedDependency dependency)
+        {
+            Dependency = dependency;
         }
     }
 

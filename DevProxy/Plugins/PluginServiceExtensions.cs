@@ -352,11 +352,23 @@ static class PluginServiceExtensions
         // example, an IConfiguration parameter gets the root configuration
         // from DI rather than the plugin's section
         var isService = serviceProvider.GetService<IServiceProviderIsService>();
+        static object? serviceKey(ParameterInfo p) => p.GetCustomAttribute<FromKeyedServicesAttribute>()?.Key;
+        bool isResolvableService(ParameterInfo p) => serviceKey(p) is { } key
+            ? isService is IServiceProviderIsKeyedService isKeyedService
+                ? isKeyedService.IsKeyedService(p.ParameterType, key)
+                : getService(p) is not null
+            : isService?.IsService(p.ParameterType) ?? getService(p) is not null;
+        object? getService(ParameterInfo p) => serviceKey(p) is { } key
+            ? (serviceProvider as IKeyedServiceProvider)?.GetKeyedService(p.ParameterType, key)
+            : serviceProvider.GetService(p.ParameterType);
+        object getRequiredService(ParameterInfo p) => serviceKey(p) is { } key
+            ? serviceProvider.GetRequiredKeyedService(p.ParameterType, key)
+            : serviceProvider.GetRequiredService(p.ParameterType);
         bool canResolve(ParameterInfo p) =>
             p.ParameterType == typeof(IConfigurationSection) ||
             p.ParameterType == typeof(ISet<UrlToWatch>) ||
             p.HasDefaultValue ||
-            (isService?.IsService(p.ParameterType) ?? serviceProvider.GetService(p.ParameterType) is not null);
+            isResolvableService(p);
         var constructors = pluginType.GetConstructors();
         var constructor = constructors.FirstOrDefault(c => c.IsDefined(typeof(ActivatorUtilitiesConstructorAttribute), inherit: false)) ??
             constructors
@@ -370,8 +382,8 @@ static class PluginServiceExtensions
             p.ParameterType == typeof(IConfigurationSection) ? configSection :
             p.ParameterType == typeof(ISet<UrlToWatch>) ? urlsToWatch :
             p.ParameterType == typeof(IProxyConfiguration) && includedConfiguration is not null ? includedConfiguration :
-            serviceProvider.GetService(p.ParameterType) ??
-                (p.HasDefaultValue ? p.DefaultValue : serviceProvider.GetRequiredService(p.ParameterType)));
+            getService(p) ??
+                (p.HasDefaultValue ? p.DefaultValue : getRequiredService(p)));
 
         return (IProxyPlugin)constructor.Invoke(BindingFlags.DoNotWrapExceptions, binder: null, [.. values], culture: null);
     }
