@@ -193,6 +193,7 @@ static class PluginServiceExtensions
         }
 
         _ = services.AddSingleton<ISet<UrlToWatch>>(GetGloballyWatchedUrls(pluginSources));
+        _ = services.AddSingleton<PluginInitializer>();
 
         // Expose each capability as a list of the plugins that have it, in
         // configuration order
@@ -269,7 +270,6 @@ static class PluginServiceExtensions
         {
             var plugin = CreatePlugin(sp, pluginType, includedConfigFile, urlsToWatch, configSection);
             AssignReportKey(plugin, reportKey);
-            InitializePlugin(plugin, sp);
             return plugin;
         });
         logger.LogDebug("Registered plugin {PluginName}.", pluginRef.Name);
@@ -386,32 +386,6 @@ static class PluginServiceExtensions
                 (p.HasDefaultValue ? p.DefaultValue : getRequiredService(p)));
 
         return (IProxyPlugin)constructor.Invoke(BindingFlags.DoNotWrapExceptions, binder: null, [.. values], culture: null);
-    }
-
-    private static void InitializePlugin(IProxyPlugin plugin, IServiceProvider serviceProvider)
-    {
-        try
-        {
-            // we don't have a cancellation token right now, because this
-            // stage is synchronous, but if the implementation changes
-            // in the future then we won't need to change the interface
-#pragma warning disable VSTHRD002
-            PluginCapabilities.ForHost(plugin).InitializeAsync(new() { ServiceProvider = serviceProvider, IsProxyCommand = DevProxyCommand.IsProxyCommand }, CancellationToken.None).Wait();
-#pragma warning restore VSTHRD002
-        }
-        catch (Exception ex)
-        {
-            var docsLink = DocsLinks.ForPlugin(plugin.GetType());
-            if (docsLink is not null)
-            {
-                var message = (ex is AggregateException { InnerException: { } inner } ? inner.Message : ex.Message).TrimEnd('.');
-                // Resolve the logger from the live provider; the one used during
-                // registration belongs to a provider that's already disposed.
-                var logger = serviceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("Plugins");
-                logger.LogError("Failed to initialize plugin {PluginName}: {ErrorMessage}. Docs: {DocsUrl}", plugin.Name, message, docsLink);
-            }
-            throw;
-        }
     }
 
     internal static PluginLoadContext GetPluginLoadContext(string pluginLocation)

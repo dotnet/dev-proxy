@@ -7,11 +7,9 @@
       "type": "string"
     },
     "mockFile": {
-      "type": "string"
+      "type": "string",
+      "default": "mock-request.json"
     }
   },
-  "required": [
-    "mockFile"
-  ],
   "additionalProperties": false
 }
