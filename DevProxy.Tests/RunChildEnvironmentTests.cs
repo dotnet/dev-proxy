@@ -89,6 +89,7 @@ public class RunChildEnvironmentTests
     [InlineData("example.com,.corp,corp", "example.com|*.example.com|corp|*.corp")]
     [InlineData("*.example.com,10.0.0.0/8,*", "*.example.com|*")]
     [InlineData("[::1],fe80::1", "[::1]|[fe80::1]")]
+    [InlineData("example.com:8080,10.0.0.1:443,[::1]:8000,example.com", "example.com|*.example.com|10.0.0.1|[::1]")]
     public void ToJavaNonProxyHosts_ConvertsNoProxyEntries(string noProxy, string expected) =>
         Assert.Equal(expected, RunChildEnvironment.ToJavaNonProxyHosts(noProxy));
 

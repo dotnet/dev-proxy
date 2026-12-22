@@ -195,6 +195,8 @@ internal sealed class RunChildEnvironment : IDisposable
     // Converts NO_PROXY entries to Java's http.nonProxyHosts syntax. A NO_PROXY domain, with or
     // without a leading dot, matches the domain and its subdomains, while Java matches patterns
     // exactly, so domains get both patterns. Java doesn't support CIDR ranges, so they're skipped.
+    // Java matches hosts without ports, so a port is removed and the entry bypasses the proxy for
+    // the host on all ports.
     internal static string ToJavaNonProxyHosts(string noProxy)
     {
         ArgumentNullException.ThrowIfNull(noProxy);
@@ -202,6 +204,8 @@ internal sealed class RunChildEnvironment : IDisposable
         var hosts = noProxy
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Where(entry => !entry.Contains('/', StringComparison.Ordinal))
+            .Select(RemovePort)
+            .Where(entry => entry.Length > 0)
             .SelectMany(entry => entry switch
             {
                 _ when IPAddress.TryParse(entry, out var address) => address.AddressFamily == AddressFamily.InterNetworkV6 ? [$"[{entry.Trim('[', ']')}]"] : [entry],
@@ -210,6 +214,23 @@ internal sealed class RunChildEnvironment : IDisposable
             })
             .Distinct(StringComparer.OrdinalIgnoreCase);
         return string.Join('|', hosts);
+    }
+
+    // Removes the port from host:port and [IPv6]:port. Unbracketed IPv6 addresses have no port.
+    internal static string RemovePort(string entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+
+        if (entry.Length > 0 && entry[0] == '[')
+        {
+            var end = entry.IndexOf(']', StringComparison.Ordinal);
+            return end > 0 ? entry[..(end + 1)] : entry;
+        }
+
+        var colon = entry.IndexOf(':', StringComparison.Ordinal);
+        return colon >= 0 && colon == entry.LastIndexOf(':', StringComparison.Ordinal) && entry[(colon + 1)..].All(char.IsAsciiDigit)
+            ? entry[..colon]
+            : entry;
     }
 
     // The JVM splits JAVA_TOOL_OPTIONS at whitespace, removes single and double quotes, and
