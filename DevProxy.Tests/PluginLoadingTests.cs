@@ -156,6 +156,29 @@ namespace DevProxy.Tests
         }
 
         [Fact]
+        public void AddPlugins_PluginKeyDiffersFromPosition_PassesConfigOfThatKey()
+        {
+            // like the YAML provider, which drops an empty item, leaving a gap in the keys
+            var services = AddPlugins("""
+                { "urlsToWatch": ["https://api.example.com/*"] }
+                """, new()
+            {
+                ["plugins:1:name"] = "LatencyPlugin",
+                ["plugins:1:pluginPath"] = JsonSerializer.Deserialize<string>(RealPluginPath),
+                ["plugins:1:config:minMs"] = "10",
+            });
+
+            using var provider = services
+                .AddSingleton<IProxyConfiguration>(new FakeProxyConfiguration())
+                .AddSingleton<HttpClient>()
+                .BuildServiceProvider();
+            var plugin = Assert.Single(provider.GetServices<IPlugin>());
+            var section = Assert.IsAssignableFrom<IConfigurationSection>(plugin.GetType().GetProperty("ConfigurationSection")!.GetValue(plugin));
+            Assert.Equal("plugins:1:config", section.Path);
+            Assert.Equal("10", section["minMs"]);
+        }
+
+        [Fact]
         public void AddPlugins_ConfigAndConfigSection_DoesNotRegisterPlugin()
         {
             var services = AddPlugins($$"""
@@ -182,14 +205,14 @@ namespace DevProxy.Tests
             return pluginPath;
         }
 
-        private static ServiceCollection AddPlugins(string config)
+        private static ServiceCollection AddPlugins(string config, Dictionary<string, string?>? settings = null)
         {
             var directory = Directory.CreateTempSubdirectory("devproxy-plugin-tests").FullName;
             try
             {
                 var configFile = Path.Combine(directory, "devproxyrc.json");
                 File.WriteAllText(configFile, config);
-                var configuration = new ConfigurationBuilder().AddJsonFile(configFile).Build();
+                var configuration = new ConfigurationBuilder().AddJsonFile(configFile).AddInMemoryCollection(settings ?? []).Build();
                 var services = new ServiceCollection();
                 _ = services.AddLogging();
                 _ = services.AddPlugins(configuration, new DevProxyConfigOptions());

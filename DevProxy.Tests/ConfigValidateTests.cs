@@ -204,6 +204,47 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
+    public async Task SkipsInlinePluginConfigChecksOfConfigSchemaWhenSchemaValidationIsDisabled()
+    {
+        var schemaUrl = $"https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v{ProxyUtils.NormalizeVersion(ProxyUtils.ProductVersion)}/rc.schema.json";
+        var result = await ValidateAsync($$"""
+            {
+              "$schema": "{{schemaUrl}}",
+              "validateSchemas": false,
+              "plugins": [
+                { "name": "GenericRandomErrorPlugin", "config": { "errorsFile": "errors.json", "rate": "high" } }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        Assert.DoesNotContain(GetMessages(result, "errors"), e => e.Message.Contains("plugins[0].config", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("\"high\"", "String")]
+    [InlineData("[]", "Array")]
+    [InlineData("null", "Null")]
+    public async Task ReportsInlinePluginConfigThatIsNotAnObject(string config, string kind)
+    {
+        var schemaUrl = $"https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v{ProxyUtils.NormalizeVersion(ProxyUtils.ProductVersion)}/rc.schema.json";
+        var result = await ValidateAsync($$"""
+            {
+              "$schema": "{{schemaUrl}}",
+              "plugins": [
+                { "name": "Plugin", "pluginPath": "plugin.dll", "enabled": false, "config": {{config}} }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        // reported once, not also by the config schema
+        var error = Assert.Single(GetMessages(result, "errors"), e => e.Path == "plugins[0].config" || e.Message.Contains("plugins[0].config", StringComparison.Ordinal));
+        Assert.Equal("plugins[0].config", error.Path);
+        Assert.Equal($"Expected an object but got {kind}", error.Message);
+    }
+
+    [Fact]
     public async Task ReportsInvalidInlinePluginConfig()
     {
         var result = await ValidateAsync($$"""

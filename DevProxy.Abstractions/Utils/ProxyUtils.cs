@@ -557,6 +557,12 @@ public static class ProxyUtils
 
     // Downloaded schemas are cached per process. Changes to a schema
     // published online are picked up the next time Dev Proxy starts.
+    // limits for loading the schemas that a schema references, so that a
+    // schema can't stall validation or use excessive memory
+    internal const int MaxReferencedSchemas = 100;
+    internal const int MaxSchemasLength = 10 * 1024 * 1024;
+    private static readonly TimeSpan _referencedSchemasTimeout = TimeSpan.FromSeconds(30);
+
     private static async Task<JSchema> GetSchemaAsync(string schemaUrl, HttpClient httpClient, ILogger logger, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(httpClient);
@@ -579,8 +585,10 @@ public static class ProxyUtils
     /// <summary>
     /// Parses a schema and the schemas it references by URL, such as the
     /// plugin schemas that the config schema references for inline plugin
-    /// configuration. References are resolved relative to <paramref name="schemaUrl"/>.
+    /// configuration. References are resolved relative to <paramref name="schemaUrl"/>
+    /// or the <c>$id</c> of the schema that contains them.
     /// </summary>
+    /// <exception cref="InvalidDataException">The referenced schemas exceed the limits for their number, size or loading time.</exception>
     private static async Task<JSchema> ParseSchemaAsync(string schemaUrl, string schemaContents, Func<Uri, CancellationToken, Task<string>> loadReferencedSchemaAsync, CancellationToken cancellationToken)
     {
         if (!Uri.TryCreate(schemaUrl, UriKind.Absolute, out var baseUri))
@@ -591,25 +599,40 @@ public static class ProxyUtils
         var resolver = new JSchemaPreloadedResolver();
         var loaded = new HashSet<string>(StringComparer.Ordinal) { GetUriWithoutFragment(baseUri).AbsoluteUri };
         var pending = new Queue<(Uri BaseUri, string Contents)>([(baseUri, schemaContents)]);
-        while (pending.TryDequeue(out var schema))
+        var totalLength = schemaContents.Length;
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(_referencedSchemasTimeout);
+        try
         {
-            foreach (var reference in GetExternalSchemaReferences(schema.Contents))
+            while (pending.TryDequeue(out var schema))
             {
-                if (!Uri.TryCreate(schema.BaseUri, reference, out var referenceUri))
+                foreach (var referenceUri in GetExternalSchemaReferences(schema.BaseUri, schema.Contents))
                 {
-                    continue;
-                }
+                    if (!loaded.Add(referenceUri.AbsoluteUri))
+                    {
+                        continue;
+                    }
 
-                referenceUri = GetUriWithoutFragment(referenceUri);
-                if (!loaded.Add(referenceUri.AbsoluteUri))
-                {
-                    continue;
-                }
+                    if (loaded.Count - 1 > MaxReferencedSchemas)
+                    {
+                        throw new InvalidDataException($"Schema {schemaUrl} references more than {MaxReferencedSchemas} schemas");
+                    }
 
-                var contents = await loadReferencedSchemaAsync(referenceUri, cancellationToken);
-                resolver.Add(referenceUri, contents);
-                pending.Enqueue((referenceUri, contents));
+                    var contents = await loadReferencedSchemaAsync(referenceUri, timeoutCts.Token);
+                    totalLength += contents.Length;
+                    if (totalLength > MaxSchemasLength)
+                    {
+                        throw new InvalidDataException($"Schema {schemaUrl} and the schemas it references are larger than {MaxSchemasLength} characters");
+                    }
+
+                    resolver.Add(referenceUri, contents);
+                    pending.Enqueue((referenceUri, contents));
+                }
             }
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new InvalidDataException($"Loading the schemas that {schemaUrl} references took longer than {_referencedSchemasTimeout.TotalSeconds} seconds", ex);
         }
 
         return JSchema.Parse(schemaContents, new JSchemaReaderSettings { Resolver = resolver, BaseUri = baseUri });
@@ -625,13 +648,68 @@ public static class ProxyUtils
                 ? string.Format(CultureInfo.InvariantCulture, "{0} Path '{1}', line {2}, position {3}.", error.Message, error.Path, error.LineNumber, error.LinePosition)
                 : string.Format(CultureInfo.InvariantCulture, "{0} Path '{1}'.", error.Message, error.Path)];
 
-    private static IEnumerable<string> GetExternalSchemaReferences(string schemaContents) =>
-        (JToken.Parse(schemaContents) is JContainer container ? container.DescendantsAndSelf() : [])
-            .OfType<JProperty>()
-            .Where(p => p.Name == "$ref" && p.Value.Type == JTokenType.String)
-            .Select(p => p.Value.Value<string>()!)
-            .Where(r => r.Length > 0 && r[0] != '#')
-            .Distinct(StringComparer.Ordinal);
+    // keywords whose values are data, not schemas, so a $ref in them isn't a reference
+    private static readonly HashSet<string> _schemaDataKeywords = new(["const", "default", "enum", "example", "examples"], StringComparer.Ordinal);
+    // keywords whose values map names, which can be anything, to schemas
+    private static readonly HashSet<string> _schemaMapKeywords = new(["$defs", "definitions", "dependentSchemas", "patternProperties", "properties"], StringComparer.Ordinal);
+
+    /// <returns>The absolute URLs, without fragment, of the schemas that the schema references.</returns>
+    private static HashSet<Uri> GetExternalSchemaReferences(Uri baseUri, string schemaContents)
+    {
+        var references = new HashSet<Uri>();
+        AddExternalSchemaReferences(JToken.Parse(schemaContents), baseUri, isSchemaMap: false, references);
+        return references;
+    }
+
+    private static void AddExternalSchemaReferences(JToken token, Uri baseUri, bool isSchemaMap, HashSet<Uri> references)
+    {
+        if (token is JArray array)
+        {
+            foreach (var item in array)
+            {
+                AddExternalSchemaReferences(item, baseUri, isSchemaMap: false, references);
+            }
+            return;
+        }
+
+        if (token is not JObject schema)
+        {
+            return;
+        }
+
+        if (isSchemaMap)
+        {
+            foreach (var property in schema.Properties())
+            {
+                AddExternalSchemaReferences(property.Value, baseUri, isSchemaMap: false, references);
+            }
+            return;
+        }
+
+        // references are relative to the closest $id
+        if (schema.TryGetValue("$id", StringComparison.Ordinal, out var id) && id.Type == JTokenType.String &&
+            Uri.TryCreate(baseUri, id.Value<string>(), out var idUri))
+        {
+            baseUri = idUri;
+        }
+
+        foreach (var property in schema.Properties())
+        {
+            if (property.Name == "$ref")
+            {
+                var reference = property.Value.Type == JTokenType.String ? property.Value.Value<string>() : null;
+                if (reference is { Length: > 0 } && reference[0] != '#' &&
+                    Uri.TryCreate(baseUri, reference, out var referenceUri))
+                {
+                    _ = references.Add(GetUriWithoutFragment(referenceUri));
+                }
+            }
+            else if (!_schemaDataKeywords.Contains(property.Name))
+            {
+                AddExternalSchemaReferences(property.Value, baseUri, _schemaMapKeywords.Contains(property.Name), references);
+            }
+        }
+    }
 
     private static Uri GetUriWithoutFragment(Uri uri) =>
         new UriBuilder(uri) { Fragment = string.Empty }.Uri;

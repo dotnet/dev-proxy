@@ -995,23 +995,21 @@ sealed class ConfigCommand : Command
                 }
             }
 
-            // whether the config schema, which also describes inline plugin config, was applied
-            var isValidatedAgainstSchema = false;
+            // the config schema can also report errors in inline plugin config,
+            // which are added after the plugins are validated
+            var schemaErrorsIndex = errors.Count;
+            List<string> schemaErrors = [];
             if (!string.IsNullOrWhiteSpace(schemaUrl))
             {
                 var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync(
                     configJson, schemaUrl, httpClient, logger, cancellationToken);
-                isValidatedAgainstSchema = result.Status != SchemaValidationStatus.SchemaUnavailable;
                 if (result.Status == SchemaValidationStatus.SchemaUnavailable)
                 {
                     warnings.Add(new("$schema", $"Could not retrieve schema, skipping schema validation: {string.Join(", ", result.Errors)}"));
                 }
                 else if (result.Status == SchemaValidationStatus.Invalid)
                 {
-                    foreach (var error in result.Errors)
-                    {
-                        errors.Add(new("schema", error));
-                    }
+                    schemaErrors.AddRange(result.Errors);
                 }
 
                 ValidateSchemaVersion(schemaUrl, warnings);
@@ -1049,11 +1047,19 @@ sealed class ConfigCommand : Command
                 warnings.Add(new("urlsToWatch", "No URLs to watch configured"));
             }
 
+            HashSet<int> checkedInlineConfigs = [];
             if (pluginEntries is not null)
             {
-                await ValidatePluginSettingsAsync(
-                    configDoc.RootElement, configuration, pluginEntries, pluginTypes, urlPatterns.Count > 0, isValidatedAgainstSchema, httpClient, logger, errors, warnings, cancellationToken);
+                checkedInlineConfigs = await ValidatePluginSettingsAsync(
+                    configDoc.RootElement, configuration, pluginEntries, pluginTypes, urlPatterns.Count > 0, httpClient, logger, errors, warnings, cancellationToken);
             }
+
+            // Skip the config schema's errors in inline plugin config that was
+            // checked separately, to report each error once and only when
+            // schema validation is enabled
+            errors.InsertRange(schemaErrorsIndex, schemaErrors
+                .Where(error => !checkedInlineConfigs.Any(i => IsErrorInInlineConfig(error, i)))
+                .Select(error => new ValidationMessage("schema", error)));
 
             if (configuration is not null)
             {
@@ -1155,6 +1161,12 @@ sealed class ConfigCommand : Command
                 continue;
             }
 
+            if (entry.HasInlineConfig && !entry.HasObjectConfig &&
+                entry.Element.TryGetPropertyIgnoreCase(PluginReference.InlineConfigKey, out var inlineConfig))
+            {
+                errors.Add(new($"plugins[{i}].{PluginReference.InlineConfigKey}", $"Expected an object but got {inlineConfig.ValueKind}"));
+            }
+
             if (!entry.Enabled)
             {
                 continue;
@@ -1228,13 +1240,17 @@ sealed class ConfigCommand : Command
     /// the proxy starts: each plugin needs URLs to watch, and plugin config
     /// sections must exist and match the plugin's schema.
     /// </summary>
-    private static async Task ValidatePluginSettingsAsync(
+    /// <returns>
+    /// The indexes of the plugins whose inline config doesn't need the config
+    /// schema's checks, because it was validated here, it isn't an object,
+    /// which is reported here, or schema validation is disabled.
+    /// </returns>
+    private static async Task<HashSet<int>> ValidatePluginSettingsAsync(
         JsonElement rootElement,
         IConfiguration? configuration,
         List<PluginEntry> pluginEntries,
         Dictionary<int, Type> pluginTypes,
         bool hasGlobalUrls,
-        bool isValidatedAgainstSchema,
         HttpClient httpClient,
         ILogger logger,
         List<ValidationMessage> errors,
@@ -1245,6 +1261,10 @@ sealed class ConfigCommand : Command
             ? !(bool.TryParse(configuration["validateSchemas"], out var validateSchemasValue) && !validateSchemasValue)
             : !rootElement.TryGetPropertyIgnoreCase("validateSchemas", out var validateSchemasProp) || !IsFalse(validateSchemasProp);
 
+        var checkedInlineConfigs = pluginEntries
+            .Where(p => p.HasInlineConfig && (!validateSchemas || (!p.HasObjectConfig && p.Error is null && !string.IsNullOrEmpty(p.Name))))
+            .Select(p => p.Index)
+            .ToHashSet();
         foreach (var entry in pluginEntries)
         {
             var (i, plugin, name) = (entry.Index, entry.Element, entry.Name);
@@ -1288,7 +1308,7 @@ sealed class ConfigCommand : Command
                 }
             }
 
-            if (!validateSchemas || !hasRawSection)
+            if (!validateSchemas || !hasRawSection || (entry.HasInlineConfig && !entry.HasObjectConfig))
             {
                 continue;
             }
@@ -1310,11 +1330,8 @@ sealed class ConfigCommand : Command
             var sectionSchemaUrl = configuration?.GetSection(configPath)["$schema"] ?? rawSectionSchemaUrl;
             var hasOwnSchema = !string.IsNullOrWhiteSpace(sectionSchemaUrl);
             // like at startup, inline config of built-in plugins is validated against
-            // the plugin's schema, unless the config schema already did that, which
-            // it does for plugins loaded from the built-in plugins assembly path
-            var isValidatedByConfigSchema = isValidatedAgainstSchema &&
-                PluginReference.GetPluginPath(entry.PluginPath) == PluginReference.BuiltInPluginsPath;
-            if (!hasOwnSchema && entry.HasInlineConfig && !isValidatedByConfigSchema &&
+            // the plugin's schema
+            if (!hasOwnSchema && entry.HasInlineConfig &&
                 pluginTypes.TryGetValue(i, out var pluginType))
             {
                 sectionSchemaUrl = ProxyUtils.GetBuiltInPluginSchemaUrl(pluginType);
@@ -1331,8 +1348,12 @@ sealed class ConfigCommand : Command
                 {
                     warnings.Add(new($"{messagePath}.$schema", $"Could not retrieve schema, skipping schema validation: {string.Join(", ", result.Errors)}"));
                 }
-                else if (result.Status == SchemaValidationStatus.Invalid)
+                else
                 {
+                    if (entry.HasInlineConfig)
+                    {
+                        _ = checkedInlineConfigs.Add(i);
+                    }
                     foreach (var error in result.Errors)
                     {
                         errors.Add(new(messagePath, error));
@@ -1350,6 +1371,18 @@ sealed class ConfigCommand : Command
                 warnings.Add(new($"{messagePath}.$schema", versionWarning));
             }
         }
+
+        return checkedInlineConfigs;
+    }
+
+    // schema errors end with the JSON path, like "... Path 'plugins[0].config.rate', line 5, position 15."
+    private static bool IsErrorInInlineConfig(string error, int pluginIndex)
+    {
+        var path = $"Path 'plugins[{pluginIndex}].{PluginReference.InlineConfigKey}";
+        var start = error.LastIndexOf(path, StringComparison.Ordinal);
+        return start >= 0 &&
+            start + path.Length < error.Length &&
+            error[start + path.Length] is '\'' or '.' or '[';
     }
 
     private static bool IsFalse(JsonElement element) =>
@@ -1504,6 +1537,10 @@ sealed class ConfigCommand : Command
         string? Error)
     {
         public bool HasConflictingConfig => HasInlineConfig && !string.IsNullOrEmpty(ConfigSection);
+
+        public bool HasObjectConfig => Element.ValueKind == JsonValueKind.Object &&
+            Element.TryGetPropertyIgnoreCase(PluginReference.InlineConfigKey, out var config) &&
+            config.ValueKind == JsonValueKind.Object;
 
         // the configuration path of the plugin's settings, which startup passes to the plugin
         public string? ConfigPath => HasInlineConfig ? PluginReference.GetInlineConfigPath(Index) : ConfigSection;

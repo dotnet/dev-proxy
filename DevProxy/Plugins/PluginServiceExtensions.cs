@@ -35,7 +35,13 @@ static class PluginServiceExtensions
         var logger = serviceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("Plugins");
         using var scope = logger.BeginScope(nameof(AddPlugins));
 
-        var pluginReferences = configuration.GetSection("plugins").Get<List<PluginReference>>();
+        // bind each reference from its own section, because the section's key,
+        // which locates the plugin's inline config, can differ from its position
+        // in the list, for example when the YAML provider drops an empty item
+        var pluginReferences = configuration.GetSection("plugins").GetChildren()
+            .Select(PluginReference.FromSection)
+            .OfType<PluginReference>()
+            .ToList();
         var globallyWatchedUrls = (options.UrlsToWatch ?? configuration.GetSection("urlsToWatch").Get<List<string>>() ?? []).Select(ConvertToRegex).ToList();
 
         var schemaUrl = configuration.GetValue<string>("$schema");
@@ -51,15 +57,7 @@ static class PluginServiceExtensions
         if (options.Discover)
         {
             logger.LogWarning("Dev Proxy is running in URL discovery mode. Configured plugins and URLs to watch will be ignored.");
-            if (pluginReferences is null)
-            {
-                pluginReferences = [];
-            }
-            else
-            {
-                pluginReferences.Clear();
-            }
-
+            pluginReferences.Clear();
             pluginReferences.Add(new() { Name = "UrlDiscoveryPlugin" });
             pluginReferences.Add(new() { Name = "PlainTextReporter" });
 
@@ -67,7 +65,6 @@ static class PluginServiceExtensions
             globallyWatchedUrls.Add(ConvertToRegex("https://*/*"));
         }
 
-        pluginReferences ??= [];
         _ = services.AddSingleton(new EnabledPluginDeclarations(pluginReferences.Count(p => p.Enabled)));
 
         var defaultUrlsToWatch = globallyWatchedUrls.ToHashSet();
@@ -96,14 +93,15 @@ static class PluginServiceExtensions
             }
 
             // in discovery mode, plugin references don't come from the config file
-            var hasInlineConfig = !options.Discover && PluginReference.HasInlineConfig(configuration, pluginIndex);
+            var pluginSectionPath = pluginRef.SectionPath;
+            var hasInlineConfig = pluginSectionPath is not null && PluginReference.HasInlineConfig(configuration, pluginSectionPath);
             if (hasInlineConfig && !string.IsNullOrEmpty(pluginRef.ConfigSection))
             {
                 logger.LogError("Plugin {PluginName} has both config and configSection. Remove one of them to load the plugin.", pluginRef.Name);
                 continue;
             }
 
-            var configPath = hasInlineConfig ? PluginReference.GetInlineConfigPath(pluginIndex) : pluginRef.ConfigSection;
+            var configPath = hasInlineConfig ? PluginReference.GetInlineConfigPath(pluginSectionPath!) : pluginRef.ConfigSection;
             if (!hasInlineConfig && !string.IsNullOrEmpty(configPath) &&
                 DevProxyCommand.IsProxyCommand &&
                 !PluginReference.SectionExists(configuration, configPath))
@@ -157,7 +155,7 @@ static class PluginServiceExtensions
                     logger,
                     options.IsStdioMode);
                 var pluginConfiguration = string.IsNullOrEmpty(configPath) ? null : configuration.GetSection(configPath);
-                enabledPlugins.Add(new(pluginIndex, pluginRef.Name, FindPluginType(assembly, pluginRef.Name), pluginConfiguration));
+                enabledPlugins.Add(new(pluginRef.Index ?? pluginIndex, pluginRef.Name, FindPluginType(assembly, pluginRef.Name), pluginConfiguration));
             }
             catch (Exception ex)
             {

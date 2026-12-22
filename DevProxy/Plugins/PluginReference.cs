@@ -18,18 +18,36 @@ internal sealed class PluginReference
     public string? PluginPath { get; set; }
     public List<string>? UrlsToWatch { get; set; }
 
+    // The configuration path of the plugin reference, like plugins:0, if it
+    // comes from the configuration. Internal, so that it isn't bound
+    internal string? SectionPath { get; private set; }
+    internal int? Index => int.TryParse(ConfigurationPath.GetSectionKey(SectionPath ?? string.Empty), NumberStyles.None, CultureInfo.InvariantCulture, out var index) ? index : null;
+
+    internal static PluginReference? FromSection(IConfigurationSection section)
+    {
+        var reference = section.Get<PluginReference>();
+        if (reference is not null)
+        {
+            reference.SectionPath = section.Path;
+        }
+        return reference;
+    }
+
     internal static string GetPluginPath(string? pluginPath) =>
         string.IsNullOrWhiteSpace(pluginPath) ? BuiltInPluginsPath : pluginPath;
 
     internal static string GetInlineConfigPath(int index) =>
-        ConfigurationPath.Combine("plugins", index.ToString(CultureInfo.InvariantCulture), InlineConfigKey);
+        GetInlineConfigPath(ConfigurationPath.Combine("plugins", index.ToString(CultureInfo.InvariantCulture)));
+
+    internal static string GetInlineConfigPath(string pluginSectionPath) =>
+        ConfigurationPath.Combine(pluginSectionPath, InlineConfigKey);
 
     /// <summary>
-    /// Returns whether the plugin reference at <paramref name="index"/> has a
-    /// <c>config</c> property, including an empty or null one.
+    /// Returns whether the plugin reference at <paramref name="pluginSectionPath"/>
+    /// has a <c>config</c> property, including an empty or null one.
     /// </summary>
-    internal static bool HasInlineConfig(IConfiguration configuration, int index) =>
-        SectionExists(configuration, GetInlineConfigPath(index));
+    internal static bool HasInlineConfig(IConfiguration configuration, string pluginSectionPath) =>
+        SectionExists(configuration, GetInlineConfigPath(pluginSectionPath));
 
     /// <summary>
     /// Returns whether the configuration has the key at <paramref name="path"/>.

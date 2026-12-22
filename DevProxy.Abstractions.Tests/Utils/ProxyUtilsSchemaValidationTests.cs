@@ -181,6 +181,31 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
         Assert.Equal(2, handler.CallCount);
     }
 
+    [Fact]
+    public async Task ValidateJsonAgainstSchemaAsync_RemoteSchemaWithReference_ResolvesReferenceAgainstIdAndIgnoresExamples()
+    {
+        var referencedFile = $"{Guid.NewGuid()}.schema.json";
+        using var handler = new FakeHandler((request, _) => Ok(request.RequestUri!.AbsolutePath.EndsWith(referencedFile, StringComparison.Ordinal)
+            ? RequireNameSchema
+            : $$"""
+              {
+                "type": "object",
+                "properties": {
+                  "config": { "$id": "https://example.com/schemas/", "$ref": "{{referencedFile}}" },
+                  "default": { "type": "object" }
+                },
+                "examples": [ { "$ref": "example.json" } ]
+              }
+              """));
+
+        var (isValid, errors) = await ValidateAsync("""{ "config": { "other": 1 } }""", UniqueSchemaUrl("4.0.0"), handler);
+
+        Assert.False(isValid);
+        Assert.Contains(errors, e => e.Contains("name", StringComparison.Ordinal));
+        Assert.Equal(2, handler.CallCount);
+        Assert.Contains(new Uri($"https://example.com/schemas/{referencedFile}"), handler.RequestUris);
+    }
+
     private void WriteLocalSchema(string contents) =>
         File.WriteAllText(Path.Combine(_schemasFolder, _schemaFile), contents);
 
@@ -194,14 +219,19 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
     private static Task<HttpResponseMessage> Ok(string content) =>
         Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(content) });
 
-    private sealed class FakeHandler(Func<CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
+    private sealed class FakeHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
     {
-        public int CallCount { get; private set; }
+        public FakeHandler(Func<CancellationToken, Task<HttpResponseMessage>> respond) : this((_, cancellationToken) => respond(cancellationToken))
+        {
+        }
+
+        public int CallCount => RequestUris.Count;
+        public List<Uri?> RequestUris { get; } = [];
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            CallCount++;
-            return respond(cancellationToken);
+            RequestUris.Add(request.RequestUri);
+            return respond(request, cancellationToken);
         }
     }
 }
