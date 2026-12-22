@@ -12,6 +12,7 @@ sealed class ProxyStateController(
     IProxyState proxyState,
     IEnumerable<IHttpPlugin> plugins,
     IHostApplicationLifetime hostApplicationLifetime,
+    IProxyConfiguration proxyConfiguration,
     ILogger<ProxyStateController> logger) : IProxyStateController
 {
     private static readonly Lock consoleLock = new();
@@ -20,6 +21,7 @@ sealed class ProxyStateController(
 
     private readonly IEnumerable<IHttpPlugin> _plugins = plugins;
     private readonly IHostApplicationLifetime _hostApplicationLifetime = hostApplicationLifetime;
+    private readonly IProxyConfiguration _proxyConfiguration = proxyConfiguration;
     private readonly ILogger _logger = logger;
     private Action<Exception> ExceptionHandler => ex => _logger.LogError(ex, "An error occurred in a plugin");
 
@@ -91,8 +93,23 @@ sealed class ProxyStateController(
         _hostApplicationLifetime.StopApplication();
     }
 
-    private static void PrintRecordingIndicator(bool isRecording)
+    private void PrintRecordingIndicator(bool isRecording)
     {
+        // In JSON output, stderr carries JSONL records, so the indicator
+        // goes through the logger to stay machine-readable.
+        if (_proxyConfiguration.Output == OutputFormat.Json)
+        {
+            if (isRecording)
+            {
+                _logger.LogInformation("Recording started");
+            }
+            else
+            {
+                _logger.LogInformation("Recording stopped");
+            }
+            return;
+        }
+
         lock (consoleLock)
         {
             if (isRecording)

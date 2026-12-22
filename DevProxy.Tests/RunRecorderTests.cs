@@ -8,6 +8,7 @@ using DevProxy.Abstractions.Proxy.Http;
 using DevProxy.Commands;
 using DevProxy.Plugins;
 using DevProxy.Plugins.Behavior;
+using DevProxy.Plugins.Mocking;
 using DevProxy.Plugins.Reporters;
 using DevProxy.Plugins.Reporting;
 using DevProxy.Proxy;
@@ -815,6 +816,80 @@ public sealed class RunRecorderTests
         PluginOrderLint.PluginInfo validation = new(mockFirst ? 1 : 0, "OpenApiValidationPlugin", typeof(OpenApiValidationPlugin), ValidationConfig(onInvalidRequest));
 
         Assert.Empty(PluginOrderLint.GetWarnings(mockFirst ? [mock, validation] : [validation, mock]));
+    }
+
+    [Fact]
+    public void PluginOrderLint_OAuthProviderMockAfterAuth_Warns()
+    {
+        var warning = Assert.Single(PluginOrderLint.GetWarnings(
+        [
+            new(0, "AuthPlugin", typeof(AuthPlugin)),
+            new(1, "OAuthProviderMockPlugin", typeof(OAuthProviderMockPlugin))
+        ]));
+
+        Assert.Equal(1, warning.Index);
+        Assert.Contains("can't sign in", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("MockResponsePlugin")]
+    [InlineData("CrudApiPlugin")]
+    public void PluginOrderLint_AuthAfterMock_Warns(string mockPlugin)
+    {
+        var warning = Assert.Single(PluginOrderLint.GetWarnings(
+        [
+            new(0, mockPlugin, null),
+            new(1, "AuthPlugin", typeof(AuthPlugin))
+        ]));
+
+        Assert.Equal(1, warning.Index);
+        Assert.Contains(mockPlugin, warning.Message, StringComparison.Ordinal);
+        Assert.Contains("401 Unauthorized", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PluginOrderLint_LatencyAfterStdioMock_Warns()
+    {
+        var warning = Assert.Single(PluginOrderLint.GetWarnings(
+        [
+            new(0, "MockStdioResponsePlugin", null),
+            new(1, "LatencyPlugin", typeof(LatencyPlugin))
+        ]));
+
+        Assert.Equal(1, warning.Index);
+        Assert.Contains("without latency", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PluginOrderLint_RecommendedAuthAndLatencyOrder_DoesNotWarn() =>
+        Assert.Empty(PluginOrderLint.GetWarnings(
+        [
+            new(0, "RetryAfterPlugin", typeof(RetryAfterPlugin)),
+            new(1, "LatencyPlugin", typeof(LatencyPlugin)),
+            new(2, "OAuthProviderMockPlugin", typeof(OAuthProviderMockPlugin)),
+            new(3, "AuthPlugin", typeof(AuthPlugin)),
+            new(4, "MockResponsePlugin", null),
+            new(5, "MockStdioResponsePlugin", null),
+            new(6, "ExecutionSummaryPlugin", typeof(ExecutionSummaryPlugin)),
+            new(7, "MarkdownReporter", typeof(MarkdownReporter))
+        ]));
+
+    [Theory]
+    [InlineData("AuthPlugin", "OAuthProviderMockPlugin")]
+    [InlineData("MockResponsePlugin", "AuthPlugin")]
+    [InlineData("MockStdioResponsePlugin", "LatencyPlugin")]
+    public void PluginOrderLint_MisorderedPluginsAcrossIncludedFiles_IdentifiesBothFiles(string earlierPlugin, string laterPlugin)
+    {
+        var warning = Assert.Single(PluginOrderLint.GetWarnings(
+        [
+            new(2, earlierPlugin, null, ConfigFile: "first.json"),
+            new(0, laterPlugin, null, ConfigFile: "second.json")
+        ]));
+
+        Assert.Equal(0, warning.Index);
+        Assert.Equal("second.json", warning.ConfigFile);
+        Assert.StartsWith($"{laterPlugin} comes after {earlierPlugin} in first.json.", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("in the order of the includes", warning.Message, StringComparison.Ordinal);
     }
 
     private sealed class CapturingLogger : ILogger

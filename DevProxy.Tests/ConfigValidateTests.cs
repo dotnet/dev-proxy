@@ -1274,6 +1274,108 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Theory]
+    [InlineData("OpenApiValidationPlugin", "specsFolder", "broken", "doesn't exist")]
+    [InlineData("MinimalPermissionsPlugin", "apiSpecsFolderPath", "absolute", "absolute target")]
+    [InlineData("MinimalPermissionsGuidancePlugin", "apiSpecsFolderPath", "outside", "outside the project")]
+    [InlineData("OpenApiValidationPlugin", "specsFolder", "reentry", "outside the project")]
+    [InlineData("OpenApiValidationPlugin", "specsFolder", "chain", "outside the project")]
+    public async Task ReportsNonPortableLinksInConfiguredFolders(string plugin, string setting, string targetKind, string expectedMessage)
+    {
+        var project = Path.Combine(_tempDir, "project");
+        _ = Directory.CreateDirectory(Path.Combine(project, ".git"));
+        var configFile = Path.Combine(project, "devproxyrc.json");
+        var nested = Directory.CreateDirectory(Path.Combine(project, "specs", "nested")).FullName;
+        var outside = Directory.CreateDirectory(Path.Combine(_tempDir, "outside")).FullName;
+        var spec = Path.Combine(project, "shared", "spec.json");
+        await WriteFileAsync(spec, "{}");
+        await WriteFileAsync(configFile, GetDefaultInputConfig(plugin, $$"""{"{{setting}}":"specs"}"""));
+        var link = Path.Combine(nested, "entry");
+        switch (targetKind)
+        {
+            case "outside":
+                _ = Directory.CreateSymbolicLink(link, Path.GetRelativePath(nested, outside));
+                break;
+            case "chain":
+                _ = Directory.CreateSymbolicLink(Path.Combine(outside, "return"), Path.GetRelativePath(outside, Path.GetDirectoryName(spec)!));
+                _ = Directory.CreateSymbolicLink(link, Path.GetRelativePath(nested, Path.Combine(outside, "return")));
+                break;
+            case "absolute":
+                _ = File.CreateSymbolicLink(link, spec);
+                break;
+            case "reentry":
+                _ = File.CreateSymbolicLink(link, Path.Combine("..", "..", "..", "project", "shared", "spec.json"));
+                break;
+            default:
+                _ = File.CreateSymbolicLink(link, "missing.json");
+                break;
+        }
+
+        foreach (var portable in new[] { false, true })
+        {
+            var (exitCode, result) = await ValidateFileAsync(configFile, portable);
+
+            Assert.Equal(portable ? 2 : 0, exitCode);
+            var message = Assert.Single(GetMessages(result, portable ? "errors" : "warnings"),
+                m => m.Path == $"mySection.{setting}");
+            Assert.Contains(Path.Combine("specs", "nested", "entry"), message.Message, StringComparison.Ordinal);
+            Assert.Contains(expectedMessage, message.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReportsNestedFolderLinkRelativeToIncludedConfig(bool portable)
+    {
+        var rootConfig = Path.Combine(_tempDir, "devproxyrc.json");
+        var includedConfig = Path.Combine(_tempDir, "api", "devproxyrc.json");
+        var nestedFolder = Directory.CreateDirectory(Path.Combine(_tempDir, "api", "specs", "nested")).FullName;
+        // A folder with the same name next to the root config must not be checked instead.
+        _ = Directory.CreateDirectory(Path.Combine(_tempDir, "specs"));
+        _ = File.CreateSymbolicLink(Path.Combine(nestedFolder, "entry.json"), "missing.json");
+        await WriteFileAsync(rootConfig, """{"include":["api/devproxyrc.json"]}""");
+        await WriteFileAsync(includedConfig,
+            GetDefaultInputConfig("OpenApiValidationPlugin", """{"specsFolder":"specs"}"""));
+
+        var (exitCode, result) = await ValidateFileAsync(rootConfig, portable);
+
+        Assert.Equal(portable ? 2 : 0, exitCode);
+        var finding = Assert.Single(result.GetProperty(portable ? "errors" : "warnings").EnumerateArray(),
+            entry => entry.GetProperty("path").GetString() == "mySection.specsFolder");
+        Assert.Equal(includedConfig, finding.GetProperty("source").GetString());
+        var message = finding.GetProperty("message").GetString();
+        Assert.Contains(Path.Combine("specs", "nested", "entry.json"), message, StringComparison.Ordinal);
+        Assert.Contains("doesn't exist", message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChecksEntriesReachedThroughPortableDirectoryLink(bool broken)
+    {
+        var specs = Directory.CreateDirectory(Path.Combine(_tempDir, "specs")).FullName;
+        var shared = Directory.CreateDirectory(Path.Combine(_tempDir, "shared")).FullName;
+        await WriteFileAsync(Path.Combine(shared, "spec.json"), "{}");
+        _ = Directory.CreateSymbolicLink(Path.Combine(specs, "alias"), Path.Combine("..", "shared"));
+        _ = File.CreateSymbolicLink(Path.Combine(shared, "entry.json"), broken ? "missing.json" : "spec.json");
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync(
+            GetDefaultInputConfig("OpenApiValidationPlugin", """{"specsFolder":"specs"}"""), portable: true);
+
+        Assert.Equal(broken ? 2 : 0, exitCode);
+        if (broken)
+        {
+            var message = Assert.Single(GetMessages(result, "errors"));
+            Assert.Equal("mySection.specsFolder", message.Path);
+            Assert.Contains(Path.Combine("specs", "alias", "entry.json"), message.Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Empty(GetMessages(result, "errors"));
+        }
+    }
+
+    [Theory]
     [InlineData("MockResponsePlugin", """{ "mocksFile": "" }""", "mySection.mocksFile")]
     [InlineData("CrudApiPlugin", """{ "apiFile": "  " }""", "mySection.apiFile")]
     [InlineData("RateLimitingPlugin", """{ "whenLimitExceeded": "Custom", "customResponseFile": "" }""", "mySection.customResponseFile")]
