@@ -47,6 +47,7 @@ static class PluginOrderLint
     [
         RetryAfterPluginFirst,
         ReportersAfterReportingPlugins,
+        ReporterForReportingPlugin,
         RejectingOpenApiValidationBeforeMocks,
         OAuthProviderMockBeforeAuth,
         AuthBeforeMocks,
@@ -183,11 +184,24 @@ static class PluginOrderLint
         {
             return null;
         }
-        var producer = plugins.Skip(position + 1).FirstOrDefault(p => IsSubclassOf(p.Type, BaseReportingPluginTypeName));
+        var producer = plugins.Skip(position + 1).FirstOrDefault(p => IsReportingPlugin(p.Type));
         return producer.Name is not null
             ? $"{plugin.Name} comes before {Describe(producer, plugin)}. Reporters only write reports from plugins before them, so the report from {producer.Name} will be missing. Move reporters to the end of the plugins list.{GetIncludeOrderNote(producer, plugin)}"
             : null;
     }
+
+    // Reporting plugins only store their reports, so without a reporter after
+    // them, nothing writes the reports. When a reporter comes before them,
+    // ReportersAfterReportingPlugins already warns about it.
+    private static string? ReporterForReportingPlugin(IReadOnlyList<PluginInfo> plugins, int position)
+    {
+        var plugin = plugins[position];
+        return IsReportingPlugin(plugin.Type) && !plugins.Any(p => IsSubclassOf(p.Type, BaseReporterTypeName))
+            ? $"{plugin.Name} produces a report, but no reporter comes after it, so the report won't be written. Add MarkdownReporter, PlainTextReporter or JsonReporter after it."
+            : null;
+    }
+
+    internal static bool IsReportingPlugin(Type? type) => IsSubclassOf(type, BaseReportingPluginTypeName);
 
     // Compare by name because plugins load in their own load context
     private static bool IsSubclassOf(Type? type, string baseTypeFullName)

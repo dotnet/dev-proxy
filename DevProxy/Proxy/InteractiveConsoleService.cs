@@ -2,9 +2,11 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
+using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Commands;
 using DevProxy.Logging;
+using DevProxy.Plugins;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 
@@ -43,6 +45,8 @@ internal sealed class InteractiveConsoleService(
     ISystemConsole console,
     IServer server,
     IHostApplicationLifetime lifetime,
+    IEnumerable<IPlugin> plugins,
+    RunRecorder runRecorder,
     ILogger<InteractiveConsoleService> logger) : BackgroundService
 {
     // Matches the legacy engine's poll cadence; small enough to feel instant,
@@ -173,6 +177,33 @@ internal sealed class InteractiveConsoleService(
         {
             await controller.StopRecordingAsync(cancellationToken);
         }
+
+        WarnAboutReportsWithoutRecording();
+    }
+
+    // Reporting plugins only produce reports for recorded requests. Hot reload
+    // restarts Dev Proxy, which can still record afterwards, so only warn
+    // when Dev Proxy exits.
+    private void WarnAboutReportsWithoutRecording()
+    {
+        if (ConfigFileWatcher.IsRestarting || !runRecorder.Started || runRecorder.RecordingStarted)
+        {
+            return;
+        }
+
+        var reportingPlugins = plugins
+            .Where(p => p.Enabled && PluginOrderLint.IsReportingPlugin(p.GetType()))
+            .Select(p => p.Name)
+            .ToArray();
+        if (reportingPlugins.Length == 0)
+        {
+            return;
+        }
+
+        logger.LogWarning(
+            "Recording never started, so {Plugins} didn't produce a report. To get a report, start recording with --record, by pressing r or with POST /proxy {RequestBody}.",
+            string.Join(", ", reportingPlugins),
+            "{\"recording\": true}");
     }
 
     /// <summary>

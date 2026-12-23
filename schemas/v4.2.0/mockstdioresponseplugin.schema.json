@@ -17,8 +17,5 @@
       "description": "Set to true to block stdin requests that aren't mocked. Default is false."
     }
   },
-  "required": [
-    "mocksFile"
-  ],
   "additionalProperties": false
 }

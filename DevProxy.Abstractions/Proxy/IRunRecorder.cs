@@ -9,6 +9,18 @@ namespace DevProxy.Abstractions.Proxy;
 /// watched, which faults it injected and which checks plugins evaluated.
 /// The verdict is derived from this evidence, not from log severity.
 /// </summary>
+/// <remarks>
+/// Dev Proxy also records faults and violations from the request logs that
+/// plugins write: a log with a <see cref="RequestLogEvent"/> of kind
+/// <see cref="RequestLogEventKind.Fault"/> or
+/// <see cref="RequestLogEventKind.Violation"/>, or, for a log without
+/// structured data, a log with <see cref="MessageType.Chaos"/> or
+/// <see cref="MessageType.Violation"/>. When a plugin calls
+/// <see cref="RecordFault"/> or <see cref="RecordViolation"/> while Dev Proxy
+/// handles a request, the explicit call replaces the faults or violations,
+/// respectively, that Dev Proxy derived from that plugin's logs for the same
+/// request.
+/// </remarks>
 public interface IRunRecorder
 {
     /// <summary>
@@ -18,7 +30,8 @@ public interface IRunRecorder
 
     /// <summary>
     /// Records a fault that a plugin injected on purpose, such as an error
-    /// response, throttling or latency.
+    /// response, throttling or latency. Prefer logging the fault with a
+    /// <see cref="RequestLogEvent"/>, which records it automatically.
     /// </summary>
     /// <param name="pluginName">Name of the plugin that injected the fault.</param>
     /// <param name="finding">Short, stable description of the fault, such as <c>429 TooManyRequests</c>. Faults with the same plugin and finding are reported together. Don't include request-specific values, such as URLs or IDs.</param>
@@ -56,11 +69,33 @@ public interface IRunRecorder
     IDisposable BeginRequestChecks(DateTime requestReceivedAt);
 
     /// <summary>
+    /// Marks the asynchronous flow that handles a watched request, from when
+    /// Dev Proxy receives it until plugins processed its response. Faults and
+    /// violations derived from the request logs that plugins write in this
+    /// flow are recorded when the returned object is disposed, so that
+    /// explicit <see cref="RecordFault"/> and <see cref="RecordViolation"/>
+    /// calls for the same request take precedence over them. Disposing the
+    /// returned object more than once has no effect.
+    /// </summary>
+    IDisposable BeginRequest() => NoOpScope.Instance;
+
+    private sealed class NoOpScope : IDisposable
+    {
+        public static readonly NoOpScope Instance = new();
+
+        public void Dispose()
+        {
+        }
+    }
+
+    /// <summary>
     /// Records that a plugin evaluated an applicable expectation and the
     /// client didn't meet it. When <paramref name="expectation"/> was
     /// registered with <see cref="ExpectCheck"/>, it no longer counts as a
     /// passed check, also when it was already counted as passed because the
-    /// request was checked after the deadline.
+    /// request was checked after the deadline. Violations that don't resolve
+    /// an expectation are recorded automatically when the plugin logs them
+    /// with a <see cref="RequestLogEvent"/>.
     /// </summary>
     /// <param name="pluginName">Name of the plugin that evaluated the expectation.</param>
     /// <param name="finding">Short, stable description of the violation, such as <c>retried before Retry-After</c>. Violations with the same plugin and finding are reported together. Don't include request-specific values, such as URLs or IDs.</param>

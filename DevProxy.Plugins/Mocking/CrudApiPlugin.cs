@@ -436,7 +436,7 @@ public sealed class CrudApiPlugin(
             return;
         }
 
-        headers.Add(new HttpHeader("access-control-allow-origin", origin));
+        ProxyUtils.AddCorsHeaders(request.Headers, headers);
 
         var allowHeaders = new List<string> { "content-type" };
 

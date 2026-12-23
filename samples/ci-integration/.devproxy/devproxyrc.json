@@ -1,0 +1,48 @@
+{
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
+  "plugins": [
+    {
+      "name": "RetryAfterPlugin",
+      "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
+    },
+    {
+      "name": "RateLimitingPlugin",
+      "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
+      "configSection": "rateLimitingPlugin",
+      "urlsToWatch": ["https://api.devproxy-ci.invalid/retry"]
+    },
+    {
+      "name": "MockResponsePlugin",
+      "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
+      "configSection": "mockResponsePlugin"
+    },
+    {
+      "name": "ExecutionSummaryPlugin",
+      "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
+    },
+    {
+      "name": "JsonReporter",
+      "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
+    }
+  ],
+  "urlsToWatch": ["https://api.devproxy-ci.invalid/*"],
+  "mockResponsePlugin": {
+    "mocksFile": "mocks.json",
+    "blockUnmockedRequests": true
+  },
+  "rateLimitingPlugin": {
+    "rateLimit": 1,
+    "costPerRequest": 2,
+    "resetTimeWindowSeconds": 60
+  },
+  "record": true,
+  "reportsFolder": "reports",
+  "timeoutSeconds": 90,
+  "newVersionNotification": "none",
+  "validateSchemas": false
+}

@@ -7,11 +7,9 @@
       "type": "string"
     },
     "apiFile": {
-      "type": "string"
+      "type": "string",
+      "default": "api.json"
     }
   },
-  "required": [
-    "apiFile"
-  ],
   "additionalProperties": false
 }
