@@ -30,6 +30,10 @@ namespace DevProxy.Proxy;
 /// <item><c>JAVA_TOOL_OPTIONS</c>: the existing value with proxy system properties and a PKCS12 trust store with the roots
 /// of the bundle above appended, because the JVM ignores the proxy and CA environment variables. Options that Dev Proxy
 /// appends take precedence over the same options in the existing value.</item>
+/// <item><c>CURL_HOME</c> (Windows only): the private folder, with a <c>.curlrc</c> and <c>_curlrc</c> that contain the
+/// curl config file curl would otherwise read, followed by <c>cacert</c> with the bundle above and <c>ssl-revoke-best-effort</c>.
+/// curl on Windows uses Schannel, which ignores <c>CURL_CA_BUNDLE</c> and fails the revocation check for the Dev Proxy
+/// certificates, because they have no revocation endpoint.</item>
 /// </list>
 /// The certificate files are written to a private temporary folder that's deleted on dispose.
 /// </summary>
@@ -54,6 +58,9 @@ internal sealed class RunChildEnvironment : IDisposable
     internal const string NodeUseEnvProxyVariable = "NODE_USE_ENV_PROXY";
     internal const string RootCertificateFileName = "devproxy-ca.pem";
     internal const string CaBundleFileName = "ca-bundle.pem";
+    internal const string CurlHomeVariable = "CURL_HOME";
+    // curl on Windows reads .curlrc and falls back to _curlrc, which older versions require.
+    internal static readonly string[] CurlrcFileNames = [".curlrc", "_curlrc"];
 
     private readonly string _directory;
 
@@ -65,7 +72,11 @@ internal sealed class RunChildEnvironment : IDisposable
         Variables = variables;
     }
 
-    public static RunChildEnvironment Create(string proxyUrl, X509Certificate2 rootCertificate, ILogger logger)
+    /// <param name="commandPath">
+    /// On Windows, the resolved path of the command, or <see langword="null"/> when it wasn't resolved.
+    /// When the command is curl, the curl config file next to it is kept.
+    /// </param>
+    public static RunChildEnvironment Create(string proxyUrl, X509Certificate2 rootCertificate, ILogger logger, string? commandPath = null)
     {
         ArgumentNullException.ThrowIfNull(rootCertificate);
         ArgumentNullException.ThrowIfNull(logger);
@@ -116,6 +127,11 @@ internal sealed class RunChildEnvironment : IDisposable
             File.WriteAllBytes(javaTrustStorePath, BuildJavaTrustStore(bundle));
 
             var variables = GetVariables(proxyUrl, rootCertificatePath, bundlePath, toolCaBundlePaths, javaTrustStorePath, Environment.GetEnvironmentVariable);
+            if (OperatingSystem.IsWindows())
+            {
+                WriteCurlConfig(directory, bundlePath, commandPath, logger);
+                variables[CurlHomeVariable] = directory;
+            }
             return new(directory, variables);
         }
         catch
@@ -328,6 +344,130 @@ internal sealed class RunChildEnvironment : IDisposable
             _ = builder.Append('\n');
         }
         return builder.Append(rootCertificatePem).ToString();
+    }
+
+    // Writes the curl config files that CURL_HOME points to. They start with the user's
+    // curl config file, because curl reads only the first one it finds.
+    private static void WriteCurlConfig(string directory, string caBundlePath, string? commandPath, ILogger logger)
+    {
+        var curlPath = GetCurlPath(commandPath, () => Commands.RunCommand.FindWindowsCommand(
+            "curl",
+            Environment.CurrentDirectory,
+            Environment.GetEnvironmentVariable("PATH"),
+            Environment.GetEnvironmentVariable("PATHEXT"),
+            File.Exists));
+        var userCurlrcPath = FindWindowsCurlrc(Environment.GetEnvironmentVariable, File.Exists, Path.GetDirectoryName(curlPath));
+
+        byte[] userCurlrc = [];
+        if (userCurlrcPath is not null)
+        {
+            try
+            {
+                userCurlrc = File.ReadAllBytes(userCurlrcPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning("Couldn't read the curl config file {Path}, so curl gets only the Dev Proxy settings. {Error}", userCurlrcPath, ex.Message);
+            }
+        }
+
+        var curlrc = BuildCurlrc(userCurlrc, caBundlePath);
+        foreach (var name in CurlrcFileNames)
+        {
+            File.WriteAllBytes(Path.Combine(directory, name), curlrc);
+        }
+    }
+
+    // curl falls back to the config file next to its executable: the command when it's curl,
+    // otherwise the curl on PATH, which commands such as shells and scripts most likely run.
+    internal static string? GetCurlPath(string? commandPath, Func<string?> findCurlOnPath) =>
+        commandPath is not null && Path.GetFileNameWithoutExtension(commandPath).Equals("curl", StringComparison.OrdinalIgnoreCase)
+            ? commandPath
+            : findCurlOnPath();
+
+    /// <summary>
+    /// Finds the config file that curl on Windows reads by default, in curl's order: <c>.curlrc</c>, then
+    /// <c>_curlrc</c>, in <c>CURL_HOME</c>, <c>curlrc</c> in <c>XDG_CONFIG_HOME</c>, then <c>HOME</c>,
+    /// <c>USERPROFILE</c>, <c>APPDATA</c> and <c>USERPROFILE\Application Data</c>, then <c>curlrc</c> in
+    /// <c>.config</c> in <c>CURL_HOME</c> and <c>HOME</c> when <c>XDG_CONFIG_HOME</c> isn't set, and
+    /// finally the folder of the curl executable.
+    /// </summary>
+    /// <returns>The path of the config file, or <see langword="null"/> when there's none.</returns>
+    internal static string? FindWindowsCurlrc(Func<string, string?> getEnvironmentVariable, Func<string, bool> fileExists, string? curlDirectory)
+    {
+        ArgumentNullException.ThrowIfNull(getEnvironmentVariable);
+        ArgumentNullException.ThrowIfNull(fileExists);
+
+        (string Variable, string? Suffix, bool WithoutDot)[] locations =
+        [
+            ("CURL_HOME", null, false),
+            ("XDG_CONFIG_HOME", null, true),
+            ("HOME", null, false),
+            ("USERPROFILE", null, false),
+            ("APPDATA", null, false),
+            ("USERPROFILE", "\\Application Data", false),
+            ("CURL_HOME", "/.config", true),
+            ("HOME", "/.config", true)
+        ];
+
+        // Like curl, stops looking for _curlrc and in .config folders after the first location without a dot.
+        var checkUnderscore = true;
+        foreach (var (variable, suffix, withoutDot) in locations)
+        {
+            var home = getEnvironmentVariable(variable);
+            if (string.IsNullOrEmpty(home))
+            {
+                continue;
+            }
+            home += suffix;
+
+            string[] names;
+            if (withoutDot)
+            {
+                if (!checkUnderscore)
+                {
+                    continue;
+                }
+                names = ["curlrc"];
+                checkUnderscore = false;
+            }
+            else
+            {
+                names = checkUnderscore ? CurlrcFileNames : [CurlrcFileNames[0]];
+            }
+
+            var path = names.Select(name => $"{home}\\{name}").FirstOrDefault(fileExists);
+            if (path is not null)
+            {
+                return path;
+            }
+        }
+
+        return string.IsNullOrEmpty(curlDirectory)
+            ? null
+            : CurlrcFileNames.Select(name => $"{curlDirectory}\\{name}").FirstOrDefault(fileExists);
+    }
+
+    /// <summary>
+    /// Appends the Dev Proxy settings to the user's curl config. curl applies options in order,
+    /// so the appended options take precedence.
+    /// </summary>
+    internal static byte[] BuildCurlrc(ReadOnlySpan<byte> userCurlrc, string caBundlePath)
+    {
+        ArgumentNullException.ThrowIfNull(caBundlePath);
+
+        // In a quoted value, curl reads a backslash as an escape character.
+        var escapedPath = caBundlePath.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
+        var settings = Encoding.UTF8.GetBytes($"cacert = \"{escapedPath}\"\nssl-revoke-best-effort\n");
+
+        using var stream = new MemoryStream();
+        stream.Write(userCurlrc);
+        if (!userCurlrc.IsEmpty && userCurlrc[^1] != (byte)'\n')
+        {
+            stream.WriteByte((byte)'\n');
+        }
+        stream.Write(settings);
+        return stream.ToArray();
     }
 
     // Reads the system root store without changing it. On macOS and Linux, .NET maps

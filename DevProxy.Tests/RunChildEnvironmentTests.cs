@@ -148,4 +148,71 @@ public class RunChildEnvironmentTests
     [Fact]
     public void BuildCaBundle_WithoutTrustedRoots_HasOnlyDevProxyRoot() =>
         Assert.Equal(RootPem, RunChildEnvironment.BuildCaBundle(RootPem, null, () => string.Empty));
+
+    [Theory]
+    // CURL_HOME comes first, and .curlrc before _curlrc
+    [InlineData(new[] { @"C:\curl\.curlrc", @"C:\curl\_curlrc", @"C:\home\.curlrc" }, @"C:\curl\.curlrc")]
+    [InlineData(new[] { @"C:\curl\_curlrc", @"C:\home\.curlrc" }, @"C:\curl\_curlrc")]
+    // XDG_CONFIG_HOME uses curlrc without a dot, and turns off _curlrc for later locations
+    [InlineData(new[] { @"C:\xdg\curlrc", @"C:\home\.curlrc" }, @"C:\xdg\curlrc")]
+    [InlineData(new[] { @"C:\home\_curlrc", @"C:\profile\.curlrc" }, @"C:\profile\.curlrc")]
+    [InlineData(new[] { @"C:\appdata\.curlrc", @"C:\profile\Application Data\.curlrc" }, @"C:\appdata\.curlrc")]
+    [InlineData(new[] { @"C:\profile\Application Data\.curlrc" }, @"C:\profile\Application Data\.curlrc")]
+    // .config folders are skipped when XDG_CONFIG_HOME is set
+    [InlineData(new[] { @"C:\curl/.config\curlrc", @"C:\bin\.curlrc" }, @"C:\bin\.curlrc")]
+    [InlineData(new[] { @"C:\bin\_curlrc" }, @"C:\bin\_curlrc")]
+    [InlineData(new string[0], null)]
+    public void FindWindowsCurlrc_FollowsCurlLookupOrder(string[] existingFiles, string? expected)
+    {
+        var environment = new Dictionary<string, string>
+        {
+            ["CURL_HOME"] = @"C:\curl",
+            ["XDG_CONFIG_HOME"] = @"C:\xdg",
+            ["HOME"] = @"C:\home",
+            ["USERPROFILE"] = @"C:\profile",
+            ["APPDATA"] = @"C:\appdata"
+        };
+
+        var found = RunChildEnvironment.FindWindowsCurlrc(environment.GetValueOrDefault, existingFiles.Contains, @"C:\bin");
+
+        Assert.Equal(expected, found);
+    }
+
+    [Fact]
+    public void FindWindowsCurlrc_WithoutXdgConfigHome_ChecksConfigFolders()
+    {
+        var environment = new Dictionary<string, string> { ["HOME"] = @"C:\home" };
+        string[] files = [@"C:\home\_curlrc", @"C:\home/.config\curlrc"];
+
+        Assert.Equal(@"C:\home\_curlrc", RunChildEnvironment.FindWindowsCurlrc(environment.GetValueOrDefault, files.Contains, null));
+        Assert.Equal(@"C:\home/.config\curlrc", RunChildEnvironment.FindWindowsCurlrc(environment.GetValueOrDefault, files[1..].Contains, null));
+    }
+
+    [Theory]
+    [InlineData("C:/tools/CURL.EXE", "C:/tools/CURL.EXE")]
+    [InlineData("C:/Program Files/Git/usr/bin/bash.exe", @"C:\Windows\System32\curl.exe")]
+    [InlineData(null, @"C:\Windows\System32\curl.exe")]
+    public void GetCurlPath_PrefersTheCommandWhenItsCurl(string? commandPath, string expected) =>
+        Assert.Equal(expected, RunChildEnvironment.GetCurlPath(commandPath, () => @"C:\Windows\System32\curl.exe"));
+
+    [Fact]
+    public void FindWindowsCurlrc_SkipsEmptyVariables()
+    {
+        var environment = new Dictionary<string, string> { ["CURL_HOME"] = "", ["HOME"] = @"C:\home" };
+
+        Assert.Equal(@"C:\home\.curlrc", RunChildEnvironment.FindWindowsCurlrc(environment.GetValueOrDefault, path => path == @"C:\home\.curlrc", null));
+    }
+
+    [Theory]
+    [InlineData("", "")]
+    [InlineData("user-agent = \"me\"", "user-agent = \"me\"\n")]
+    [InlineData("cacert = other.pem\r\n", "cacert = other.pem\r\n")]
+    public void BuildCurlrc_AppendsDevProxySettingsAfterUserConfig(string userCurlrc, string expectedPrefix)
+    {
+        var curlrc = RunChildEnvironment.BuildCurlrc(System.Text.Encoding.UTF8.GetBytes(userCurlrc), @"C:\Temp\dev ""proxy""\ca-bundle.pem");
+
+        Assert.Equal(
+            expectedPrefix + "cacert = \"C:\\\\Temp\\\\dev \\\"proxy\\\"\\\\ca-bundle.pem\"\nssl-revoke-best-effort\n",
+            System.Text.Encoding.UTF8.GetString(curlrc));
+    }
 }

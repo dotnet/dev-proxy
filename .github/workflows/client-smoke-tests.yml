@@ -106,12 +106,13 @@ jobs:
       shell: pwsh
       run: tests/clients/system-state.ps1 > "$env:RUNNER_TEMP/system-state-before.txt"
     # Clients that need the Dev Proxy certificate trusted in the OS aren't tested here:
-    # Go and .NET on macOS and Windows, and curl on Windows (Schannel, see #2324).
+    # Go and .NET on macOS and Windows. On Windows, both Git Bash's curl and Windows' own
+    # curl (System32) are tested.
     - name: Run devproxy run client tests
       env:
         DEVPROXY: ${{ github.workspace }}/DevProxy/bin/Release/net11.0/${{ runner.os == 'Windows' && 'devproxy.exe' || 'devproxy' }}
         PYTHON: python
-        CLIENTS: ${{ runner.os == 'Windows' && 'node-fetch python-requests python-httpx' || 'curl node-fetch python-requests python-httpx' }}
+        CLIENTS: ${{ runner.os == 'Windows' && 'curl curl-system32 node-fetch python-requests python-httpx' || 'curl node-fetch python-requests python-httpx' }}
       run: tests/clients/run-command.sh $CLIENTS
     - name: Record trust stores and system proxy again
       if: ${{ !cancelled() && steps.before.outcome == 'success' }}

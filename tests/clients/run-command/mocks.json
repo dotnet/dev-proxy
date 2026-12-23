@@ -3,6 +3,51 @@
   "mocks": [
     {
       "request": {
+        "url": "https://api.contoso.com/devproxy-run/curl-curlrc"
+      },
+      "response": {
+        "statusCode": 200,
+        "headers": [
+          {
+            "name": "Content-Type",
+            "value": "text/plain"
+          }
+        ],
+        "body": "Mocked by Dev Proxy for curl-curlrc"
+      }
+    },
+    {
+      "request": {
+        "url": "https://api.contoso.com/devproxy-run/curl-system32"
+      },
+      "response": {
+        "statusCode": 200,
+        "headers": [
+          {
+            "name": "Content-Type",
+            "value": "text/plain"
+          }
+        ],
+        "body": "Mocked by Dev Proxy for curl-system32"
+      }
+    },
+    {
+      "request": {
+        "url": "https://api.contoso.com/devproxy-run/curl-system32-curlrc"
+      },
+      "response": {
+        "statusCode": 200,
+        "headers": [
+          {
+            "name": "Content-Type",
+            "value": "text/plain"
+          }
+        ],
+        "body": "Mocked by Dev Proxy for curl-system32-curlrc"
+      }
+    },
+    {
+      "request": {
         "url": "https://api.contoso.com/devproxy-run/curl"
       },
       "response": {

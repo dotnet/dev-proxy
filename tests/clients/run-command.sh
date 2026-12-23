@@ -4,7 +4,8 @@
 # Also checks the no-traffic verdict (exit code 4) and that the command's exit code wins.
 #
 # Usage: tests/clients/run-command.sh [client...]
-#        (default: curl node-fetch python-requests python-httpx go-net-http)
+#        (default: curl node-fetch python-requests python-httpx go-net-http;
+#        curl-system32, Windows' own curl, runs only when requested)
 # Env:   DEVPROXY  path to the devproxy executable (default: devproxy on PATH)
 #        PYTHON    Python interpreter with requirements.txt installed (default: python3)
 #
@@ -53,15 +54,21 @@ fi
 # Removes inherited proxy and certificate variables, so a client can only reach the mocks
 # through the variables that `devproxy run` sets. DEV_PROXY_CERT_PATH is set explicitly so
 # an inherited value can't point at a real root certificate, and DEV_PROXY_API_TOKEN is
-# cleared so the instance generates a disposable token.
+# cleared so the instance generates a disposable token. CURL_HOME is removed unless a
+# check sets user_curl_home to give the command its own curl config.
+user_curl_home=""
 devproxy_run() {
-  local -a timeout_cmd=()
+  local -a timeout_cmd=() extra_env=()
   command -v timeout >/dev/null && timeout_cmd=(timeout 120)
+  if [[ -n $user_curl_home ]]; then
+    extra_env=(CURL_HOME="$(native_path "$user_curl_home")")
+  fi
   env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY -u all_proxy \
     -u NO_PROXY -u no_proxy -u NODE_EXTRA_CA_CERTS -u NODE_USE_ENV_PROXY \
     -u SSL_CERT_FILE -u SSL_CERT_DIR -u REQUESTS_CA_BUNDLE -u CURL_CA_BUNDLE \
-    -u DEV_PROXY_API_TOKEN \
+    -u DEV_PROXY_API_TOKEN -u CURL_HOME \
     HOME="$proxy_home" CFFIXED_USER_HOME="$proxy_home" XDG_CONFIG_HOME="$proxy_home/.config" \
+    ${extra_env[@]+"${extra_env[@]}"} \
     DEV_PROXY_CERT_PATH="$cert_path" \
     ${timeout_cmd[@]+"${timeout_cmd[@]}"} "$devproxy" run -c "$(native_path "$config")" -- "$@"
 }
@@ -110,7 +117,11 @@ trap cleanup EXIT
 
 set_client_command() {
   case $1 in
-    curl) command=(curl -sS --fail --max-time 30) ;;
+    # On Windows, curl in Git Bash is Git for Windows' curl
+    curl) command=("$(native_path "$(command -v curl)")" -sS --fail --max-time 30) ;;
+    curl-system32)
+      is_windows || { echo "curl-system32 runs only on Windows" >&2; return 1; }
+      command=("$(cygpath -m "${SYSTEMROOT:-C:\\Windows}")/System32/curl.exe" -sS --fail --max-time 30) ;;
     node-fetch) command=(node "$(native_path "$dir/node-fetch.mjs")") ;;
     python-requests) command=("$python" "$(native_path "$dir/python-requests.py")") ;;
     python-httpx) command=("$python" "$(native_path "$dir/python-httpx.py")") ;;
@@ -165,8 +176,19 @@ fi
 command=()
 for client in "${clients[@]}"; do
   set_client_command "$client"
+  if [[ $client == curl* ]]; then
+    echo "$client: $("${command[0]}" --version | sed -n 1p)"
+  fi
   check "$client" 0 "Mocked by Dev Proxy for $client" "" \
     "${command[@]}" "https://api.contoso.com/devproxy-run/$client"
+  if [[ $client == curl* ]]; then
+    # The command's own curl config is kept: curl gets the URL only from it.
+    mkdir -p "$work/curl-home"
+    printf 'url = "https://api.contoso.com/devproxy-run/%s-curlrc"\n' "$client" >"$work/curl-home/.curlrc"
+    user_curl_home="$work/curl-home"
+    check "$client-curlrc" 0 "Mocked by Dev Proxy for $client-curlrc" "" "${command[@]}"
+    user_curl_home=""
+  fi
 done
 
 check no-traffic 4 "" "Likely causes:" node -e ""

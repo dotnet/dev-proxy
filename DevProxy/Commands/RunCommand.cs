@@ -60,6 +60,8 @@ sealed class RunCommand : Command
             NODE_USE_ENV_PROXY, SSL_CERT_FILE, REQUESTS_CA_BUNDLE, CURL_CA_BUNDLE,
             GIT_SSL_CAINFO and AWS_CA_BUNDLE (start from an existing CA file), and
             JAVA_TOOL_OPTIONS (appends proxy and trust store options to an existing value).
+            On Windows, also sets CURL_HOME to a folder with a curl config file that keeps
+            your curl settings and trusts the CA bundle, because curl ignores CURL_CA_BUNDLE there.
 
             On Windows, the command is resolved through PATH and PATHEXT, and batch files
             (.cmd, .bat), such as npm.cmd, run through cmd.exe. Arguments to a batch file
@@ -227,7 +229,6 @@ sealed class RunCommand : Command
         try
         {
             var proxyUrl = SystemProxyAddress.ToHttpAuthority(proxyConfiguration.IPAddress, proxyConfiguration.Port);
-            using var environment = RunChildEnvironment.Create(proxyUrl, app.Services.GetRequiredService<X509Certificate2>(), _logger);
             string? resolvedCommand = null;
             if (OperatingSystem.IsWindows())
             {
@@ -246,6 +247,7 @@ sealed class RunCommand : Command
                     return InvalidUsageExitCode;
                 }
             }
+            using var environment = RunChildEnvironment.Create(proxyUrl, app.Services.GetRequiredService<X509Certificate2>(), _logger, resolvedCommand);
             var startInfo = CreateStartInfo(ChildArgs, environment.Variables, resolvedCommand);
             // Record from the command's first request rather than when the
             // console service gets to it.
