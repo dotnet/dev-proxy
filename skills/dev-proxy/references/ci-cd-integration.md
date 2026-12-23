@@ -38,11 +38,14 @@ The `no-traffic` verdict means no request matching `urlsToWatch` reached Dev Pro
 | `NODE_EXTRA_CA_CERTS` | Public Dev Proxy root certificate |
 | `NODE_USE_ENV_PROXY` | `1`, so Node.js 24+ `fetch` uses the proxy |
 | `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` | Trusted roots plus the Dev Proxy root. Uses an existing `SSL_CERT_FILE` if available, otherwise the system roots |
+| `GIT_SSL_CAINFO`, `AWS_CA_BUNDLE` | A bundle with the Dev Proxy root for Git and the AWS CLI and SDKs. Starts from the file in the variable's existing value, otherwise it's the bundle above |
+| `JAVA_TOOL_OPTIONS` | The existing value with `-Dhttp.proxyHost`, `-Dhttp.proxyPort`, `-Dhttps.proxyHost`, `-Dhttps.proxyPort`, `-Dhttp.nonProxyHosts` (from `NO_PROXY`; Java matches hosts without ports, so an entry with a port, such as `example.com:8080`, bypasses Dev Proxy for that host on all ports, and CIDR ranges are skipped) and a PKCS12 trust store (`-Djavax.net.ssl.trustStore`) with the roots of the bundle above appended. The appended options take precedence over the same options in the existing value. The JVM prints `Picked up JAVA_TOOL_OPTIONS` to stderr |
 
 Node.js 24+ and OpenSSL-based Python clients can use these environment variables on Linux, macOS and Windows. Clients that don't honor them need their own configuration:
 
 - **Browsers** may need an explicit proxy setting, such as `--proxy-server` for Chromium, and must trust the Dev Proxy certificate.
-- **Java** needs an explicit proxy and a JVM trust store that includes the Dev Proxy certificate.
+- **Java** ignores the proxy environment variables and uses its own trust store. `devproxy run` configures it through `JAVA_TOOL_OPTIONS`, but apps that set their own proxy or `SSLContext` in code, or replace these system properties, need their own configuration.
+- **Git on Windows** with the Schannel backend (`http.sslBackend=schannel`) uses the Windows certificate store instead of `GIT_SSL_CAINFO`.
 - **.NET** can use `SSL_CERT_FILE` on Linux. On macOS and Windows, `HttpClient` normally uses the native store. The [.NET smoke client](../../../tests/ci-integration/smoke.cs) sets custom root trust on its own `SocketsHttpHandler`, keeping hostname and chain validation enabled without changing any trust store. This does not make an unmodified .NET client trust the proxy on those platforms.
 - **Go** reads `SSL_CERT_FILE` on Linux and other Unix systems except macOS. On macOS and Windows, the default client relies on OS trust; configure the client with its own root pool to avoid changing the native store.
 

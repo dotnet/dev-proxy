@@ -3,6 +3,9 @@
 // See the LICENSE file in the project root for more information.
 
 using DevProxy.Proxy;
+using System.Security.Cryptography;
+using System.Security.Cryptography.Pkcs;
+using System.Security.Cryptography.X509Certificates;
 using Xunit;
 
 namespace DevProxy.Tests;
@@ -27,10 +30,12 @@ public class RunChildEnvironmentTests
         {
             ["HTTPS_PROXY"] = "http://corp:3128",
             ["NO_PROXY"] = "upper.corp",
-            ["no_proxy"] = "internal.corp"
+            ["no_proxy"] = "internal.corp",
+            ["JAVA_TOOL_OPTIONS"] = "-Xmx512m"
         };
+        var toolCaBundles = new Dictionary<string, string> { ["GIT_SSL_CAINFO"] = "/tmp/git_ssl_cainfo.pem" };
 
-        var variables = RunChildEnvironment.GetVariables("http://127.0.0.1:1234", "/tmp/ca.pem", "/tmp/bundle.pem", existing.GetValueOrDefault);
+        var variables = RunChildEnvironment.GetVariables("http://127.0.0.1:1234", "/tmp/ca.pem", "/tmp/bundle.pem", toolCaBundles, "/tmp/truststore.p12", existing.GetValueOrDefault);
 
         foreach (var name in RunChildEnvironment.ProxyVariables)
         {
@@ -44,6 +49,66 @@ public class RunChildEnvironmentTests
         {
             Assert.Equal("/tmp/bundle.pem", variables[name]);
         }
+        Assert.Equal("/tmp/git_ssl_cainfo.pem", variables["GIT_SSL_CAINFO"]);
+        Assert.Equal("/tmp/bundle.pem", variables["AWS_CA_BUNDLE"]);
+        Assert.StartsWith("-Xmx512m -Dhttp.proxyHost=127.0.0.1 ", variables["JAVA_TOOL_OPTIONS"], StringComparison.Ordinal);
+        Assert.Contains("-Dhttp.nonProxyHosts=upper.corp|*.upper.corp|internal.corp|*.internal.corp|localhost|*.localhost|127.0.0.1|[::1]", variables["JAVA_TOOL_OPTIONS"], StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("  ")]
+    public void GetJavaToolOptions_WithoutExistingOptions_SetsProxyAndTrustStore(string? existing)
+    {
+        var options = RunChildEnvironment.GetJavaToolOptions("http://127.0.0.1:1234", "127.0.0.1", "/tmp/truststore.p12", existing);
+
+        Assert.Equal(
+            "-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=1234 -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=1234 " +
+            "-Dhttp.nonProxyHosts=127.0.0.1 -Djavax.net.ssl.trustStore=/tmp/truststore.p12 " +
+            "-Djavax.net.ssl.trustStoreType=PKCS12 -Djavax.net.ssl.trustStorePassword=changeit",
+            options);
+    }
+
+    [Fact]
+    public void GetJavaToolOptions_QuotesOptionsWithWhitespace()
+    {
+        var options = RunChildEnvironment.GetJavaToolOptions("http://127.0.0.1:1234", "localhost", @"C:\Users\Jane Doe\truststore.p12", null);
+
+        Assert.Contains(@"""-Djavax.net.ssl.trustStore=C:\Users\Jane Doe\truststore.p12""", options, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("-Dpath=/tmp/plain", "-Dpath=/tmp/plain")]
+    [InlineData("-Dpath=/tmp/O'Brien", "\"-Dpath=/tmp/O'Brien\"")]
+    [InlineData("-Dpath=/tmp/a\"b", "\"-Dpath=/tmp/a\"'\"'\"b\"")]
+    public void QuoteJavaOption_QuotesWhitespaceAndQuotes(string option, string expected) =>
+        Assert.Equal(expected, RunChildEnvironment.QuoteJavaOption(option));
+
+    [Theory]
+    [InlineData("localhost,127.0.0.1,::1", "localhost|*.localhost|127.0.0.1|[::1]")]
+    [InlineData("example.com,.corp,corp", "example.com|*.example.com|corp|*.corp")]
+    [InlineData("*.example.com,10.0.0.0/8,*", "*.example.com|*")]
+    [InlineData("[::1],fe80::1", "[::1]|[fe80::1]")]
+    [InlineData("example.com:8080,10.0.0.1:443,[::1]:8000,example.com", "example.com|*.example.com|10.0.0.1|[::1]")]
+    public void ToJavaNonProxyHosts_ConvertsNoProxyEntries(string noProxy, string expected) =>
+        Assert.Equal(expected, RunChildEnvironment.ToJavaNonProxyHosts(noProxy));
+
+    [Fact]
+    public void BuildJavaTrustStore_AddsReadableCertificatesAsJavaTrustedCertificates()
+    {
+        using var key = RSA.Create(2048);
+        using var certificate = new CertificateRequest("CN=Dev Proxy Test Root", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
+            .CreateSelfSigned(DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddDays(1));
+        var pem = certificate.ExportCertificatePem() + "\n";
+        var bundle = pem + "-----BEGIN CERTIFICATE-----\nbm90IGEgY2VydGlmaWNhdGU=\n-----END CERTIFICATE-----\n" + pem;
+
+        var trustStore = RunChildEnvironment.BuildJavaTrustStore(bundle);
+
+        var info = Pkcs12Info.Decode(trustStore, out _, skipCopy: true);
+        Assert.True(info.VerifyMac(RunChildEnvironment.JavaTrustStorePassword));
+        var bag = Assert.IsType<Pkcs12CertBag>(Assert.Single(info.AuthenticatedSafe.SelectMany(c => c.GetBags())));
+        Assert.Equal(certificate.RawData, bag.GetCertificate().RawData);
+        Assert.Contains(bag.Attributes.Cast<CryptographicAttributeObject>(), a => a.Oid.Value == "2.16.840.1.113894.746875.1.1");
     }
 
     [Fact]

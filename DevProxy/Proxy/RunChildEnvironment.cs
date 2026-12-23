@@ -3,6 +3,12 @@
 // See the LICENSE file in the project root for more information.
 
 using DevProxy.State;
+using System.Formats.Asn1;
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.Pkcs;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 
@@ -19,6 +25,11 @@ namespace DevProxy.Proxy;
 /// <item><c>SSL_CERT_FILE</c>, <c>REQUESTS_CA_BUNDLE</c>, <c>CURL_CA_BUNDLE</c>: a bundle with the trusted roots and the
 /// Dev Proxy root certificate. These variables replace the roots a client trusts, so the bundle starts from the file
 /// in an existing <c>SSL_CERT_FILE</c>, or from the system root store when it isn't set.</item>
+/// <item><c>GIT_SSL_CAINFO</c>, <c>AWS_CA_BUNDLE</c>: a bundle with the Dev Proxy root certificate. It starts from the file in
+/// the variable's existing value, so a custom CA keeps working, or is the bundle above when the variable isn't set.</item>
+/// <item><c>JAVA_TOOL_OPTIONS</c>: the existing value with proxy system properties and a PKCS12 trust store with the roots
+/// of the bundle above appended, because the JVM ignores the proxy and CA environment variables. Options that Dev Proxy
+/// appends take precedence over the same options in the existing value.</item>
 /// </list>
 /// The certificate files are written to a private temporary folder that's deleted on dispose.
 /// </summary>
@@ -28,7 +39,18 @@ internal sealed class RunChildEnvironment : IDisposable
     internal static readonly string[] NoProxyVariables = ["NO_PROXY", "no_proxy"];
     internal static readonly string[] CaBundleVariables = ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"];
     internal static readonly string[] LoopbackHosts = ["localhost", "127.0.0.1", "::1"];
+    internal static readonly string[] ToolCaBundleVariables = ["GIT_SSL_CAINFO", "AWS_CA_BUNDLE"];
     internal const string NodeExtraCaCertsVariable = "NODE_EXTRA_CA_CERTS";
+    internal const string JavaToolOptionsVariable = "JAVA_TOOL_OPTIONS";
+    internal const string JavaTrustStoreFileName = "truststore.p12";
+    // The trust store holds only public certificates. Java requires a password to check the
+    // integrity of a PKCS12 file, so this uses the well-known default of the JDK trust store.
+    internal const string JavaTrustStorePassword = "changeit";
+    // Oracle's trusted key usage attribute. Java loads a certificate without a private key
+    // from a PKCS12 file as a trusted certificate only when it has this attribute.
+    private const string JavaTrustedKeyUsageOid = "2.16.840.1.113894.746875.1.1";
+    private const string AnyExtendedKeyUsageOid = "2.5.29.37.0";
+    private const string FriendlyNameOid = "1.2.840.113549.1.9.20";
     internal const string NodeUseEnvProxyVariable = "NODE_USE_ENV_PROXY";
     internal const string RootCertificateFileName = "devproxy-ca.pem";
     internal const string CaBundleFileName = "ca-bundle.pem";
@@ -63,7 +85,37 @@ internal sealed class RunChildEnvironment : IDisposable
             var bundlePath = Path.Combine(directory, CaBundleFileName);
             File.WriteAllText(bundlePath, bundle, Encoding.ASCII);
 
-            var variables = GetVariables(proxyUrl, rootCertificatePath, bundlePath, Environment.GetEnvironmentVariable);
+            var toolCaBundlePaths = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var name in ToolCaBundleVariables)
+            {
+                var existingBundlePath = Environment.GetEnvironmentVariable(name);
+                if (string.IsNullOrWhiteSpace(existingBundlePath) || !File.Exists(existingBundlePath))
+                {
+                    toolCaBundlePaths[name] = bundlePath;
+                    continue;
+                }
+
+                string toolBundle;
+                try
+                {
+                    toolBundle = BuildCaBundle(rootCertificatePem, existingBundlePath, () => bundle);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    logger.LogWarning("Couldn't read the file in {Variable} ({Path}), so the command gets the Dev Proxy CA bundle instead. {Error}", name, existingBundlePath, ex.Message);
+                    toolCaBundlePaths[name] = bundlePath;
+                    continue;
+                }
+
+                var toolBundlePath = Path.Combine(directory, $"{name.ToLowerInvariant()}.pem");
+                File.WriteAllText(toolBundlePath, toolBundle, Encoding.ASCII);
+                toolCaBundlePaths[name] = toolBundlePath;
+            }
+
+            var javaTrustStorePath = Path.Combine(directory, JavaTrustStoreFileName);
+            File.WriteAllBytes(javaTrustStorePath, BuildJavaTrustStore(bundle));
+
+            var variables = GetVariables(proxyUrl, rootCertificatePath, bundlePath, toolCaBundlePaths, javaTrustStorePath, Environment.GetEnvironmentVariable);
             return new(directory, variables);
         }
         catch
@@ -77,8 +129,11 @@ internal sealed class RunChildEnvironment : IDisposable
         string proxyUrl,
         string rootCertificatePath,
         string caBundlePath,
+        IReadOnlyDictionary<string, string> toolCaBundlePaths,
+        string javaTrustStorePath,
         Func<string, string?> getEnvironmentVariable)
     {
+        ArgumentNullException.ThrowIfNull(toolCaBundlePaths);
         ArgumentNullException.ThrowIfNull(getEnvironmentVariable);
 
         var variables = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -99,8 +154,148 @@ internal sealed class RunChildEnvironment : IDisposable
         {
             variables[name] = caBundlePath;
         }
+        foreach (var name in ToolCaBundleVariables)
+        {
+            variables[name] = toolCaBundlePaths.GetValueOrDefault(name, caBundlePath);
+        }
+        variables[JavaToolOptionsVariable] = GetJavaToolOptions(
+            proxyUrl,
+            noProxy,
+            javaTrustStorePath,
+            getEnvironmentVariable(JavaToolOptionsVariable));
 
         return variables;
+    }
+
+    /// <summary>
+    /// Appends the proxy and trust store system properties to the existing <c>JAVA_TOOL_OPTIONS</c>.
+    /// The JVM applies options in order, so the appended options take precedence.
+    /// </summary>
+    internal static string GetJavaToolOptions(string proxyUrl, string noProxy, string trustStorePath, string? existingOptions)
+    {
+        var proxyUri = new Uri(proxyUrl);
+        var port = proxyUri.Port.ToString(CultureInfo.InvariantCulture);
+        string[] options =
+        [
+            $"-Dhttp.proxyHost={proxyUri.Host}",
+            $"-Dhttp.proxyPort={port}",
+            $"-Dhttps.proxyHost={proxyUri.Host}",
+            $"-Dhttps.proxyPort={port}",
+            // Java uses http.nonProxyHosts for both HTTP and HTTPS.
+            $"-Dhttp.nonProxyHosts={ToJavaNonProxyHosts(noProxy)}",
+            $"-Djavax.net.ssl.trustStore={trustStorePath}",
+            "-Djavax.net.ssl.trustStoreType=PKCS12",
+            $"-Djavax.net.ssl.trustStorePassword={JavaTrustStorePassword}"
+        ];
+
+        var appended = string.Join(' ', options.Select(QuoteJavaOption));
+        return string.IsNullOrWhiteSpace(existingOptions) ? appended : $"{existingOptions.TrimEnd()} {appended}";
+    }
+
+    // Converts NO_PROXY entries to Java's http.nonProxyHosts syntax. A NO_PROXY domain, with or
+    // without a leading dot, matches the domain and its subdomains, while Java matches patterns
+    // exactly, so domains get both patterns. Java doesn't support CIDR ranges, so they're skipped.
+    // Java matches hosts without ports, so a port is removed and the entry bypasses the proxy for
+    // the host on all ports.
+    internal static string ToJavaNonProxyHosts(string noProxy)
+    {
+        ArgumentNullException.ThrowIfNull(noProxy);
+
+        var hosts = noProxy
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(entry => !entry.Contains('/', StringComparison.Ordinal))
+            .Select(RemovePort)
+            .Where(entry => entry.Length > 0)
+            .SelectMany(entry => entry switch
+            {
+                _ when IPAddress.TryParse(entry, out var address) => address.AddressFamily == AddressFamily.InterNetworkV6 ? [$"[{entry.Trim('[', ']')}]"] : [entry],
+                _ when entry.Contains('*', StringComparison.Ordinal) => [entry],
+                _ => (string[])[entry.TrimStart('.'), $"*.{entry.TrimStart('.')}"]
+            })
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        return string.Join('|', hosts);
+    }
+
+    // Removes the port from host:port and [IPv6]:port. Unbracketed IPv6 addresses have no port.
+    internal static string RemovePort(string entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+
+        if (entry.Length > 0 && entry[0] == '[')
+        {
+            var end = entry.IndexOf(']', StringComparison.Ordinal);
+            return end > 0 ? entry[..(end + 1)] : entry;
+        }
+
+        var colon = entry.IndexOf(':', StringComparison.Ordinal);
+        return colon >= 0 && colon == entry.LastIndexOf(':', StringComparison.Ordinal) && entry[(colon + 1)..].All(char.IsAsciiDigit)
+            ? entry[..colon]
+            : entry;
+    }
+
+    // The JVM splits JAVA_TOOL_OPTIONS at whitespace, removes single and double quotes, and
+    // keeps quoted text together, including adjacent quoted segments. Double quotes in the
+    // option are written as '"' between double-quoted segments.
+    internal static string QuoteJavaOption(string option) =>
+        option.Any(c => char.IsWhiteSpace(c) || c is '"' or '\'')
+            ? string.Join("'\"'", option.Split('"').Select(part => $"\"{part}\""))
+            : option;
+
+    /// <summary>
+    /// Builds a PKCS12 trust store with the certificates in the PEM bundle. Certificates that can't be read are skipped.
+    /// </summary>
+    internal static byte[] BuildJavaTrustStore(string bundlePem)
+    {
+        ArgumentNullException.ThrowIfNull(bundlePem);
+
+        var trustedKeyUsage = new AsnWriter(AsnEncodingRules.DER);
+        trustedKeyUsage.WriteObjectIdentifier(AnyExtendedKeyUsageOid);
+        var trustedKeyUsageValue = trustedKeyUsage.Encode();
+
+        var contents = new Pkcs12SafeContents();
+        var thumbprints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var remaining = bundlePem.AsSpan();
+        while (PemEncoding.TryFind(remaining, out var fields))
+        {
+            var label = remaining[fields.Label];
+            var base64 = remaining[fields.Base64Data];
+            remaining = remaining[fields.Location.End..];
+            if (!label.SequenceEqual("CERTIFICATE"))
+            {
+                continue;
+            }
+
+            X509Certificate2 certificate;
+            try
+            {
+                certificate = X509CertificateLoader.LoadCertificate(Convert.FromBase64String(base64.ToString()));
+            }
+            catch (Exception ex) when (ex is CryptographicException or FormatException)
+            {
+                continue;
+            }
+
+            using (certificate)
+            {
+                var thumbprint = certificate.GetCertHashString(HashAlgorithmName.SHA256);
+                if (!thumbprints.Add(thumbprint))
+                {
+                    continue;
+                }
+
+                var friendlyName = new AsnWriter(AsnEncodingRules.DER);
+                friendlyName.WriteCharacterString(UniversalTagNumber.BMPString, thumbprint.ToLowerInvariant());
+
+                var bag = contents.AddCertificate(certificate);
+                _ = bag.Attributes.Add(new AsnEncodedData(FriendlyNameOid, friendlyName.Encode()));
+                _ = bag.Attributes.Add(new AsnEncodedData(JavaTrustedKeyUsageOid, trustedKeyUsageValue));
+            }
+        }
+
+        var builder = new Pkcs12Builder();
+        builder.AddSafeContentsUnencrypted(contents);
+        builder.SealWithMac(JavaTrustStorePassword, HashAlgorithmName.SHA256, 10000);
+        return builder.Encode();
     }
 
     // Clients read either NO_PROXY or no_proxy, so the entries of both are kept.
