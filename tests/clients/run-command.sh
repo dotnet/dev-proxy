@@ -15,14 +15,16 @@
 # access is needed: api.contoso.com is answered by Dev Proxy's mocks, and unmocked
 # requests are blocked.
 #
-# Runs on Linux, macOS and Windows (Git Bash). On Windows, Dev Proxy keeps its state in
-# %LocalAppData%, which HOME doesn't change.
+# Runs on Linux, macOS and Windows (Git Bash), including macOS's bash 3.2. The leaf
+# certificate cache is isolated too, because Dev Proxy purges it when it creates a new
+# root certificate: on macOS it's resolved through CFFIXED_USER_HOME, and on Windows it
+# lives next to the executable, so the tests run a private copy of Dev Proxy.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 dir="$here/run-command"
 config="$dir/devproxyrc.json"
-devproxy=${DEVPROXY:-devproxy}
+devproxy=$(command -v "${DEVPROXY:-devproxy}") || { echo "devproxy not found: ${DEVPROXY:-devproxy}" >&2; exit 1; }
 python=${PYTHON:-python3}
 clients=("$@")
 [[ ${#clients[@]} -gt 0 ]] || clients=(curl node-fetch python-requests python-httpx go-net-http)
@@ -36,6 +38,17 @@ work=$(mktemp -d)
 proxy_home="$work/home"
 mkdir -p "$proxy_home/.config"
 cert_path=$(native_path "$proxy_home/.config/dev-proxy/rootCert.pfx")
+if is_windows; then
+  # Skip certificates that other runs of the shared build created
+  (cd "$(dirname "$devproxy")" && find . -type f ! -path './crts/*' ! -name rootCert.pfx) |
+    while IFS= read -r file; do
+      mkdir -p "$work/host/$(dirname "$file")"
+      cp "$(dirname "$devproxy")/$file" "$work/host/$file"
+    done
+  devproxy="$work/host/$(basename "$devproxy")"
+elif [[ $OSTYPE == darwin* ]]; then
+  mkdir -p "$proxy_home/Library/Application Support"
+fi
 
 # Removes inherited proxy and certificate variables, so a client can only reach the mocks
 # through the variables that `devproxy run` sets. DEV_PROXY_CERT_PATH is set explicitly so
@@ -48,9 +61,9 @@ devproxy_run() {
     -u NO_PROXY -u no_proxy -u NODE_EXTRA_CA_CERTS -u NODE_USE_ENV_PROXY \
     -u SSL_CERT_FILE -u SSL_CERT_DIR -u REQUESTS_CA_BUNDLE -u CURL_CA_BUNDLE \
     -u DEV_PROXY_API_TOKEN \
-    HOME="$proxy_home" XDG_CONFIG_HOME="$proxy_home/.config" \
+    HOME="$proxy_home" CFFIXED_USER_HOME="$proxy_home" XDG_CONFIG_HOME="$proxy_home/.config" \
     DEV_PROXY_CERT_PATH="$cert_path" \
-    "${timeout_cmd[@]}" "$devproxy" run -c "$(native_path "$config")" -- "$@"
+    ${timeout_cmd[@]+"${timeout_cmd[@]}"} "$devproxy" run -c "$(native_path "$config")" -- "$@"
 }
 
 # PIDs of processes started with this run's isolated config dir (Linux only).
