@@ -121,7 +121,10 @@ public sealed class RetryAfterPlugin(
         return Task.CompletedTask;
     }
 
-    public override Task AfterResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken)
+    // Registers the Retry-After periods before Dev Proxy writes the response,
+    // so that a client that retries right away, for example on another
+    // connection, can't send a request before its period exists
+    public override Task BeforeResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(e);
 
@@ -137,9 +140,9 @@ public sealed class RetryAfterPlugin(
         }
 
         // The response tells the client about the throttling that plugins
-        // applied to this request. The Retry-After period starts now, when
-        // the client received it, not when the plugin throttled the request,
-        // and lasts as long as the response says.
+        // applied to this request. The Retry-After period starts now, right
+        // before the client receives it, not when the plugin throttled the
+        // request, and lasts as long as the response says.
         var deliveredAt = DateTime.UtcNow;
         var response = e.ProxySession.Response;
         if (response is null)
