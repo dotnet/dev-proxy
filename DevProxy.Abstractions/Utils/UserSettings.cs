@@ -35,6 +35,8 @@ internal sealed class UserSettings
     /// reloaded when the file changes. A missing file has the default
     /// settings. A file that can't be read or isn't valid is reported with a
     /// warning and has the default settings, so that it doesn't grant anything.
+    /// Invalid entries of <see cref="TrustedSchemaDomains"/> are reported with a
+    /// warning and skipped, and the other entries apply.
     /// </summary>
     internal static UserSettings Load(string path, ILogger logger)
     {
@@ -89,7 +91,9 @@ internal sealed class UserSettings
                 {
                     if (item.ValueKind != JsonValueKind.String || !IsValidUrlPrefix(item.GetString()))
                     {
-                        return Invalid(path, $"{SchemaDomainsSettingName} must contain absolute https:// URL prefixes without credentials, query or fragment, like https://contoso.com/schemas/. Invalid value: {item.GetRawText()}", logger);
+                        // the other entries still apply, so that one mistake doesn't untrust all of them
+                        logger.LogWarning("Ignoring entry {Entry} of {SettingName} in {SettingsFile}. Use an absolute https:// URL prefix without credentials, query or fragment, like https://contoso.com/schemas/", DescribeInvalidEntry(item), SchemaDomainsSettingName, path);
+                        continue;
                     }
                     trustedSchemaDomains.Add(item.GetString()!);
                 }
@@ -109,6 +113,12 @@ internal sealed class UserSettings
         string.IsNullOrEmpty(uri.UserInfo) &&
         string.IsNullOrEmpty(uri.Query) &&
         string.IsNullOrEmpty(uri.Fragment);
+
+    // credentials in an entry aren't echoed
+    private static string DescribeInvalidEntry(JsonElement item) =>
+        item.ValueKind == JsonValueKind.String && Uri.TryCreate(item.GetString(), UriKind.Absolute, out var uri) && !string.IsNullOrEmpty(uri.UserInfo)
+            ? new UriBuilder(uri) { UserName = string.Empty, Password = string.Empty }.Uri.ToString()
+            : item.GetRawText();
 
     private static UserSettings Invalid(string path, string reason, ILogger logger)
     {

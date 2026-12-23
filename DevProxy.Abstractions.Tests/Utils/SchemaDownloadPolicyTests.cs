@@ -76,9 +76,6 @@ public sealed class SchemaDownloadPolicyTests : IDisposable
     [InlineData("""{ "trustedSchemaDomains": [""")]
     [InlineData("""[]""")]
     [InlineData("""{ "trustedSchemaDomains": "https://contoso.com/" }""")]
-    [InlineData("""{ "trustedSchemaDomains": ["https://contoso.com/", 1] }""")]
-    [InlineData("""{ "trustedSchemaDomains": ["https://contoso.com/", "http://fabrikam.com/"] }""")]
-    [InlineData("""{ "trustedSchemaDomains": ["https://contoso.com/", "fabrikam.com"] }""")]
     public void Load_InvalidFile_WarnsAndTrustsNothing(string contents)
     {
         var logger = new CapturingLogger();
@@ -88,6 +85,24 @@ public sealed class SchemaDownloadPolicyTests : IDisposable
 
         Assert.Empty(settings.TrustedSchemaDomains);
         Assert.Contains(logger.Warnings, warning => warning.Contains(SettingsPath, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("1", "1")]
+    [InlineData("\"http://fabrikam.com/\"", "http://fabrikam.com/")]
+    [InlineData("\"fabrikam.com\"", "fabrikam.com")]
+    [InlineData("\"https://user:s3cret@fabrikam.com/\"", "https://fabrikam.com/")]
+    public void Load_InvalidEntry_WarnsAndKeepsValidEntries(string entry, string reported)
+    {
+        var logger = new CapturingLogger();
+        CreateSettingsFile($$"""{ "trustedSchemaDomains": ["https://contoso.com/", {{entry}}] }""");
+
+        var settings = UserSettings.Load(SettingsPath, logger);
+
+        Assert.Equal(["https://contoso.com/"], settings.TrustedSchemaDomains);
+        var warning = Assert.Single(logger.Warnings);
+        Assert.Contains(reported, warning, StringComparison.Ordinal);
+        Assert.DoesNotContain("s3cret", warning, StringComparison.Ordinal);
     }
 
     [Fact]
