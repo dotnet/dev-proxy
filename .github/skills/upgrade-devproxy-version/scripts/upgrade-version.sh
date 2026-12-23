@@ -62,7 +62,8 @@ echo "Step 3: Updating schema URLs..."
 for file in "$WORKSPACE_ROOT"/DevProxy/devproxyrc.json "$WORKSPACE_ROOT"/DevProxy/devproxy-errors.json \
     "$WORKSPACE_ROOT"/DevProxy/config/*.json "$WORKSPACE_ROOT"/DevProxy/config-templates/*.json \
     "$WORKSPACE_ROOT"/tests/clients/devproxy/*.json \
-    "$WORKSPACE_ROOT"/DevProxy/*.yaml "$WORKSPACE_ROOT"/DevProxy/config-templates/*.yaml; do
+    "$WORKSPACE_ROOT"/DevProxy/*.yaml "$WORKSPACE_ROOT"/DevProxy/config-templates/*.yaml \
+    "$WORKSPACE_ROOT"/skills/*/SKILL.md "$WORKSPACE_ROOT"/skills/*/references/*.md; do
     if [[ -f "$file" ]]; then
         sed -i '' "s|schemas/v$CURRENT_VERSION/|schemas/v$NEW_VERSION/|g" "$file"
         echo "  Updated: ${file#"$WORKSPACE_ROOT"/}"
