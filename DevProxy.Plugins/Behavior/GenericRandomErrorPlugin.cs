@@ -39,8 +39,7 @@ public sealed class GenericRandomErrorPlugin(
     ILogger<GenericRandomErrorPlugin> logger,
     ISet<UrlToWatch> urlsToWatch,
     IProxyConfiguration proxyConfiguration,
-    IConfigurationSection pluginConfigurationSection,
-    IRunRecorder? runRecorder = null) :
+    IConfigurationSection pluginConfigurationSection) :
     BasePlugin<GenericRandomErrorConfiguration>(
         httpClient,
         logger,
@@ -251,14 +250,9 @@ public sealed class GenericRandomErrorPlugin(
                 }
 
                 var retryAfterDate = DateTime.Now.AddSeconds(retryAfterInSeconds);
-                if (!e.GlobalData.TryGetValue(RetryAfterPlugin.ThrottledRequestsKey, out var value))
-                {
-                    value = new List<ThrottlerInfo>();
-                    e.GlobalData.Add(RetryAfterPlugin.ThrottledRequestsKey, value);
-                }
-                var throttledRequests = value as List<ThrottlerInfo>;
                 var throttleKey = BuildThrottleKey(request);
-                throttledRequests?.Add(new(throttleKey, (req, key) => ShouldThrottle(req, key, retryAfterInSeconds), retryAfterDate));
+                RetryAfterPlugin.RegisterThrottler(e.GlobalData, this,
+                    new(throttleKey, (req, key) => ShouldThrottle(req, key, retryAfterInSeconds), retryAfterDate));
                 // replace the header with the @dynamic value with the actual value
                 var h = headers.First(h => string.Equals(h.Name, "Retry-After", StringComparison.OrdinalIgnoreCase));
                 _ = headers.Remove(h);
@@ -298,8 +292,7 @@ public sealed class GenericRandomErrorPlugin(
             e.ProxySession.Respond(body, statusCode, headers.Select(h => new HttpHeader(h.Name, h.Value)));
         }
         e.ResponseState.HasBeenSet = true;
-        Logger.LogRequest($"{error.StatusCode} {statusCode}", MessageType.Chaos, new LoggingContext(e.ProxySession));
-        runRecorder?.RecordFault(Name, $"{error.StatusCode} {statusCode}", e.ProxySession.Request.OriginalUrl);
+        Logger.LogRequest($"{error.StatusCode} {statusCode}", MessageType.Chaos, new LoggingContext(e.ProxySession), RequestLogEvent.CreateFault($"{error.StatusCode} {statusCode}"));
     }
 
     private void ValidateErrors()

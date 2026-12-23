@@ -19,8 +19,7 @@ public sealed class LanguageModelFailurePlugin(
     ILogger<LanguageModelFailurePlugin> logger,
     ISet<UrlToWatch> urlsToWatch,
     IProxyConfiguration proxyConfiguration,
-    IConfigurationSection pluginConfigurationSection,
-    IRunRecorder? runRecorder = null) :
+    IConfigurationSection pluginConfigurationSection) :
     BasePlugin<LanguageModelFailureConfiguration>(
         httpClient,
         logger,
@@ -94,8 +93,7 @@ public sealed class LanguageModelFailurePlugin(
         {
             completionRequest.Prompt += "\n\n" + faultPrompt;
             Logger.LogDebug("Modified completion request prompt: {Prompt}", completionRequest.Prompt);
-            Logger.LogRequest($"Simulating fault {faultName}", MessageType.Chaos, new LoggingContext(e.ProxySession));
-            runRecorder?.RecordFault(Name, $"simulated fault {faultName}", e.ProxySession.Request.OriginalUrl);
+            Logger.LogRequest($"Simulating fault {faultName}", MessageType.Chaos, new LoggingContext(e.ProxySession), RequestLogEvent.CreateFault($"simulated fault {faultName}"));
             var modifiedBody = JsonSerializer.Serialize(completionRequest, ProxyUtils.JsonSerializerOptions);
             Logger.LogDebug("Modified request body:\n{Body}", modifiedBody);
             e.ProxySession.Request.SetBodyString(modifiedBody);
@@ -120,8 +118,7 @@ public sealed class LanguageModelFailurePlugin(
             };
 
             Logger.LogDebug("Added fault prompt to messages: {Prompt}", faultPrompt);
-            Logger.LogRequest($"Simulating fault {faultName}", MessageType.Chaos, new LoggingContext(e.ProxySession));
-            runRecorder?.RecordFault(Name, $"simulated fault {faultName}", e.ProxySession.Request.OriginalUrl);
+            Logger.LogRequest($"Simulating fault {faultName}", MessageType.Chaos, new LoggingContext(e.ProxySession), RequestLogEvent.CreateFault($"simulated fault {faultName}"));
             var modifiedBody = JsonSerializer.Serialize(newRequest, ProxyUtils.JsonSerializerOptions);
             Logger.LogDebug("Modified request body:\n{Body}", modifiedBody);
             e.ProxySession.Request.SetBodyString(modifiedBody);
@@ -153,8 +150,7 @@ public sealed class LanguageModelFailurePlugin(
             };
 
             Logger.LogDebug("Added fault prompt to Responses API input: {Prompt}", faultPrompt);
-            Logger.LogRequest($"Simulating fault {faultName}", MessageType.Chaos, new LoggingContext(e.ProxySession));
-            runRecorder?.RecordFault(Name, $"simulated fault {faultName}", e.ProxySession.Request.OriginalUrl);
+            Logger.LogRequest($"Simulating fault {faultName}", MessageType.Chaos, new LoggingContext(e.ProxySession), RequestLogEvent.CreateFault($"simulated fault {faultName}"));
             var modifiedBody = JsonSerializer.Serialize(newRequest, ProxyUtils.JsonSerializerOptions);
             Logger.LogDebug("Modified request body:\n{Body}", modifiedBody);
             e.ProxySession.Request.SetBodyString(modifiedBody);

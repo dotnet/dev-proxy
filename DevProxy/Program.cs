@@ -378,18 +378,33 @@ static async Task<string?> ReadDaemonLogAsync(int pid)
     }
 }
 
-static async Task<int> RunProxyAsync(string[] args, DevProxyConfigOptions options, HttpProxyEnvironment proxyEnvironment, SystemProxySession systemProxySession, RunRecorder runRecorder)
+static async Task<(int ExitCode, ProxyReloadState? ReloadState)> RunProxyAsync(string[] args, DevProxyConfigOptions options, HttpProxyEnvironment proxyEnvironment, SystemProxySession systemProxySession, RunRecorder runRecorder, HotReloadPorts hotReloadPorts, ProxyReloadState? previous)
 {
     // Keep overrides through host shutdown, but restore inherited values before a hot reload.
     using var environment = new ProcessEnvironment();
-    var app = BuildApplication(options, environment, proxyEnvironment, systemProxySession, runRecorder: runRecorder);
+    var app = BuildApplication(options, environment, proxyEnvironment, systemProxySession, runRecorder: runRecorder, hotReloadPorts: hotReloadPorts);
     // Dev Proxy doesn't accept new requests once the host starts stopping,
     // so it can't verify expectations after that
     using var stopMonitoring = app.Lifetime.ApplicationStopping.Register(runRecorder.StopMonitoring);
     try
     {
+        if (previous is not null)
+        {
+            app.Services.GetRequiredService<ProxyReloadState>()
+                .ResumeFrom(previous, app.Services.GetRequiredService<IProxyState>(), runRecorder);
+            app.Services.GetRequiredService<InteractiveConsoleService>().ResumeRecording = previous.WasRecording;
+        }
         var devProxyCommand = app.Services.GetRequiredService<DevProxyCommand>();
-        return await devProxyCommand.InvokeAsync(args, app);
+        var result = await devProxyCommand.InvokeAsync(args, app);
+        if (!ConfigFileWatcher.IsRestarting)
+        {
+            return (result, null);
+        }
+
+        var reload = app.Services.GetRequiredService<ProxyReloadState>();
+        reload.Capture(app.Services.GetRequiredService<IProxyState>(),
+            app.Services.GetRequiredService<InteractiveConsoleService>().WasRecordingAtShutdown);
+        return (result, reload);
     }
     finally
     {
@@ -429,40 +444,42 @@ var options = new DevProxyConfigOptions();
 options.ParseOptions(args);
 
 int exitCode;
-bool shouldRestart;
+ProxyReloadState? reloadState = null;
 var proxyEnvironment = new HttpProxyEnvironment();
 var systemProxySession = new SystemProxySession();
+var hotReloadPorts = new HotReloadPorts();
 // Created once so that the run summary covers hot reloads
 var runRecorder = new RunRecorder();
 if (DevProxyCommand.IsProxyCommand)
 {
     StateManager.DeleteRunSummary(Environment.ProcessId);
 }
-do
+while (true)
 {
     try
     {
         // Reset the restart flag before each run
         ConfigFileWatcher.Reset();
-        // Throttling state doesn't survive a restart, so Dev Proxy can't
-        // verify expectations from the previous run anymore
-        runRecorder.DiscardPendingChecks();
         systemProxySession.BeginRun();
         // RunProxyAsync only returns after the host has fully stopped, so it's safe
         // to start a new instance. On a restart, the system proxy stays registered
         // and the next run only updates it if the endpoint changed.
-        exitCode = await RunProxyAsync(args, options, proxyEnvironment, systemProxySession, runRecorder);
-
-        shouldRestart = ConfigFileWatcher.IsRestarting;
+        var result = await RunProxyAsync(args, options, proxyEnvironment, systemProxySession, runRecorder, hotReloadPorts, reloadState);
+        exitCode = result.ExitCode;
+        reloadState = result.ReloadState;
+        if (reloadState is null)
+        {
+            break;
+        }
     }
     catch (Exception ex)
     {
         await Console.Error.WriteLineAsync("Unhandled exception during proxy run. Stopping restart loop.");
         await Console.Error.WriteLineAsync(ex.ToString());
         exitCode = 1;
-        shouldRestart = false;
+        break;
     }
-} while (shouldRestart);
+}
 
 if (DevProxyCommand.IsProxyCommand && runRecorder.Started)
 {

@@ -52,8 +52,7 @@ public sealed class RateLimitingPlugin(
     ILogger<RateLimitingPlugin> logger,
     ISet<UrlToWatch> urlsToWatch,
     IProxyConfiguration proxyConfiguration,
-    IConfigurationSection pluginConfigurationSection,
-    IRunRecorder? runRecorder = null) :
+    IConfigurationSection pluginConfigurationSection) :
     BasePlugin<RateLimitConfiguration>(
         httpClient,
         logger,
@@ -125,27 +124,15 @@ public sealed class RateLimitingPlugin(
             _resourcesRemaining = 0;
             var request = e.ProxySession.Request;
 
-            Logger.LogRequest($"Exceeded resource limit when calling {request.Url}. Request will be throttled", MessageType.Chaos, new LoggingContext(e.ProxySession));
+            // Without a custom response, the request passes through, so it isn't a fault
+            var respondsToRequest = Configuration.WhenLimitExceeded == RateLimitResponseWhenLimitExceeded.Throttle ||
+                Configuration.CustomResponse is not null;
+            Logger.LogRequest($"Exceeded resource limit when calling {request.Url}. Request will be throttled", MessageType.Chaos, new LoggingContext(e.ProxySession), respondsToRequest ? RequestLogEvent.CreateFault("rate limit exceeded") : RequestLogEvent.CreateInfo());
             if (Configuration.WhenLimitExceeded == RateLimitResponseWhenLimitExceeded.Throttle)
             {
-                if (!e.GlobalData.TryGetValue(RetryAfterPlugin.ThrottledRequestsKey, out var value))
-                {
-                    value = new List<ThrottlerInfo>();
-                    e.GlobalData.Add(RetryAfterPlugin.ThrottledRequestsKey, value);
-                }
-
-                var throttledRequests = value as List<ThrottlerInfo>;
-                throttledRequests?.Add(new(
-                    BuildThrottleKey(request),
-                    ShouldThrottle,
-                    _resetTime
-                )
-                {
-                    MatchesRequest = MatchesThrottleKey
-                });
+                RegisterThrottler(e.GlobalData, request);
                 ThrottleResponse(e);
                 state.HasBeenSet = true;
-                runRecorder?.RecordFault(Name, "rate limit exceeded", request.OriginalUrl);
             }
             else
             {
@@ -175,27 +162,12 @@ public sealed class RateLimitingPlugin(
                     var responseCode = (HttpStatusCode)(Configuration.CustomResponse.StatusCode ?? 200);
                     if (responseCode == HttpStatusCode.TooManyRequests)
                     {
-                        if (!e.GlobalData.TryGetValue(RetryAfterPlugin.ThrottledRequestsKey, out var value))
-                        {
-                            value = new List<ThrottlerInfo>();
-                            e.GlobalData.Add(RetryAfterPlugin.ThrottledRequestsKey, value);
-                        }
-
-                        var throttledRequests = value as List<ThrottlerInfo>;
-                        throttledRequests?.Add(new(
-                            BuildThrottleKey(request),
-                            ShouldThrottle,
-                            _resetTime
-                        )
-                        {
-                            MatchesRequest = MatchesThrottleKey
-                        });
+                        RegisterThrottler(e.GlobalData, request);
                     }
 
                     string body = ProxyUtils.SerializeBody(Configuration.CustomResponse.Body);
                     e.ProxySession.Respond(body, responseCode, headers);
                     state.HasBeenSet = true;
-                    runRecorder?.RecordFault(Name, "rate limit exceeded", request.OriginalUrl);
                 }
                 else
                 {
@@ -237,6 +209,10 @@ public sealed class RateLimitingPlugin(
 
     private static bool MatchesThrottleKey(IHttpRequest request, string throttlingKey) =>
         BuildThrottleKey(request) == throttlingKey;
+
+    private void RegisterThrottler(Dictionary<string, object> globalData, IHttpRequest request) =>
+        RetryAfterPlugin.RegisterThrottler(globalData, this, RetryAfterPlugin.CreateRateLimitThrottler(
+            BuildThrottleKey(request), _resetTime, Configuration.HeaderRetryAfter, ShouldThrottle, MatchesThrottleKey));
 
     private ThrottlingInfo ShouldThrottle(IHttpRequest request, string throttlingKey)
     {

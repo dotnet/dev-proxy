@@ -13,6 +13,7 @@ using DevProxy.Plugins.Reporters;
 using DevProxy.Plugins.Reporting;
 using DevProxy.Proxy;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Globalization;
@@ -249,6 +250,33 @@ public sealed class RunRecorderTests
     }
 
     [Fact]
+    public async Task ReloadedRateLimitRegistration_UsesOriginalDeadlineWhenResetTimeChanges()
+    {
+        const string url = "https://api.contoso.com/items";
+        using var httpClient = new HttpClient();
+        using var plugin = new RateLimitingPlugin(
+            httpClient,
+            NullLogger<RateLimitingPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            new FakeProxyConfiguration(),
+            new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["rate:rateLimit"] = "1",
+                ["rate:resetTimeWindowSeconds"] = "60"
+            }).Build().GetSection("rate"));
+        var session = CreateSession(url);
+        var args = new ProxyRequestArgs(session, new ResponseState()) { GlobalData = [], SessionData = [] };
+        await plugin.BeforeRequestAsync(args, CancellationToken.None);
+        var throttler = Assert.Single(Assert.IsType<List<ThrottlerInfo>>(args.GlobalData[RetryAfterPlugin.ThrottledRequestsKey]));
+
+        throttler.DetachFromPlugin();
+        // Early retries can rewrite ResetTime; the rate-limit window stays fixed.
+        throttler.ResetTime = DateTime.Now.AddSeconds(5);
+
+        Assert.InRange(throttler.ShouldThrottle(session.Request, throttler.ThrottlingKey).ThrottleForSeconds, 50, 60);
+    }
+
+    [Fact]
     public async Task RetryAfterPlugin_EarlyRetryAnsweredByEarlierPlugin_RecordsViolation()
     {
         var recorder = new RunRecorder();
@@ -316,8 +344,10 @@ public sealed class RunRecorderTests
         // request, but latency delays the response, so the client sends
         // another request before it learns about the Retry-After period
         var recorder = new RunRecorder();
-        var plugin = new RetryAfterPlugin(
-            NullLogger<RetryAfterPlugin>.Instance,
+        RetryAfterPlugin? plugin = null;
+        using var services = CreateRunRecorderServices(recorder, () => plugin!);
+        plugin = new RetryAfterPlugin(
+            services.GetRequiredService<ILogger<RetryAfterPlugin>>(),
             new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
             recorder);
         var throttler = new ThrottlerInfo("key", (_, _) => new(60, "Retry-After"), DateTime.Now.AddMinutes(1));
@@ -345,8 +375,179 @@ public sealed class RunRecorderTests
         Assert.Equal(1, summary.Checks);
         Assert.Equal(0, summary.Violations);
         // Findings report the URL the client called, not the rewritten one
-        Assert.Equal("https://api.contoso.com/items", Assert.Single(summary.Findings).ExampleUrl);
+        var finding = Assert.Single(summary.Findings);
+        Assert.Equal("https://api.contoso.com/items", finding.ExampleUrl);
+        // Derived from the plugin's request log
+        Assert.Equal(("fault", "RetryAfterPlugin", "throttled request sent before Retry-After was delivered"), (finding.Type, finding.Plugin, finding.Finding));
     }
+
+    [Fact]
+    public async Task RetryAfterPlugin_EarlyRetryDuringRequest_CountsExplicitViolationOnce()
+    {
+        var recorder = new RunRecorder();
+        RetryAfterPlugin? plugin = null;
+        using var services = CreateRunRecorderServices(recorder, () => plugin!);
+        plugin = new RetryAfterPlugin(
+            services.GetRequiredService<ILogger<RetryAfterPlugin>>(),
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            recorder);
+        var throttler = new ThrottlerInfo("key", (_, _) => new(60, "Retry-After"), DateTime.Now.AddMinutes(1));
+        var throttledRequests = new List<ThrottlerInfo>();
+        var globalData = new Dictionary<string, object>
+        {
+            [RetryAfterPlugin.ThrottledRequestsKey] = throttledRequests
+        };
+        var session = CreateSession("https://api.contoso.com/items", retryAfter: "60");
+        var sessionData = new Dictionary<string, object>();
+
+        await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        throttledRequests.Add(throttler);
+        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        using (recorder.BeginRequest())
+        {
+            await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = [] }, CancellationToken.None);
+        }
+
+        var summary = recorder.GetSummary();
+
+        // The plugin logs the violation and records it explicitly, because it
+        // resolves the Retry-After expectation
+        Assert.Equal(1, summary.Violations);
+        Assert.Equal(1, summary.Checks);
+        Assert.Equal("retried before the Retry-After period", Assert.Single(summary.Findings).Finding);
+    }
+
+    [Fact]
+    public void RecordRequestLog_FaultEvent_RecordsEventFindingInsteadOfMessage()
+    {
+        var recorder = new RunRecorder();
+
+        recorder.RecordRequestLog("RateLimitingPlugin", CreateRequestLog("Exceeded resource limit when calling https://api.contoso.com/items", MessageType.Chaos, RequestLogEvent.CreateFault("rate limit exceeded")));
+
+        var summary = recorder.GetSummary();
+        Assert.Equal(1, summary.Faults);
+        var finding = Assert.Single(summary.Findings);
+        Assert.Equal(("fault", "RateLimitingPlugin", "rate limit exceeded", "https://api.contoso.com/items"), (finding.Type, finding.Plugin, finding.Finding, finding.ExampleUrl));
+    }
+
+    [Theory]
+    [InlineData(MessageType.Chaos, 1, 0)]
+    [InlineData(MessageType.Violation, 0, 1)]
+    [InlineData(MessageType.Warning, 0, 0)]
+    public void RecordRequestLog_WithoutStructuredData_UsesMessageType(MessageType messageType, long faults, long violations)
+    {
+        var recorder = new RunRecorder();
+
+        recorder.RecordRequestLog("CustomPlugin", CreateRequestLog("something happened", messageType));
+
+        var summary = recorder.GetSummary();
+        Assert.Equal((faults, violations), (summary.Faults, summary.Violations));
+        if (faults + violations > 0)
+        {
+            Assert.Equal("something happened", Assert.Single(summary.Findings).Finding);
+        }
+    }
+
+    [Theory]
+    [InlineData("""{ "kind": "info" }""")]
+    [InlineData("""{ "kind": "custom", "finding": "x" }""")]
+    [InlineData("""{ "statusCode": 500 }""")]
+    public void RecordRequestLog_StructuredDataWithoutFaultOrViolation_IsNotRecorded(string data)
+    {
+        var recorder = new RunRecorder();
+        var requestLog = new RequestLog("Exceeded resource limit", MessageType.Chaos, "GET", "https://api.contoso.com/items")
+        {
+            Data = System.Text.Json.JsonElement.Parse(data)
+        };
+
+        recorder.RecordRequestLog("CustomPlugin", requestLog);
+
+        var summary = recorder.GetSummary();
+        Assert.Equal((0L, 0L), (summary.Faults, summary.Violations));
+    }
+
+    [Fact]
+    public void RecordFault_DuringRequest_ReplacesLoggedFaultsOfThatPluginOnly()
+    {
+        var recorder = new RunRecorder();
+
+        using (recorder.BeginRequest())
+        {
+            recorder.RecordRequestLog("CustomPlugin", CreateRequestLog("Throttling https://api.contoso.com/items", MessageType.Chaos));
+            recorder.RecordFault("CustomPlugin", "throttled", "https://api.contoso.com/items");
+            recorder.RecordRequestLog("CustomPlugin", CreateRequestLog("client ignored Retry-After", MessageType.Violation));
+            recorder.RecordRequestLog("OtherPlugin", CreateRequestLog("delayed", MessageType.Chaos));
+        }
+        using (recorder.BeginRequest())
+        {
+            // Explicit call before the log
+            recorder.RecordFault("CustomPlugin", "throttled", "https://api.contoso.com/items");
+            recorder.RecordRequestLog("CustomPlugin", CreateRequestLog("Throttling https://api.contoso.com/items", MessageType.Chaos));
+        }
+
+        var summary = recorder.GetSummary();
+
+        Assert.Equal(2, summary.Plugins["CustomPlugin"].Faults);
+        Assert.Equal(1, summary.Plugins["CustomPlugin"].Violations);
+        Assert.Equal(1, summary.Plugins["OtherPlugin"].Faults);
+        Assert.DoesNotContain(summary.Findings, f => f.Finding.StartsWith("Throttling", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void RecordRequestLog_SameFindingLoggedTwiceForRequest_CountsOncePerRequest()
+    {
+        var recorder = new RunRecorder();
+        var violation = RequestLogEvent.CreateViolation("request doesn't match spec");
+
+        for (var i = 0; i < 2; i++)
+        {
+            using (recorder.BeginRequest())
+            {
+                recorder.RecordRequestLog("OpenApiValidationPlugin", CreateRequestLog("missing parameter", MessageType.Violation, violation));
+                // Logged without the request context, so without its URL
+                recorder.RecordRequestLog("OpenApiValidationPlugin", new RequestLog("invalid body", MessageType.Violation, context: null) { Data = violation.ToJsonElement() });
+            }
+        }
+
+        var summary = recorder.GetSummary();
+        Assert.Equal(2, summary.Violations);
+        Assert.Equal(2, Assert.Single(summary.Findings).Count);
+    }
+
+    [Fact]
+    public void RunRecorderLogger_RecordsPluginLogsRegardlessOfLogLevel()
+    {
+        var recorder = new RunRecorder();
+        var plugin = new RetryAfterPlugin(NullLogger<RetryAfterPlugin>.Instance, new HashSet<UrlToWatch>(), recorder);
+        using var services = CreateRunRecorderServices(recorder, () => plugin);
+        var pluginLogger = services.GetRequiredService<ILogger<RetryAfterPlugin>>();
+        var engineLogger = services.GetRequiredService<ILoggerFactory>().CreateLogger("DevProxy.Proxy.Kestrel.KestrelProxyEngine");
+
+        pluginLogger.LogRequest("throttled", MessageType.Chaos, "GET", "https://api.contoso.com/items");
+        engineLogger.LogRequest("not from a plugin", MessageType.Chaos, "GET", "https://api.contoso.com/items");
+
+        var finding = Assert.Single(recorder.GetSummary().Findings);
+        Assert.Equal(("RetryAfterPlugin", "throttled"), (finding.Plugin, finding.Finding));
+    }
+
+    // Logging configured like Dev Proxy with a log level that hides plugin messages
+    private static ServiceProvider CreateRunRecorderServices(RunRecorder recorder, Func<IPlugin> getPlugin)
+    {
+        var services = new ServiceCollection()
+            .AddSingleton<IRunRecorder>(recorder)
+            .AddSingleton(_ => getPlugin());
+        _ = services.AddLogging(builder => builder
+            .AddFilter("DevProxy.Plugins.*", LogLevel.None)
+            .AddRunRecorderLogger()
+            .SetMinimumLevel(LogLevel.Error));
+        return services.BuildServiceProvider();
+    }
+
+    private static RequestLog CreateRequestLog(string message, MessageType messageType, RequestLogEvent? requestLogEvent = null) =>
+        new(message, messageType, "GET", "https://api.contoso.com/items")
+        {
+            Data = requestLogEvent?.ToJsonElement()
+        };
 
     [Fact]
     public async Task RetryAfterPlugin_EarlyRetryDelayedPastReset_RecordsViolation()
@@ -840,6 +1041,27 @@ public sealed class RunRecorderTests
     }
 
     [Fact]
+    public void PluginOrderLint_ReportingPluginWithoutReporter_Warns()
+    {
+        var warning = Assert.Single(PluginOrderLint.GetWarnings(
+        [
+            new(0, "ExecutionSummaryPlugin", typeof(ExecutionSummaryPlugin)),
+            new(2, "LatencyPlugin", null)
+        ]));
+
+        Assert.Equal(0, warning.Index);
+        Assert.StartsWith("ExecutionSummaryPlugin produces a report, but no reporter comes after it", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PluginOrderLint_IncludedReportingPluginWithRootReporter_DoesNotWarn() =>
+        Assert.Empty(PluginOrderLint.GetWarnings(
+        [
+            new(0, "ExecutionSummaryPlugin", typeof(ExecutionSummaryPlugin), ConfigFile: "/configs/a/devproxyrc.json"),
+            new(0, "MarkdownReporter", typeof(MarkdownReporter))
+        ]));
+
+    [Fact]
     public void PluginOrderLint_IncludedReporterBeforeRootReportingPlugin_WarnsForTheIncludedFile()
     {
         var logger = new CapturingLogger();
@@ -874,6 +1096,9 @@ public sealed class RunRecorderTests
             new(2, "GenericRandomErrorPlugin", null)
         ]));
 
+    // Keeps OpenApiValidationPlugin's report from being reported as unwritten
+    private static readonly PluginOrderLint.PluginInfo Reporter = new(2, "JsonReporter", typeof(JsonReporter));
+
     private static IConfiguration ValidationConfig(string onInvalidRequest) =>
         new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -892,7 +1117,8 @@ public sealed class RunRecorderTests
         var warning = Assert.Single(PluginOrderLint.GetWarnings(
         [
             new(0, mockPlugin, null),
-            new(1, "OpenApiValidationPlugin", typeof(OpenApiValidationPlugin), ValidationConfig("Reject"))
+            new(1, "OpenApiValidationPlugin", typeof(OpenApiValidationPlugin), ValidationConfig("Reject")),
+            Reporter
         ]));
 
         Assert.Equal(1, warning.Index);
@@ -907,7 +1133,7 @@ public sealed class RunRecorderTests
         PluginOrderLint.PluginInfo mock = new(mockFirst ? 0 : 1, "MockResponsePlugin", null);
         PluginOrderLint.PluginInfo validation = new(mockFirst ? 1 : 0, "OpenApiValidationPlugin", typeof(OpenApiValidationPlugin), ValidationConfig(onInvalidRequest));
 
-        Assert.Empty(PluginOrderLint.GetWarnings(mockFirst ? [mock, validation] : [validation, mock]));
+        Assert.Empty(PluginOrderLint.GetWarnings(mockFirst ? [mock, validation, Reporter] : [validation, mock, Reporter]));
     }
 
     [Fact]

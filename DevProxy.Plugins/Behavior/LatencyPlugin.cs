@@ -116,8 +116,7 @@ public sealed class LatencyPlugin(
     private async Task ApplyDelayAsync(string context, LoggingContext loggingContext, CancellationToken cancellationToken)
     {
         var delay = GetDelay(_random, Configuration.MinMs, Configuration.MaxMs);
-        Logger.LogRequest($"Delaying {context} for {delay}ms", MessageType.Chaos, loggingContext);
-        runRecorder?.RecordFault(Name, $"delayed {context}", loggingContext.Session.Request.OriginalUrl);
+        Logger.LogRequest($"Delaying {context} for {delay}ms", MessageType.Chaos, loggingContext, RequestLogEvent.CreateFault($"delayed {context}"));
         await Task.Delay(delay, cancellationToken);
     }
 
@@ -125,6 +124,7 @@ public sealed class LatencyPlugin(
     {
         var delay = GetDelay(_random, Configuration.MinMs, Configuration.MaxMs);
         Logger.LogRequest($"Delaying {context} for {delay}ms", MessageType.Chaos, loggingContext);
+        // Stdio logs aren't request logs, so the run summary isn't derived from them
         runRecorder?.RecordFault(Name, $"delayed {context}", null);
         await Task.Delay(delay, cancellationToken);
     }

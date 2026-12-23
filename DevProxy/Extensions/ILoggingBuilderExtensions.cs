@@ -21,6 +21,15 @@ static class ILoggingBuilderExtensions
         return builder;
     }
 
+    // Feeds the run summary from plugins' request logs regardless of the
+    // configured log level
+    public static ILoggingBuilder AddRunRecorderLogger(this ILoggingBuilder builder)
+    {
+        _ = builder.Services.AddSingleton<ILoggerProvider, RunRecorderLoggerProvider>();
+
+        return builder.AddFilter<RunRecorderLoggerProvider>(category: null, LogLevel.Information);
+    }
+
     public static ILoggingBuilder ConfigureDevProxyLogging(
         this ILoggingBuilder builder,
         ConfigurationManager configuration,
@@ -111,6 +120,7 @@ static class ILoggingBuilderExtensions
                     logRouting.AllToStandardError ? System.Console.Error : System.Console.Out);
                 _ = builder
                     .AddRequestLogger()
+                    .AddRunRecorderLogger()
                     .SetMinimumLevel(configuredLogLevel);
                 return builder;
             }
@@ -139,6 +149,7 @@ static class ILoggingBuilderExtensions
                     }
                 )
                 .AddRequestLogger()
+                .AddRunRecorderLogger()
                 .SetMinimumLevel(configuredLogLevel);
             return builder;
         }

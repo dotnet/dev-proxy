@@ -7,6 +7,7 @@ using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Utils;
 using DevProxy.Commands;
 using DevProxy.Plugins;
+using DevProxy.Proxy;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -155,6 +156,38 @@ namespace DevProxy.Tests
             var section = Assert.IsAssignableFrom<IConfigurationSection>(plugin.GetType().GetProperty("ConfigurationSection")!.GetValue(plugin));
             Assert.Equal("plugins:0:config", section.Path);
             Assert.Equal("10", section["minMs"]);
+        }
+
+        [Theory]
+        [InlineData(10, true)]
+        [InlineData(20, false)]
+        public void AddPlugins_InlineConfig_KeepsReloadStateOnlyWhenConfigIsUnchanged(int nextMinMs, bool isRetained)
+        {
+            static (ProxyReloadState State, PluginReloadIdentity Identity) Load(int minMs, ProxyReloadState? previous)
+            {
+                var services = AddPlugins($$"""
+                    {
+                      "plugins": [ { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": { "minMs": {{minMs}} } } ],
+                      "urlsToWatch": ["https://api.example.com/*"]
+                    }
+                    """);
+                using var provider = services
+                    .AddSingleton<IProxyConfiguration>(new FakeProxyConfiguration())
+                    .AddSingleton<HttpClient>()
+                    .BuildServiceProvider();
+                var state = provider.GetRequiredService<ProxyReloadState>();
+                if (previous is not null)
+                {
+                    state.ResumeFrom(previous, new ProxyState(), new RunRecorder());
+                }
+                Assert.True(PluginReloadIdentity.Instances.TryGetValue(Assert.Single(provider.GetServices<IPlugin>()), out var identity));
+                return (state, identity);
+            }
+
+            var (previousState, previousIdentity) = Load(10, null);
+            var (_, nextIdentity) = Load(nextMinMs, previousState);
+
+            Assert.Equal(isRetained, ReferenceEquals(previousIdentity, nextIdentity));
         }
 
         [Fact]
