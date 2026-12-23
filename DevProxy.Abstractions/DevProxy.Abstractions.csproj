@@ -34,6 +34,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="devproxy" />
+    <InternalsVisibleTo Include="devproxy-beta" />
     <InternalsVisibleTo Include="DevProxy.Abstractions.Tests" />
     <InternalsVisibleTo Include="DevProxy.Tests" />
     <InternalsVisibleTo Include="DevProxy.Integration.Tests" />
