@@ -30,7 +30,7 @@ public sealed class RequestLogCompletionIntegrationTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task UnreachableUpstream_OnlyTracksWatchedTraffic(bool watched)
+    public async Task UnreachableUpstream_ReportsOnlyWatchedTraffic(bool watched)
     {
         using var originSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         originSocket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
@@ -50,6 +50,8 @@ public sealed class RequestLogCompletionIntegrationTests
         Assert.Equal(watched ? 2 : 0, factory.LogsOfType(MessageType.InterceptedRequest).Count);
         if (!watched)
         {
+            Assert.DoesNotContain(factory.Diagnostics, log => log.Level >= LogLevel.Warning);
+            Assert.Equal(2, factory.Diagnostics.Count(log => log.Level == LogLevel.Debug && log.Exception is HttpRequestException));
             Assert.Empty(recorder.GetSummary().ProxyFailures);
             return;
         }

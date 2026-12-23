@@ -560,7 +560,13 @@ internal sealed class ProxyConnectionHandler(
                 return false;
             }
 
-            if (phase == RequestPhase.Watched && UpstreamFailure.GetConnectivityDiagnostic(ex) is { } diagnostic)
+            if (phase != RequestPhase.Watched)
+            {
+                // Like a failed blind tunnel, an unwatched request's failure is the client's to
+                // handle: it gets the gateway error, and Dev Proxy only logs it for debugging.
+                logger.LogDebug(ex, "Error forwarding unwatched request to origin {Url}", absoluteUrl);
+            }
+            else if (UpstreamFailure.GetConnectivityDiagnostic(ex) is { } diagnostic)
             {
                 ReportFailure(request.RequestUri.IdnHost, diagnostic, ex);
             }
