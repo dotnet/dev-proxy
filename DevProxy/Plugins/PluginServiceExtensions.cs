@@ -638,7 +638,7 @@ static class PluginServiceExtensions
             var contents = File.ReadAllText(configFile);
             if (ProxyYaml.IsYamlFile(configFile))
             {
-                contents = ProxyYaml.ConvertConfigYamlToJson(contents);
+                contents = ProxyYaml.ConvertYamlToJson(contents);
             }
             using var document = JsonDocument.Parse(contents, ProxyUtils.JsonDocumentOptions);
             return document.RootElement.Clone();

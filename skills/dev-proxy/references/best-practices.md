@@ -6,7 +6,7 @@
 - Store all Dev Proxy files in the `.devproxy` folder in the workspace.
 - Schema version must match the installed Dev Proxy version. If the project already has Dev Proxy files, use the same version for compatibility.
 - Each Dev Proxy JSON file should include the schema in the `$schema` property. File contents should be valid according to that schema.
-- In the configuration file, list `plugins` first, followed by `urlsToWatch`, then shared plugin config sections.
+- In the configuration file, list `plugins` first, followed by `urlsToWatch`, then plugin config sections.
 
 ## Configuring URLs to Watch
 
@@ -22,8 +22,8 @@
 
 - The order of plugins in the configuration file matters. Dev Proxy executes plugins in the order they are listed.
 - Use this order: `RetryAfterPlugin` first, then `LatencyPlugin`, then plugins that simulate a response (`OAuthProviderMockPlugin` before `AuthPlugin`, `AuthPlugin` before other mocking plugins), then reporting plugins, and reporters last.
-- Put plugin settings inline in the plugin's `config` property. When adding a shared plugin config section, include `$schema` property for validation.
-- Multiple instances of the same plugin can be used to simulate different scenarios (e.g., latency for an LLM vs. a regular API). Add a separate plugin reference with its own `config` for each instance.
+- When adding plugin config sections, include `$schema` property for validation.
+- Multiple instances of the same plugin can be used to simulate different scenarios (e.g., latency for an LLM vs. a regular API). Use a clear name for each plugin's configuration section.
 - Reporter plugins are always placed after other plugins.
 - When simulating throttling, use `RetryAfterPlugin` to verify that the client backs off for the prescribed time. Put `RetryAfterPlugin` as the first plugin in the configuration.
 

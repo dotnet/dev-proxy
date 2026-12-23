@@ -228,7 +228,7 @@ public abstract class BasePlugin<TConfiguration>(
             var configFile = await File.ReadAllTextAsync(ProxyConfiguration.ConfigFile, cancellationToken);
             if (ProxyYaml.IsYamlFile(ProxyConfiguration.ConfigFile))
             {
-                configFile = ProxyYaml.ConvertConfigYamlToJson(configFile);
+                configFile = ProxyYaml.ConvertYamlToJson(configFile);
             }
 
             using var document = JsonDocument.Parse(configFile, ProxyUtils.JsonDocumentOptions);
@@ -243,20 +243,12 @@ public abstract class BasePlugin<TConfiguration>(
             ProxyUtils.ValidateSchemaVersion(schemaUrl, Logger);
             var result = await ProxyUtils.ValidateConfigurationAgainstSchemaAsync(configSection.GetRawText(), schemaUrl, _httpClient, Logger, cancellationToken);
             // a pass without a schema isn't cached, so that the section is validated once the schema is available
-            SchemaValidationCache.SetResult(cacheKey, fileVersion, result.Status == SchemaValidationStatus.Valid, result.PassLifetime);
+            SchemaValidationCache.SetResult(cacheKey, fileVersion, result.Status == SchemaValidationStatus.Valid);
             if (result.Status == SchemaValidationStatus.SchemaUnavailable)
             {
                 if (Logger.IsEnabled(LogLevel.Warning))
                 {
-                    Logger.LogWarning("Skipping plugin configuration validation because the schema {SchemaUrl} could not be retrieved: {Error}", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl), string.Join(", ", result.Errors));
-                }
-                return (true, []);
-            }
-            if (result.Status == SchemaValidationStatus.SchemaNotTrusted)
-            {
-                if (Logger.IsEnabled(LogLevel.Warning))
-                {
-                    Logger.LogWarning("Skipping plugin configuration validation: {Reason}", string.Join(", ", result.Errors));
+                    Logger.LogWarning("Skipping plugin configuration validation because the schema {SchemaUrl} could not be retrieved: {Error}", schemaUrl, string.Join(", ", result.Errors));
                 }
                 return (true, []);
             }

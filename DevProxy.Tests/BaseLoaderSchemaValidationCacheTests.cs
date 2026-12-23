@@ -10,8 +10,6 @@ using Xunit;
 
 namespace DevProxy.Tests;
 
-// shares the global validation cache, which a test here invalidates, with tests that rely on it
-[Collection("schema-validation-cache")]
 public sealed class BaseLoaderSchemaValidationCacheTests : IDisposable
 {
     private const string Variable = "DEVPROXY_TEST_LOADER_SCHEMA_NAME";
@@ -51,18 +49,6 @@ public sealed class BaseLoaderSchemaValidationCacheTests : IDisposable
         Assert.NotNull(second.Contents);
         Assert.Equal(1, _logger.ValidationCount);
         Assert.Equal(1, _handler.RequestCount);
-    }
-
-    [Fact]
-    public async Task ValidatesUnchangedFileAgainAfterSchemaUpdate()
-    {
-        var path = await WriteFileAsync("mocks.json", """{ "$schema": "{schema}", "name": "abc" }""");
-        _ = await LoadAsync(path);
-
-        SchemaValidationCache.Invalidate();
-        _ = await LoadAsync(path);
-
-        Assert.Equal(2, _logger.ValidationCount);
     }
 
     [Fact]

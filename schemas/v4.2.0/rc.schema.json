@@ -265,14 +265,6 @@
       "type": "boolean",
       "description": "Show messages for skipped requests."
     },
-    "trustedSchemaDomains": {
-      "type": "array",
-      "description": "Domains from which Dev Proxy downloads the schemas that configuration files and the schemas they reference use, in addition to Dev Proxy's own schemas. Use a host name (contoso.com), a host name with a wildcard that matches the domain and its subdomains (*.contoso.com), a URL prefix (https://contoso.com/schemas/) or * to trust all domains. Dev Proxy skips validation against schemas from other domains.",
-      "items": {
-        "type": "string",
-        "minLength": 1
-      }
-    },
     "urlsToWatch": {
       "type": "array",
       "description": "List of URL patterns for Dev Proxy to intercept.",

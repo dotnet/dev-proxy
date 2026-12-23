@@ -165,25 +165,6 @@ public sealed class ConfigurationPlaceholderTests : IDisposable
         Assert.Empty(unresolved);
     }
 
-    [Fact]
-    public void AddConfigFile_YamlEmptyMappingAndSequence_KeepsKeysLikeJson()
-    {
-        var (json, _) = Build(Write("devproxyrc.json", """
-        { "plugin": { "config": {}, "list": [], "value": 1 } }
-        """), null);
-        var (yaml, _) = Build(Write("devproxyrc.yaml", """
-        plugin:
-          config: {}
-          list: []
-          value: 1
-        """), null);
-
-        static string[] Children(IConfiguration configuration) =>
-            [.. configuration.GetSection("plugin").GetChildren().Select(c => $"{c.Key}={c.Value ?? "<null>"}").Order(StringComparer.Ordinal)];
-        Assert.Equal(["config=<null>", "list=", "value=1"], Children(json));
-        Assert.Equal(Children(json), Children(yaml));
-    }
-
     private string Write(string name, string contents)
     {
         var path = Path.Combine(_folder, name);

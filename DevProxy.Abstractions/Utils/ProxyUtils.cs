@@ -31,9 +31,7 @@ sealed class ParsedSample
 
 public static class ProxyUtils
 {
-    private static readonly ConcurrentDictionary<string, ParsedSchema> _schemaCache = new(StringComparer.Ordinal);
-    // incremented when a schema is updated, so that schemas parsed from the previous copies aren't cached
-    private static int _schemaGeneration;
+    private static readonly ConcurrentDictionary<string, JSchema> _schemaCache = new(StringComparer.Ordinal);
     private static readonly byte[] _utf8Bom = [0xEF, 0xBB, 0xBF];
 
     private static readonly Regex itemPathRegex = new(@"(?:\/)[\w]+:[\w\/.]+(:(?=\/)|$)");
@@ -114,13 +112,6 @@ public static class ProxyUtils
     {
         // convert enum values to camelCase
         JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase));
-        // parse schemas again after a background check downloaded an update
-        SchemaCache.SchemaUpdated += (_, _) =>
-        {
-            _ = Interlocked.Increment(ref _schemaGeneration);
-            _schemaCache.Clear();
-            Plugins.SchemaValidationCache.Invalidate();
-        };
     }
 
     /// <summary>
@@ -418,6 +409,7 @@ public static class ProxyUtils
     /// Validates <paramref name="json"/> against the schema at <paramref name="schemaUrl"/>.
     /// Schemas for the current Dev Proxy version are loaded from the schemas shipped with
     /// Dev Proxy, and only downloaded when the document doesn't match the local schema.
+    /// Schemas that the schema references with <c>$ref</c> are loaded the same way.
     /// </summary>
     /// <returns>
     /// The validation result. If the schema can't be loaded, downloaded or parsed, for example when
@@ -426,7 +418,7 @@ public static class ProxyUtils
     /// </returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     public static Task<SchemaValidationResult> ValidateJsonAgainstSchemaAsync(string? json, string? schemaUrl, HttpClient httpClient, ILogger logger, CancellationToken cancellationToken) =>
-        ValidateJsonAgainstSchemaAsync(json, schemaUrl, httpClient, logger, Path.Combine(AppFolder ?? string.Empty, "schemas"), NormalizeVersion(ProductVersion), remoteSchemaFallbackTimeout, cancellationToken, schemaCache: SchemaCache.Default);
+        ValidateJsonAgainstSchemaAsync(json, schemaUrl, httpClient, logger, Path.Combine(AppFolder ?? string.Empty, "schemas"), NormalizeVersion(ProductVersion), remoteSchemaFallbackTimeout, cancellationToken);
 
     /// <summary>
     /// Validates Dev Proxy configuration, such as a config file or a plugin's
@@ -436,29 +428,11 @@ public static class ProxyUtils
     /// because they're only resolved when the proxy runs.
     /// </summary>
     public static Task<SchemaValidationResult> ValidateConfigurationAgainstSchemaAsync(string? json, string? schemaUrl, HttpClient httpClient, ILogger logger, CancellationToken cancellationToken) =>
-        ValidateConfigurationAgainstSchemaAsync(json, schemaUrl, httpClient, logger, checkSchemasForUpdates: false, cancellationToken);
+        ValidateJsonAgainstSchemaAsync(json, schemaUrl, httpClient, logger, Path.Combine(AppFolder ?? string.Empty, "schemas"), NormalizeVersion(ProductVersion), remoteSchemaFallbackTimeout, cancellationToken, ignorePlaceholders: true);
 
-    /// <summary>
-    /// Validates Dev Proxy configuration like
-    /// <see cref="ValidateConfigurationAgainstSchemaAsync(string?, string?, HttpClient, ILogger, CancellationToken)"/>.
-    /// </summary>
-    /// <param name="checkSchemasForUpdates">Whether to check cached schemas for
-    /// updates before validating, with a short timeout, rather than validating
-    /// against the cached schemas right away and checking for updates in the background.</param>
-    public static Task<SchemaValidationResult> ValidateConfigurationAgainstSchemaAsync(string? json, string? schemaUrl, HttpClient httpClient, ILogger logger, bool checkSchemasForUpdates, CancellationToken cancellationToken) =>
-        ValidateConfigurationAgainstSchemaAsync(json, schemaUrl, httpClient, logger, checkSchemasForUpdates, null, cancellationToken);
-
-    /// <param name="trustedDomains">The domains from which schemas can be
-    /// downloaded, or null for the domains that the config file trusts.</param>
-    internal static Task<SchemaValidationResult> ValidateConfigurationAgainstSchemaAsync(string? json, string? schemaUrl, HttpClient httpClient, ILogger logger, bool checkSchemasForUpdates, IReadOnlyCollection<string>? trustedDomains, CancellationToken cancellationToken) =>
-        ValidateJsonAgainstSchemaAsync(json, schemaUrl, httpClient, logger, Path.Combine(AppFolder ?? string.Empty, "schemas"), NormalizeVersion(ProductVersion), remoteSchemaFallbackTimeout, cancellationToken, ignorePlaceholders: true, SchemaCache.Default, checkSchemasForUpdates, trustedDomains);
-
-    /// <param name="trustedDomains">The domains from which schemas can be
-    /// downloaded, in addition to Dev Proxy's schemas, or null for the domains
-    /// that the config file trusts.</param>
-    internal static Task<SchemaValidationResult> ValidateJsonAgainstSchemaAsync(string? json, string? schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, TimeSpan remoteSchemaFallbackTimeout, CancellationToken cancellationToken, bool ignorePlaceholders = false, SchemaCache? schemaCache = null, bool checkForUpdates = false, IReadOnlyCollection<string>? trustedDomains = null)
+    internal static Task<SchemaValidationResult> ValidateJsonAgainstSchemaAsync(string? json, string? schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, TimeSpan remoteSchemaFallbackTimeout, CancellationToken cancellationToken, bool ignorePlaceholders = false)
     {
-        logger.LogDebug("Validating JSON against schema {SchemaUrl}", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
+        logger.LogDebug("Validating JSON against schema {SchemaUrl}", schemaUrl);
 
         if (string.IsNullOrEmpty(json))
         {
@@ -471,7 +445,7 @@ public static class ProxyUtils
             return Task.FromResult(new SchemaValidationResult(SchemaValidationStatus.Valid, []));
         }
 
-        return ValidateAgainstSchemaAsync(() => JToken.Parse(json), schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, remoteSchemaFallbackTimeout, ignorePlaceholders, new(schemaCache, checkForUpdates, trustedDomains ?? SchemaNetworkPolicy.GetTrustedDomains(SchemaNetworkPolicy.TrustedDomains)), cancellationToken);
+        return ValidateAgainstSchemaAsync(() => JToken.Parse(json), schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, remoteSchemaFallbackTimeout, ignorePlaceholders, cancellationToken);
     }
 
     /// <summary>
@@ -526,23 +500,14 @@ public static class ProxyUtils
         return null;
     }
 
-    private static async Task<SchemaValidationResult> ValidateAgainstSchemaAsync(Func<JToken> parseJson, string schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, TimeSpan remoteSchemaFallbackTimeout, bool ignorePlaceholders, SchemaLoadOptions loadOptions, CancellationToken cancellationToken)
+    private static async Task<SchemaValidationResult> ValidateAgainstSchemaAsync(Func<JToken> parseJson, string schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, TimeSpan remoteSchemaFallbackTimeout, bool ignorePlaceholders, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(httpClient);
         cancellationToken.ThrowIfCancellationRequested();
-
-        // like HttpClient, a relative schema URL is relative to the client's base address
-        if (!Uri.TryCreate(schemaUrl, UriKind.Absolute, out _) && httpClient.BaseAddress is not null &&
-            Uri.TryCreate(httpClient.BaseAddress, schemaUrl, out var absoluteSchemaUri))
-        {
-            schemaUrl = absoluteSchemaUri.AbsoluteUri;
-        }
 
         // parse the JSON at most once, because a stream can only be read once
         JToken? token = null;
         Exception? parseError = null;
-        SchemaValidationResult Validate(JSchema schema, SchemaOrigin origin) => ValidateCore(schema) with { Origin = origin };
-        SchemaValidationResult ValidateCore(JSchema schema)
+        SchemaValidationResult Validate(JSchema schema)
         {
             if (token is null && parseError is null)
             {
@@ -581,7 +546,7 @@ public static class ProxyUtils
         var localSchema = await LoadLocalSchemaAsync(schemaUrl, logger, localSchemasFolder, currentVersion, cancellationToken);
         if (localSchema is not null)
         {
-            var localResult = Validate(localSchema.Value.Schema, localSchema.Value.Origin);
+            var localResult = Validate(localSchema);
             // an updated schema can't fix JSON that can't be parsed
             if (localResult.Status == SchemaValidationStatus.Valid || parseError is not null)
             {
@@ -590,48 +555,43 @@ public static class ProxyUtils
 
             // The schema might have been fixed after the release, so check
             // the latest version online before reporting the document as invalid
-            (JSchema Schema, SchemaOrigin Origin) remoteSchema;
+            JSchema remoteSchema;
             try
             {
                 logger.LogDebug("JSON doesn't match the local schema. Checking the online schema for updates");
                 using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeoutCts.CancelAfter(remoteSchemaFallbackTimeout);
                 // the published references too, because a fix might be in one of them
-                remoteSchema = await GetSchemaAsync(schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, loadOptions with { UseInstalledReferences = false }, timeoutCts.Token);
+                remoteSchema = await GetSchemaAsync(schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, useInstalledReferences: false, timeoutCts.Token);
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
-                logger.LogDebug(ex, "Couldn't retrieve schema {SchemaUrl}. Using the local schema validation result", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
+                logger.LogDebug(ex, "Couldn't retrieve schema {SchemaUrl}. Using the local schema validation result", schemaUrl);
                 return localResult;
             }
 
-            return Validate(remoteSchema.Schema, remoteSchema.Origin);
+            return Validate(remoteSchema);
         }
 
-        (JSchema Schema, SchemaOrigin Origin) schema;
+        JSchema schema;
         try
         {
-            schema = await GetSchemaAsync(schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, loadOptions, cancellationToken);
+            schema = await GetSchemaAsync(schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, useInstalledReferences: true, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
-        catch (SchemaNotTrustedException ex)
-        {
-            logger.LogDebug("Not downloading schema {SchemaUrl}: {Reason}", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl), ex.Message);
-            return new(SchemaValidationStatus.SchemaNotTrusted, [ex.Message]);
-        }
         catch (Exception ex)
         {
-            logger.LogDebug(ex, "Error retrieving schema {SchemaUrl}", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
+            logger.LogDebug(ex, "Error retrieving schema {SchemaUrl}", schemaUrl);
             return new(SchemaValidationStatus.SchemaUnavailable, [ex.Message]);
         }
 
-        return Validate(schema.Schema, schema.Origin);
+        return Validate(schema);
     }
 
-    private static async Task<(JSchema Schema, SchemaOrigin Origin)?> LoadLocalSchemaAsync(string schemaUrl, ILogger logger, string? localSchemasFolder, string currentVersion, CancellationToken cancellationToken)
+    private static async Task<JSchema?> LoadLocalSchemaAsync(string schemaUrl, ILogger logger, string? localSchemasFolder, string currentVersion, CancellationToken cancellationToken)
     {
         var localSchemaPath = GetLocalSchemaPath(schemaUrl, currentVersion, localSchemasFolder);
         if (localSchemaPath is null)
@@ -641,18 +601,17 @@ public static class ProxyUtils
 
         try
         {
-            logger.LogDebug("Loading local schema {LocalSchemaPath} for {SchemaUrl}", localSchemaPath, SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
+            logger.LogDebug("Loading local schema {LocalSchemaPath} for {SchemaUrl}", localSchemaPath, schemaUrl);
             var schemaContents = await File.ReadAllTextAsync(localSchemaPath, cancellationToken);
-            // referenced schemas must be shipped too, so that the result doesn't depend on the network
-            var schema = await ParseSchemaAsync(schemaUrl, schemaContents, async (uri, _, _, ct) =>
+            // referenced schemas are shipped too, so that the result doesn't depend on the network
+            return await ParseSchemaAsync(new(schemaUrl), schemaContents, (uri, ct) =>
             {
                 var referencedSchemaPath = GetLocalSchemaPath(uri.AbsoluteUri, currentVersion, localSchemasFolder) ??
                     throw new FileNotFoundException($"Referenced schema {uri} isn't available locally");
-                return (uri, await File.ReadAllTextAsync(referencedSchemaPath, ct));
+                return File.ReadAllTextAsync(referencedSchemaPath, ct);
             }, cancellationToken);
-            return (schema, new(new(schemaUrl), SchemaSource.Installed, File.GetLastWriteTimeUtc(localSchemaPath)));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JSchemaReaderException or Newtonsoft.Json.JsonReaderException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JSchemaReaderException or Newtonsoft.Json.JsonReaderException)
         {
             logger.LogDebug(ex, "Couldn't load local schema {LocalSchemaPath}", localSchemaPath);
             return null;
@@ -672,14 +631,14 @@ public static class ProxyUtils
     /// </returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     internal static Task<SchemaValidationResult> ValidateJsonAgainstSchemaAsync(Stream json, string? schemaUrl, HttpClient httpClient, ILogger logger, CancellationToken cancellationToken) =>
-        ValidateJsonAgainstSchemaAsync(json, schemaUrl, httpClient, logger, Path.Combine(AppFolder ?? string.Empty, "schemas"), NormalizeVersion(ProductVersion), remoteSchemaFallbackTimeout, cancellationToken, SchemaCache.Default);
+        ValidateJsonAgainstSchemaAsync(json, schemaUrl, httpClient, logger, Path.Combine(AppFolder ?? string.Empty, "schemas"), NormalizeVersion(ProductVersion), remoteSchemaFallbackTimeout, cancellationToken);
 
-    internal static Task<SchemaValidationResult> ValidateJsonAgainstSchemaAsync(Stream json, string? schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, TimeSpan remoteSchemaFallbackTimeout, CancellationToken cancellationToken, SchemaCache? schemaCache = null)
+    internal static Task<SchemaValidationResult> ValidateJsonAgainstSchemaAsync(Stream json, string? schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, TimeSpan remoteSchemaFallbackTimeout, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(json);
         ArgumentNullException.ThrowIfNull(logger);
 
-        logger.LogDebug("Validating JSON against schema {SchemaUrl}", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
+        logger.LogDebug("Validating JSON against schema {SchemaUrl}", schemaUrl);
 
         if (json.CanSeek && json.Length - json.Position == 0)
         {
@@ -692,7 +651,7 @@ public static class ProxyUtils
             return Task.FromResult(new SchemaValidationResult(SchemaValidationStatus.Valid, []));
         }
 
-        return ValidateAgainstSchemaAsync(() => ParseJson(json), schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, remoteSchemaFallbackTimeout, ignorePlaceholders: false, new(schemaCache, CheckForUpdates: false, SchemaNetworkPolicy.GetTrustedDomains(SchemaNetworkPolicy.TrustedDomains)), cancellationToken);
+        return ValidateAgainstSchemaAsync(() => ParseJson(json), schemaUrl, httpClient, logger, localSchemasFolder, currentVersion, remoteSchemaFallbackTimeout, ignorePlaceholders: false, cancellationToken);
     }
 
     private static JToken ParseJson(Stream json)
@@ -710,556 +669,90 @@ public static class ProxyUtils
         return token;
     }
 
-    // Parsed schemas are cached per process and parsed again when a
-    // background check downloads an updated schema.
-    // limits for loading the schemas that a schema references, so that a
-    // schema can't stall validation or use excessive memory
-    internal const int MaxReferencedSchemas = 100;
-    internal const int MaxSchemasLength = 10 * 1024 * 1024;
-    private static readonly TimeSpan _schemaLoadTimeout = TimeSpan.FromSeconds(30);
-    // optional references share part of the load time, so that one that
-    // stalls doesn't leave too little time for the schemas the validator needs
-    private static readonly TimeSpan _optionalReferencesTimeout = TimeSpan.FromSeconds(10);
-
-    /// <param name="Cache">The disk cache for downloaded schemas, or null to always download them.</param>
-    /// <param name="CheckForUpdates">Whether to check cached schemas for updates before using them.</param>
-    /// <param name="TrustedDomains">The domains from which schemas can be downloaded, in addition to Dev Proxy's schemas.</param>
-    internal sealed record SchemaLoadOptions(SchemaCache? Cache, bool CheckForUpdates, IReadOnlyCollection<string> TrustedDomains)
-    {
-        /// <summary>
-        /// Whether references to Dev Proxy's schemas for the installed version
-        /// use the installed copies, which match the installed plugins.
-        /// </summary>
-        public bool UseInstalledReferences { get; init; } = true;
-    }
-
-    private sealed record ParsedSchema(JSchema Schema, SchemaOrigin Origin, DateTimeOffset ParsedAt, bool CheckedForUpdates, int Generation);
-
-    /// <exception cref="SchemaNotTrustedException">The policy doesn't allow downloading the schema or a schema that it references.</exception>
-    private static async Task<(JSchema Schema, SchemaOrigin Origin)> GetSchemaAsync(string schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, SchemaLoadOptions loadOptions, CancellationToken cancellationToken)
+    // Downloaded schemas are cached per process. Changes to a schema
+    // published online are picked up the next time Dev Proxy starts.
+    // Local schema files aren't cached, because they can change.
+    private static async Task<JSchema> GetSchemaAsync(string schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, bool useInstalledReferences, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(httpClient);
         cancellationToken.ThrowIfCancellationRequested();
 
         var schemaUri = new Uri(schemaUrl);
-        // serialized, so that different lists of trusted domains get different keys
-        var cacheKey = JsonSerializer.Serialize(new object[] { schemaUrl, loadOptions.UseInstalledReferences, loadOptions.TrustedDomains });
-        // parsed schemas are reused until they're due for an update check, so
-        // that the cache checks the schema and its references for updates
-        // a schema parsed before the cached schemas were updated isn't used,
-        // even if it was stored after they were updated
-        if (_schemaCache.TryGetValue(cacheKey, out var cachedSchema) &&
-            cachedSchema.Generation == Volatile.Read(ref _schemaGeneration) &&
-            (cachedSchema.CheckedForUpdates || !loadOptions.CheckForUpdates) &&
-            DateTimeOffset.UtcNow - cachedSchema.ParsedAt < SchemaCache.MinimumCheckInterval)
+        var cacheKey = $"{useInstalledReferences}|{schemaUrl}";
+        if (!schemaUri.IsFile && _schemaCache.TryGetValue(cacheKey, out var cachedSchema))
         {
-            logger.LogDebug("Using cached schema {SchemaUrl}", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
-            return (cachedSchema.Schema, cachedSchema.Origin);
+            logger.LogDebug("Using cached schema {SchemaUrl}", schemaUrl);
+            return cachedSchema;
         }
 
-        var generation = Volatile.Read(ref _schemaGeneration);
-        // AsyncLocal, so it only applies to this validation
-        SchemaNetworkPolicy.CurrentTrustedDomains = loadOptions.TrustedDomains;
-
-        // one deadline for downloading the schema and the schemas it references,
-        // because HttpClient.Timeout doesn't cover reading a streamed response
-        using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadlineCts.CancelAfter(_schemaLoadTimeout);
-        // checking the schema and the schemas it references for updates
-        // shares one time budget, after which the cached copies are used
-        var updateCheckDeadline = System.Diagnostics.Stopwatch.StartNew();
-        // downloaded copies that replace the cached ones once the schema is parsed
-        List<(Uri Uri, SchemaDocument Document)> pendingCopies = [];
-        // schemas downloaded for the first time, which have no copies that
-        // worked before, so they're used again when the updates are rolled back
-        Dictionary<Uri, SchemaDocument> firstDownloads = [];
-        // schemas that use local files aren't reused, because the files can change
-        var usesLocalFiles = false;
-        try
-        {
-            (JSchema Schema, SchemaOrigin Origin) result;
-            try
-            {
-                result = await LoadAndParseAsync(loadOptions.CheckForUpdates ? SchemaCacheMode.CheckForUpdates : SchemaCacheMode.CheckInBackground, deadlineCts.Token);
-            }
-            catch (SchemaNotTrustedException ex) when (pendingCopies.Count > 0 && !deadlineCts.IsCancellationRequested)
-            {
-                // an update can reference a domain that isn't trusted. It's kept
-                // for configurations that trust it, and the copies that worked
-                // before are used if they're trusted
-                logger.LogDebug(ex, "Updated copy of schema {SchemaUrl} or the schemas it references isn't trusted. Using the copies that worked before", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
-                KeepFirstDownloads();
-                try
-                {
-                    result = await LoadAndParseAsync(SchemaCacheMode.WorkingCopyOnly, deadlineCts.Token);
-                }
-                catch (Exception fallbackException) when (!deadlineCts.IsCancellationRequested)
-                {
-                    logger.LogDebug(fallbackException, "Couldn't use the copies of schema {SchemaUrl} that worked before", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
-                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(ex);
-                    throw;
-                }
-            }
-            catch (TimeoutException ex) when (pendingCopies.Count > 0 && !deadlineCts.IsCancellationRequested)
-            {
-                // the update is kept, so that a later check can load the
-                // schemas it references
-                logger.LogDebug(ex, "Loading the updated copy of schema {SchemaUrl} took longer than the time for checking for updates. Using the copies that worked before", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
-                KeepFirstDownloads();
-                try
-                {
-                    result = await LoadAndParseAsync(SchemaCacheMode.WorkingCopyOnly, deadlineCts.Token);
-                }
-                catch (Exception fallbackException) when (!deadlineCts.IsCancellationRequested)
-                {
-                    logger.LogDebug(fallbackException, "Couldn't use the copies of schema {SchemaUrl} that worked before", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
-                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(ex);
-                    throw;
-                }
-            }
-            catch (Exception ex) when (pendingCopies.Count > 0 && !deadlineCts.IsCancellationRequested)
-            {
-                // for example, a maintenance page or a schema with a broken reference
-                logger.LogDebug(ex, "Couldn't use the updated copy of schema {SchemaUrl} or the schemas it references. Using the copies that worked before", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
-                foreach (var (uri, document) in pendingCopies.Where(p => p.Document.ReplacesWorkingCopy))
-                {
-                    SchemaCache.Discard(uri, document, logger);
-                }
-                KeepFirstDownloads();
-                try
-                {
-                    result = await LoadAndParseAsync(SchemaCacheMode.WorkingCopyOnly, deadlineCts.Token);
-                }
-                catch (Exception fallbackException) when (!deadlineCts.IsCancellationRequested)
-                {
-                    // the error can come from a schema downloaded for the first time
-                    logger.LogDebug(fallbackException, "Couldn't use the copies of schema {SchemaUrl} that worked before", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
-                    foreach (var (uri, document) in firstDownloads)
-                    {
-                        SchemaCache.Discard(uri, document, logger);
-                    }
-                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(ex);
-                    throw;
-                }
-            }
-
-            foreach (var (uri, document) in pendingCopies)
-            {
-                loadOptions.Cache!.Commit(uri, document, logger);
-            }
-            if (!usesLocalFiles && generation == Volatile.Read(ref _schemaGeneration))
-            {
-                _schemaCache[cacheKey] = new(result.Schema, result.Origin, DateTimeOffset.UtcNow, loadOptions.CheckForUpdates, generation);
-            }
-            return result;
-        }
-        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && deadlineCts.IsCancellationRequested)
-        {
-            throw new InvalidDataException($"Loading schema {schemaUrl} and the schemas it references took longer than {_schemaLoadTimeout.TotalSeconds} seconds", ex);
-        }
-
-        void KeepFirstDownloads()
-        {
-            foreach (var (uri, document) in pendingCopies.Where(p => !p.Document.ReplacesWorkingCopy))
-            {
-                firstDownloads[uri] = document;
-            }
-            pendingCopies.Clear();
-        }
-
-        async Task<(JSchema Schema, SchemaOrigin Origin)> LoadAndParseAsync(SchemaCacheMode mode, CancellationToken ct)
-        {
-            var document = await LoadSchemaDocumentAsync(schemaUri, MaxSchemasLength, isReference: false, isOptional: false, mode, ct);
-            logger.LogDebug("Parsing schema");
-            var schema = await ParseSchemaAsync(document.Uri.AbsoluteUri, document.Contents, async (uri, maxLength, isOptional, ct) =>
-            {
-                var referenced = await LoadSchemaDocumentAsync(uri, maxLength, isReference: true, isOptional, mode, ct);
-                return (referenced.Uri, referenced.Contents);
-            }, ct);
-            return (schema, new(schemaUri, document.Source, document.Date));
-        }
-
-        async Task<SchemaDocument> LoadSchemaDocumentAsync(Uri uri, int maxLength, bool isReference, bool isOptional, SchemaCacheMode mode, CancellationToken ct)
+        var schemaContents = await LoadSchemaAsync(schemaUri, httpClient, logger, cancellationToken);
+        logger.LogDebug("Parsing schema");
+        var schema = await ParseSchemaAsync(schemaUri, schemaContents, (uri, ct) =>
         {
             // references to Dev Proxy's schemas for the installed version, for
             // example from an extended schema that adds custom plugins, use the
             // installed schemas, which match the installed plugins
-            if (isReference && loadOptions.UseInstalledReferences &&
-                GetLocalSchemaPath(uri.AbsoluteUri, currentVersion, localSchemasFolder) is { } installedSchemaPath)
+            if (useInstalledReferences && GetLocalSchemaPath(uri.AbsoluteUri, currentVersion, localSchemasFolder) is { } installedSchemaPath)
             {
-                logger.LogDebug("Using installed schema {LocalSchemaPath} for {SchemaUrl}", installedSchemaPath, uri);
-                return new(uri, await File.ReadAllTextAsync(installedSchemaPath, ct), SchemaSource.Installed, File.GetLastWriteTimeUtc(installedSchemaPath));
+                return File.ReadAllTextAsync(installedSchemaPath, ct);
             }
-
-            // local schema files, like an extended schema that combines custom
-            // plugins, are trusted, because they're on the user's machine
-            if (uri.IsFile)
-            {
-                // a network share isn't a local file and isn't covered by the download policy
-                if (uri.IsUnc || !string.IsNullOrEmpty(uri.Host))
-                {
-                    throw new SchemaNotTrustedException($"Schema '{uri}' is on a network share. Only local schema files and downloads from trusted domains are supported");
-                }
-                usesLocalFiles = true;
-                var path = uri.LocalPath;
-                // a character takes at most 4 bytes in UTF-8
-                if (new FileInfo(path).Length > maxLength * 4L)
-                {
-                    throw new InvalidDataException($"Schema {uri} is larger than {maxLength} characters");
-                }
-                var localContents = await File.ReadAllTextAsync(path, ct);
-                if (localContents.Length > maxLength)
-                {
-                    throw new InvalidDataException($"Schema {uri} is larger than {maxLength} characters");
-                }
-                logger.LogDebug("Using local schema {SchemaPath}", path);
-                return new(uri, localContents, SchemaSource.Local, File.GetLastWriteTimeUtc(path));
-            }
-
-            // checked before using a cached copy too, so that the result doesn't
-            // depend on what's cached
-            if (SchemaNetworkPolicy.GetBlockedReason(uri, loadOptions.TrustedDomains) is { } blockedReason)
-            {
-                throw new SchemaNotTrustedException(blockedReason);
-            }
-
-            // the policy's client also checks redirects
-            var client = SchemaNetworkPolicy.DownloadWithCallerClient ? httpClient : SchemaNetworkPolicy.Client;
-            if (loadOptions.Cache is null)
-            {
-                logger.LogDebug("Downloading schema {SchemaUrl}", uri);
-                var downloaded = await SchemaCache.DownloadAsync(client, uri, null, maxLength, ct);
-                return new(downloaded.Uri, downloaded.Contents!, SchemaSource.Downloaded, DateTimeOffset.UtcNow);
-            }
-
-            var updateCheckTimeLeft = SchemaCache.UpdateCheckTimeout - updateCheckDeadline.Elapsed;
-            // schemas that an update references, which might not be cached,
-            // are loaded within the time for checking for updates, including
-            // at startup, so that there's time left to use the copies that
-            // worked before. Schemas downloaded for the first time have no
-            // such copies and get the time for loading schemas
-            using var updateCts = pendingCopies.Exists(p => p.Document.ReplacesWorkingCopy)
-                ? CancellationTokenSource.CreateLinkedTokenSource(ct)
-                : null;
-            updateCts?.CancelAfter(updateCheckTimeLeft > TimeSpan.Zero ? updateCheckTimeLeft : TimeSpan.Zero);
-            if (mode == SchemaCacheMode.CheckForUpdates && updateCheckTimeLeft <= TimeSpan.Zero)
-            {
-                mode = SchemaCacheMode.CheckInBackground;
-            }
-            SchemaDocument document;
-            if (mode == SchemaCacheMode.WorkingCopyOnly && firstDownloads.TryGetValue(uri, out var firstDownload))
-            {
-                document = firstDownload;
-            }
-            else
-            {
-                try
-                {
-                    document = await loadOptions.Cache.LoadAsync(uri, client, maxLength, mode, logger, updateCts?.Token ?? ct, updateCheckTimeLeft);
-                }
-                catch (OperationCanceledException ex) when (updateCts is { IsCancellationRequested: true } && !ct.IsCancellationRequested)
-                {
-                    throw new TimeoutException($"Loading schema {uri}, which an updated schema references, took longer than the time for checking for updates", ex);
-                }
-            }
-            if (document.IsPending && !IsJson(document.Contents))
-            {
-                // for example, a maintenance page, which mustn't replace the copy that worked
-                logger.LogDebug("Updated copy of schema {SchemaUrl} isn't JSON. Using the copy that worked before", uri);
-                SchemaCache.Discard(uri, document, logger);
-                document = await loadOptions.Cache.LoadAsync(uri, client, maxLength, SchemaCacheMode.WorkingCopyOnly, logger, ct);
-            }
-            // tracked before checking its redirects, so that an update that
-            // redirects to a domain that isn't trusted falls back to the working copy
-            if (document.IsPending && !isOptional)
-            {
-                pendingCopies.Add((uri, document));
-            }
-            // a cached copy can come from redirects to domains that aren't trusted anymore
-            foreach (var redirect in document.Redirects)
-            {
-                if (SchemaNetworkPolicy.GetBlockedReason(redirect, loadOptions.TrustedDomains) is { } redirectBlockedReason)
-                {
-                    throw new SchemaNotTrustedException(redirectBlockedReason);
-                }
-            }
-            return document;
-        }
+            // a downloaded schema can't read files on the user's machine
+            return uri.IsFile && !schemaUri.IsFile
+                ? throw new InvalidDataException($"Schema {schemaUri} references the local file {uri}. Only local schemas can reference local files")
+                : LoadSchemaAsync(uri, httpClient, logger, ct);
+        }, cancellationToken);
+        return schemaUri.IsFile ? schema : _schemaCache.GetOrAdd(cacheKey, schema);
     }
 
-    /// <summary>
-    /// Parses a schema and the schemas it references by URL, such as the
-    /// plugin schemas that the config schema references for inline plugin
-    /// configuration. References are resolved relative to <paramref name="schemaUrl"/>
-    /// or the <c>$id</c> of the schema that contains them.
-    /// </summary>
-    /// <exception cref="InvalidDataException">The referenced schemas exceed the limits for their number or size.</exception>
-    /// <param name="loadReferencedSchemaAsync">Loads a referenced schema and returns it with the URL from which
-    /// it was retrieved, after redirects, which is the base URL of its references.</param>
-    private static async Task<JSchema> ParseSchemaAsync(string schemaUrl, string schemaContents, Func<Uri, int, bool, CancellationToken, Task<(Uri RetrievedFrom, string Contents)>> loadReferencedSchemaAsync, CancellationToken cancellationToken)
+    private static async Task<string> LoadSchemaAsync(Uri schemaUri, HttpClient httpClient, ILogger logger, CancellationToken cancellationToken)
     {
-        if (!Uri.TryCreate(schemaUrl, UriKind.Absolute, out var baseUri))
+        if (schemaUri.IsFile)
         {
-            return JSchema.Parse(schemaContents);
+            logger.LogDebug("Loading schema from {SchemaPath}", schemaUri.LocalPath);
+            return await File.ReadAllTextAsync(schemaUri.LocalPath, cancellationToken);
         }
 
+        logger.LogDebug("Downloading schema from {SchemaUrl}", schemaUri);
+        return await httpClient.GetStringAsync(schemaUri, cancellationToken);
+    }
+
+    // Loads the schemas that the schema references with $ref, like the plugin
+    // schemas that the config schema applies to inline plugin config, so that
+    // the validator can resolve them
+    private static async Task<JSchema> ParseSchemaAsync(Uri schemaUri, string schemaContents, Func<Uri, CancellationToken, Task<string>> loadReferencedSchemaAsync, CancellationToken cancellationToken)
+    {
         var resolver = new JSchemaPreloadedResolver();
-        var loaded = new HashSet<string>(StringComparer.Ordinal) { GetUriWithoutFragment(baseUri).AbsoluteUri };
-        // the references of an optional schema are optional too
-        // schemas embedded in a loaded schema with their own $id don't need to
-        // be loaded, so they're registered as soon as the schema is loaded
-        var rootReferences = GetExternalSchemaReferences(baseUri, schemaContents);
-        loaded.UnionWith(rootReferences.Resources.Keys.Select(id => id.AbsoluteUri));
-        // loaded schemas by URL, so that JSON Pointers into them can be followed
-        var documents = new Dictionary<string, (JToken Root, Uri BaseUri)>(StringComparer.Ordinal);
-        AddDocument(baseUri, baseUri, JToken.Parse(schemaContents), rootReferences);
-        // JSON Pointers from required positions, which make the subschemas
-        // they point to required, even inside keywords the validator doesn't know
-        var pointers = new List<Uri>();
-        var resolvedPointers = new HashSet<string>(StringComparer.Ordinal);
-        var pending = new Queue<(Uri BaseUri, SchemaReferences References, bool IsOptional)>([(baseUri, rootReferences, false)]);
-        // required references that couldn't be loaded, which are reported if
-        // a schema loaded later doesn't embed them
-        var failedRequired = new List<(Uri ReferenceUri, System.Runtime.ExceptionServices.ExceptionDispatchInfo Error)>();
-        var totalLength = schemaContents.Length;
-        var referencedSchemasCount = 0;
-        var optionalReferencesTime = System.Diagnostics.Stopwatch.StartNew();
-        // optional references are loaded after all required ones, so that an
-        // optional reference that can't be loaded doesn't block a required one
-        var deferred = new Queue<(Uri ReferenceUri, Uri BaseUri)>();
-        while (true)
+        var loaded = new HashSet<Uri> { GetUriWithoutFragment(schemaUri) };
+        var pending = new Queue<(Uri Uri, string Contents)>([(schemaUri, schemaContents)]);
+        while (pending.TryDequeue(out var schema))
         {
-            if (pending.TryDequeue(out var schema))
+            foreach (var referenceUri in GetExternalSchemaReferences(schema.Uri, JToken.Parse(schema.Contents)))
             {
-                var references = schema.References;
-                if (!schema.IsOptional)
+                if (loaded.Add(referenceUri))
                 {
-                    pointers.AddRange(references.Pointers);
+                    var contents = await loadReferencedSchemaAsync(referenceUri, cancellationToken);
+                    resolver.Add(referenceUri, contents);
+                    pending.Enqueue((referenceUri, contents));
                 }
-                foreach (var (referenceUri, isOptional) in references.Required.Select(uri => (uri, schema.IsOptional)).Concat(references.Optional.Select(uri => (uri, true))))
-                {
-                    if (isOptional)
-                    {
-                        deferred.Enqueue((referenceUri, schema.BaseUri));
-                    }
-                    else
-                    {
-                        await LoadReferenceAsync(referenceUri, schema.BaseUri, isOptional: false);
-                    }
-                }
-            }
-            else if (ResolveRequiredPointers())
-            {
-                continue;
-            }
-            else if (failedRequired.Count > 0)
-            {
-                foreach (var (referenceUri, error) in failedRequired)
-                {
-                    if (!loaded.Contains(referenceUri.AbsoluteUri))
-                    {
-                        error.Throw();
-                    }
-                }
-                failedRequired.Clear();
-            }
-            else if (deferred.TryDequeue(out var reference))
-            {
-                await LoadReferenceAsync(reference.ReferenceUri, reference.BaseUri, isOptional: true);
-            }
-            else
-            {
-                break;
             }
         }
 
-        return JSchema.Parse(schemaContents, new JSchemaReaderSettings { Resolver = resolver, BaseUri = baseUri });
-
-        void AddDocument(Uri uri, Uri documentBaseUri, JToken root, SchemaReferences references)
-        {
-            _ = documents.TryAdd(GetUriWithoutFragment(uri).AbsoluteUri, (root, documentBaseUri));
-            _ = documents.TryAdd(GetUriWithoutFragment(documentBaseUri).AbsoluteUri, (root, documentBaseUri));
-            foreach (var (resourceId, resource) in references.Resources)
-            {
-                _ = documents.TryAdd(resourceId.AbsoluteUri, (resource, resourceId));
-            }
-        }
-
-        // pointers into schemas that aren't loaded yet are kept for later
-        bool ResolveRequiredPointers()
-        {
-            var resolvedAny = false;
-            foreach (var pointer in pointers.ToArray())
-            {
-                if (!documents.TryGetValue(GetUriWithoutFragment(pointer).AbsoluteUri, out var document))
-                {
-                    continue;
-                }
-                _ = pointers.Remove(pointer);
-                if (!resolvedPointers.Add(pointer.AbsoluteUri) ||
-                    ResolveJsonPointer(document.Root, document.BaseUri, pointer.Fragment[1..]) is not { } target)
-                {
-                    continue;
-                }
-                var references = new SchemaReferences([], [], [], []);
-                AddExternalSchemaReferences(target.Token, target.BaseUri, GetIdKeywords(document.Root), isSchemaMap: false, isOptional: false, references);
-                pending.Enqueue((document.BaseUri, references, false));
-                resolvedAny = true;
-            }
-            return resolvedAny;
-        }
-
-        async Task LoadReferenceAsync(Uri referenceUri, Uri referencingSchemaUri, bool isOptional)
-        {
-            // a downloaded schema can't read files on the user's machine, even
-            // if a local schema already loaded them
-            if (referenceUri.IsFile && !referencingSchemaUri.IsFile)
-            {
-                if (isOptional)
-                {
-                    return;
-                }
-                throw new SchemaNotTrustedException($"Schema '{referencingSchemaUri}' references the local file '{referenceUri}'. Only local schemas can reference local files");
-            }
-
-            if (!loaded.Add(referenceUri.AbsoluteUri))
-            {
-                return;
-            }
-
-            // optional references that don't fit the limits are skipped, so
-            // that they don't make the schema unusable
-            if (isOptional && referencedSchemasCount >= MaxReferencedSchemas)
-            {
-                return;
-            }
-            if (++referencedSchemasCount > MaxReferencedSchemas)
-            {
-                throw new InvalidDataException($"Schema {schemaUrl} references more than {MaxReferencedSchemas} schemas");
-            }
-
-            Uri retrievedFrom;
-            string contents;
-            var optionalTimeLeft = _optionalReferencesTimeout - optionalReferencesTime.Elapsed;
-            if (isOptional && optionalTimeLeft <= TimeSpan.Zero)
-            {
-                return;
-            }
-            using var loadCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            if (isOptional)
-            {
-                loadCts.CancelAfter(optionalTimeLeft);
-            }
-            try
-            {
-                (retrievedFrom, contents) = await loadReferencedSchemaAsync(referenceUri, MaxSchemasLength - totalLength, isOptional, loadCts.Token);
-                if (isOptional && !IsJson(contents))
-                {
-                    return;
-                }
-            }
-            catch (Exception) when (isOptional && !cancellationToken.IsCancellationRequested)
-            {
-                // the validator resolves it only if another reference points into it
-                return;
-            }
-            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-            {
-                // it can be embedded in a schema that's loaded later
-                _ = loaded.Remove(referenceUri.AbsoluteUri);
-                failedRequired.Add((referenceUri, System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex)));
-                return;
-            }
-            if (isOptional && totalLength + contents.Length > MaxSchemasLength)
-            {
-                return;
-            }
-            totalLength += contents.Length;
-            if (totalLength > MaxSchemasLength)
-            {
-                throw new InvalidDataException($"Schema {schemaUrl} and the schemas it references are larger than {MaxSchemasLength} characters");
-            }
-
-            contents = SetBaseUri(contents, referenceUri, retrievedFrom);
-            resolver.Add(referenceUri, contents);
-            var loadedReferences = GetExternalSchemaReferences(retrievedFrom, contents);
-            AddDocument(referenceUri, retrievedFrom, JToken.Parse(contents), loadedReferences);
-            // the validator doesn't find schemas embedded in a referenced schema
-            // by their $id, so they're added as schemas of their own
-            foreach (var (resourceId, resource) in loadedReferences.Resources)
-            {
-                if (loaded.Add(resourceId.AbsoluteUri))
-                {
-                    resolver.Add(resourceId, resource.ToString(Newtonsoft.Json.Formatting.None));
-                }
-            }
-            pending.Enqueue((retrievedFrom, loadedReferences, isOptional));
-        }
+        return JSchema.Parse(schemaContents, new JSchemaReaderSettings { Resolver = resolver, BaseUri = schemaUri });
     }
 
-    // The validator resolves the references of a referenced schema relative to
-    // the URL that references it. When the schema was retrieved from another
-    // URL after a redirect, its references are relative to that URL instead,
-    // so declare it as the schema's base URL. A relative identifier that the
-    // schema declares is made absolute, because it's relative to that URL too.
-    private static string SetBaseUri(string contents, Uri referenceUri, Uri retrievedFrom)
-    {
-        if (GetUriWithoutFragment(referenceUri) == GetUriWithoutFragment(retrievedFrom) ||
-            JToken.Parse(contents) is not JObject schema)
-        {
-            return contents;
-        }
+    // the URLs, without fragment, of the schemas that a schema references
+    private static IEnumerable<Uri> GetExternalSchemaReferences(Uri baseUri, JToken schema) =>
+        schema is not JContainer container ? [] :
+        container.DescendantsAndSelf().OfType<JProperty>()
+            .Where(property => property.Name == "$ref" && property.Value.Type == JTokenType.String)
+            .Select(property => property.Value.Value<string>())
+            .Where(reference => !string.IsNullOrEmpty(reference) && reference[0] != '#')
+            .Select(reference => Uri.TryCreate(baseUri, reference, out var referenceUri) ? GetUriWithoutFragment(referenceUri) : null)
+            .OfType<Uri>()
+            .Distinct();
 
-        var idKeywords = GetIdKeywords(schema).Where(schema.ContainsKey).ToArray();
-        if (idKeywords.Length == 0)
-        {
-            // $id for draft 6 and later, id for draft 4
-            schema.AddFirst(new JProperty("id", retrievedFrom.AbsoluteUri));
-            schema.AddFirst(new JProperty("$id", retrievedFrom.AbsoluteUri));
-            return schema.ToString(Newtonsoft.Json.Formatting.None);
-        }
-
-        var changed = false;
-        foreach (var keyword in idKeywords)
-        {
-            if (schema[keyword] is JValue { Type: JTokenType.String } id &&
-                !Uri.TryCreate(id.Value<string>(), UriKind.Absolute, out _) &&
-                Uri.TryCreate(retrievedFrom, id.Value<string>(), out var absoluteId))
-            {
-                schema[keyword] = absoluteId.AbsoluteUri;
-                changed = true;
-            }
-        }
-        return changed ? schema.ToString(Newtonsoft.Json.Formatting.None) : contents;
-    }
-
-    private static bool IsJson(string contents)
-    {
-        try
-        {
-            _ = JToken.Parse(contents);
-            return true;
-        }
-        catch (Newtonsoft.Json.JsonException)
-        {
-            return false;
-        }
-    }
-
-    // The keywords that declare a schema's identifier, which is its base URL:
-    // id up to draft 4, $id from draft 6. If the schema doesn't declare its
-    // draft, $id is used, or id if there's no $id.
-    private static string[] GetIdKeywords(JToken schema)
-    {
-        var draft = schema is JObject root && root.TryGetValue("$schema", StringComparison.Ordinal, out var schemaToken) && schemaToken.Type == JTokenType.String
-            ? schemaToken.Value<string>() ?? string.Empty
-            : string.Empty;
-        if (draft.Contains("draft-03", StringComparison.Ordinal) || draft.Contains("draft-04", StringComparison.Ordinal))
-        {
-            return ["id"];
-        }
-        return draft.Length > 0 && draft.Contains("json-schema.org", StringComparison.Ordinal) ? ["$id"] : ["$id", "id"];
-    }
+    private static Uri GetUriWithoutFragment(Uri uri) =>
+        new UriBuilder(uri) { Fragment = string.Empty }.Uri;
 
     // Errors in subschemas that must all match, like the plugin schemas that the
     // config schema applies to inline plugin config, are reported as a single
@@ -1286,126 +779,6 @@ public static class ProxyUtils
             return false;
         }
     }
-
-    // keywords whose values are schemas or arrays of schemas
-    private static readonly HashSet<string> _schemaKeywords = new(["additionalItems", "additionalProperties", "allOf", "anyOf", "contains", "contentSchema", "disallow", "else", "extends", "if", "items", "not", "oneOf", "prefixItems", "propertyNames", "then", "type", "unevaluatedItems", "unevaluatedProperties"], StringComparer.Ordinal);
-    // keywords whose values map names, which can be anything, to schemas
-    private static readonly HashSet<string> _schemaMapKeywords = new(["$defs", "definitions", "dependencies", "dependentSchemas", "patternProperties", "properties"], StringComparer.Ordinal);
-    // keywords whose values are data, not schemas, so a $ref in them isn't a reference
-    private static readonly HashSet<string> _schemaDataKeywords = new(["const", "default", "enum", "example", "examples"], StringComparer.Ordinal);
-
-    /// <param name="Pointers">References with a JSON Pointer from required positions, including fragment.</param>
-    private sealed record SchemaReferences(HashSet<Uri> Required, HashSet<Uri> Optional, Dictionary<Uri, JObject> Resources, HashSet<Uri> Pointers);
-
-    /// <returns>The token that the JSON Pointer points to and its base URL, or null if there's no such token.</returns>
-    private static (JToken Token, Uri BaseUri)? ResolveJsonPointer(JToken root, Uri baseUri, string pointer)
-    {
-        if (pointer.Length > 0 && pointer[0] != '/')
-        {
-            return null;
-        }
-        var idKeywords = GetIdKeywords(root);
-        var token = root;
-        foreach (var escapedSegment in pointer.Split('/').Skip(1))
-        {
-            if (token is JObject schema &&
-                idKeywords.Select(keyword => schema.TryGetValue(keyword, StringComparison.Ordinal, out var value) ? value : null).FirstOrDefault(value => value is not null) is { Type: JTokenType.String } id &&
-                Uri.TryCreate(baseUri, id.Value<string>(), out var idUri))
-            {
-                baseUri = idUri;
-            }
-            var segment = Uri.UnescapeDataString(escapedSegment).Replace("~1", "/", StringComparison.Ordinal).Replace("~0", "~", StringComparison.Ordinal);
-            JToken? next = token switch
-            {
-                JObject @object => @object.TryGetValue(segment, StringComparison.Ordinal, out var value) ? value : null,
-                JArray array => int.TryParse(segment, NumberStyles.None, CultureInfo.InvariantCulture, out var index) && index < array.Count ? array[index] : null,
-                _ => null
-            };
-            if (next is null)
-            {
-                return null;
-            }
-            token = next;
-        }
-        return (token, baseUri);
-    }
-
-    /// <returns>
-    /// The absolute URLs, without fragment, of the schemas that the schema references,
-    /// and of the schema resources that it declares with <c>$id</c>. References in
-    /// keywords that the validator doesn't know, like <c>x-editor</c>, are optional,
-    /// because the schema only needs them if another reference points into them.
-    /// </returns>
-    private static SchemaReferences GetExternalSchemaReferences(Uri baseUri, string schemaContents)
-    {
-        var references = new SchemaReferences([], [], [], []);
-        var schema = JToken.Parse(schemaContents);
-        AddExternalSchemaReferences(schema, baseUri, GetIdKeywords(schema), isSchemaMap: false, isOptional: false, references);
-        references.Optional.ExceptWith(references.Required);
-        return references;
-    }
-
-    private static void AddExternalSchemaReferences(JToken token, Uri baseUri, string[] idKeywords, bool isSchemaMap, bool isOptional, SchemaReferences references)
-    {
-        if (token is JArray array)
-        {
-            foreach (var item in array)
-            {
-                AddExternalSchemaReferences(item, baseUri, idKeywords, isSchemaMap: false, isOptional, references);
-            }
-            return;
-        }
-
-        if (token is not JObject schema)
-        {
-            return;
-        }
-
-        if (isSchemaMap)
-        {
-            foreach (var property in schema.Properties())
-            {
-                AddExternalSchemaReferences(property.Value, baseUri, idKeywords, isSchemaMap: false, isOptional, references);
-            }
-            return;
-        }
-
-        // references are relative to the closest $id
-        var id = idKeywords.Select(keyword => schema.TryGetValue(keyword, StringComparison.Ordinal, out var value) ? value : null).FirstOrDefault(value => value is not null);
-        if (id is not null && id.Type == JTokenType.String &&
-            Uri.TryCreate(baseUri, id.Value<string>(), out var idUri))
-        {
-            baseUri = idUri;
-            _ = references.Resources.TryAdd(GetUriWithoutFragment(idUri), schema);
-        }
-
-        foreach (var property in schema.Properties())
-        {
-            if (property.Name == "$ref")
-            {
-                var reference = property.Value.Type == JTokenType.String ? property.Value.Value<string>() : null;
-                if (reference is { Length: > 0 } && Uri.TryCreate(baseUri, reference, out var referenceUri))
-                {
-                    if (reference[0] != '#')
-                    {
-                        _ = (isOptional ? references.Optional : references.Required).Add(GetUriWithoutFragment(referenceUri));
-                    }
-                    if (!isOptional && referenceUri.Fragment.StartsWith("#/", StringComparison.Ordinal))
-                    {
-                        _ = references.Pointers.Add(referenceUri);
-                    }
-                }
-            }
-            else if (!_schemaDataKeywords.Contains(property.Name))
-            {
-                var isMap = _schemaMapKeywords.Contains(property.Name);
-                AddExternalSchemaReferences(property.Value, baseUri, idKeywords, isMap, isOptional || (!isMap && !_schemaKeywords.Contains(property.Name)), references);
-            }
-        }
-    }
-
-    private static Uri GetUriWithoutFragment(Uri uri) =>
-        new UriBuilder(uri) { Fragment = string.Empty }.Uri;
 
     /// <summary>
     /// Reads the value of the top-level <c>$schema</c> property from UTF-8 JSON without
@@ -1572,7 +945,7 @@ public static class ProxyUtils
 
         if (Uri.TryCreate(schemaUrl, UriKind.Absolute, out _) && !IsVersionedSchemaUrl(schemaUrl))
         {
-            logger.LogInformation(UnversionedSchemaMessage, SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
+            logger.LogInformation(UnversionedSchemaMessage, schemaUrl);
             return;
         }
 

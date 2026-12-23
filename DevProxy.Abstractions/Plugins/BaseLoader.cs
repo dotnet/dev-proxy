@@ -147,22 +147,13 @@ public abstract class BaseLoader(HttpClient httpClient, ILogger logger, IProxyCo
         var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync(fileContents, schemaUrl, _httpClient, Logger, cancellationToken);
         fileContents.Position = 0;
         // a pass without a schema isn't cached, so that the file is validated once the schema is available
-        SchemaValidationCache.SetResult(cacheKey, fileVersion, result.Status == SchemaValidationStatus.Valid, result.PassLifetime);
+        SchemaValidationCache.SetResult(cacheKey, fileVersion, result.Status == SchemaValidationStatus.Valid);
 
         if (result.Status == SchemaValidationStatus.SchemaUnavailable)
         {
             if (Logger.IsEnabled(LogLevel.Warning))
             {
-                Logger.LogWarning("Skipping schema validation for {File} because the schema {SchemaUrl} could not be retrieved: {Error}", FilePath, SchemaNetworkPolicy.RemoveUserInfo(schemaUrl), string.Join(", ", result.Errors));
-            }
-            return true;
-        }
-
-        if (result.Status == SchemaValidationStatus.SchemaNotTrusted)
-        {
-            if (Logger.IsEnabled(LogLevel.Warning))
-            {
-                Logger.LogWarning("Skipping schema validation for {File}: {Reason}", FilePath, string.Join(", ", result.Errors));
+                Logger.LogWarning("Skipping schema validation for {File} because the schema {SchemaUrl} could not be retrieved: {Error}", FilePath, schemaUrl, string.Join(", ", result.Errors));
             }
             return true;
         }

@@ -364,57 +364,6 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
-    public async Task ReportsPluginWithConfigAndConfigSectionFromRootKey()
-    {
-        var result = await ValidateAsync($$"""
-            {
-              "plugins": [
-                { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": {} }
-              ],
-              "plugins:0:configSection": "mySection",
-              "urlsToWatch": ["https://api.example.com/*"],
-              "mySection": {}
-            }
-            """);
-
-        var error = Assert.Single(GetMessages(result, "errors"));
-        Assert.Equal("plugins[0]", error.Path);
-        Assert.Contains("'config' and 'configSection'", error.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task ValidatesInlinePluginConfigFromRootKey()
-    {
-        var result = await ValidateAsync($$"""
-            {
-              "plugins": [
-                { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}} }
-              ],
-              "plugins:0:config": { "minMs": -1 },
-              "urlsToWatch": ["https://api.example.com/*"]
-            }
-            """);
-
-        Assert.Contains("plugins[0].config", GetPaths(result, "errors"));
-    }
-
-    [Fact]
-    public async Task ValidatesInlinePluginConfigCombinedFromNestedAndRootKeys()
-    {
-        var result = await ValidateAsync($$"""
-            {
-              "plugins": [
-                { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": { "maxMs": 10 } }
-              ],
-              "plugins:0:config:minMs": -1,
-              "urlsToWatch": ["https://api.example.com/*"]
-            }
-            """);
-
-        Assert.Contains(GetMessages(result, "errors"), e => e.Path == "plugins[0].config" && e.Message.Contains("minMs", StringComparison.Ordinal));
-    }
-
-    [Fact]
     public async Task UsesBuiltInPluginsAssemblyWhenPluginPathIsOmitted()
     {
         var result = await ValidateAsync("""
@@ -462,24 +411,6 @@ public sealed class ConfigValidateTests : IDisposable
             """);
 
         Assert.Contains("mySection", GetPaths(result, "errors"));
-    }
-
-    [Fact]
-    public async Task ValidatesConfigSectionCombinedWithRootKeysLikeTheBoundSection()
-    {
-        // like IConfiguration, which binds the empty array and the $schema key as an object
-        var result = await ValidateAsync($$"""
-            {
-              "plugins": [
-                { "name": "Plugin", "enabled": true, "pluginPath": "plugin.dll", "configSection": "mySection" }
-              ],
-              "urlsToWatch": ["https://api.example.com/*"],
-              "mySection": [],
-              "mySection:$schema": "{{SectionSchemaUrl}}"
-            }
-            """);
-
-        Assert.DoesNotContain(GetMessages(result, "errors"), e => e.Path == "mySection" && e.Message.Contains("Array", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -723,22 +654,6 @@ public sealed class ConfigValidateTests : IDisposable
             """, "devproxyrc.yaml");
 
         Assert.DoesNotContain(GetMessages(result, "errors"), e => e.Path.StartsWith("plugins", StringComparison.Ordinal) || e.Message.Contains("errorsFile", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public async Task ReadsYamlYesAndNoShorthandsInInlinePluginConfigAsBooleansLikeStartup()
-    {
-        var result = await ValidateAsync($$"""
-            plugins:
-              - name: MockResponsePlugin
-                pluginPath: {{RealPluginPath}}
-                config:
-                  blockUnmockedRequests: y
-            urlsToWatch:
-              - https://api.example.com/*
-            """, "devproxyrc.yaml");
-
-        Assert.DoesNotContain(GetMessages(result, "errors"), e => e.Message.Contains("Boolean", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -2000,49 +1915,6 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
-    public async Task ReportsWhichSchemasWereValidated()
-    {
-        var result = await ValidateAsync($$"""
-            {
-              "$schema": "{{RootSchemaUrl}}",
-              "plugins": [
-                { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": { "$schema": "{{SectionSchemaUrl}}" } }
-              ],
-              "urlsToWatch": ["https://api.example.com/*"]
-            }
-            """);
-
-        var schemas = result.GetProperty("schemas").EnumerateArray().ToList();
-        Assert.Equal(["$schema", "plugins[0].config"], schemas.Select(s => s.GetProperty("path").GetString()));
-        Assert.All(schemas, s =>
-        {
-            Assert.Equal("validated", s.GetProperty("status").GetString());
-            Assert.Equal("downloaded", s.GetProperty("copy").GetString());
-            Assert.Equal(JsonValueKind.String, s.GetProperty("date").ValueKind);
-        });
-    }
-
-    [Fact]
-    public async Task ReportsSchemasThatAreNotDownloadedAsUntrusted()
-    {
-        var (exitCode, result) = await ValidateWithExitCodeAsync("""
-            {
-              "$schema": "http://example.com/schemas/rc.schema.json",
-              "urlsToWatch": ["https://api.example.com/*"]
-            }
-            """);
-
-        Assert.Equal(0, exitCode);
-        var schema = Assert.Single(result.GetProperty("schemas").EnumerateArray());
-        Assert.Equal("untrusted", schema.GetProperty("status").GetString());
-        Assert.False(schema.TryGetProperty("copy", out _));
-        Assert.Contains("isn't an HTTPS URL", schema.GetProperty("reason").GetString(), StringComparison.Ordinal);
-        Assert.Contains(result.GetProperty("warnings").EnumerateArray(), w =>
-            w.GetProperty("path").GetString() == "$schema" &&
-            w.GetProperty("message").GetString()!.StartsWith("Skipping schema validation", StringComparison.Ordinal));
-    }
-
-    [Fact]
     public async Task AcceptsInlineConfigThatOverridesOneSettingWithoutRestatingDefaultFiles()
     {
         var result = await ValidateAsync($$"""
@@ -2059,7 +1931,7 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
-    public async Task ReportsInvalidLocalSchemaPathAsSkipped()
+    public async Task ReportsInvalidLocalSchemaPathAsNotValidated()
     {
         var result = await ValidateAsync("""
             {
@@ -2068,39 +1940,7 @@ public sealed class ConfigValidateTests : IDisposable
             }
             """);
 
-        var schema = Assert.Single(result.GetProperty("schemas").EnumerateArray());
-        Assert.Equal("skipped", schema.GetProperty("status").GetString());
-    }
-
-    [Fact]
-    public async Task DoesNotReportCredentialsOfSchemaUrls()
-    {
-        var result = await ValidateAsync("""
-            {
-              "$schema": "https://user:secret@example.org/rc.schema.json",
-              "urlsToWatch": ["https://api.example.com/*"]
-            }
-            """);
-
-        Assert.DoesNotContain("secret", result.GetProperty("schemas").GetRawText(), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task ReportsPluginDefinedWithRootKeysWithConfigAndConfigSection()
-    {
-        var result = await ValidateAsync($$"""
-            {
-              "plugins:0:name": "LatencyPlugin",
-              "plugins:0:pluginPath": {{RealPluginPath}},
-              "plugins:0:config": {},
-              "plugins:0:configSection": "mySection",
-              "urlsToWatch": ["https://api.example.com/*"],
-              "mySection": {}
-            }
-            """);
-
-        var error = Assert.Single(GetMessages(result, "errors"), e => e.Path == "plugins[0]");
-        Assert.Contains("'config' and 'configSection'", error.Message, StringComparison.Ordinal);
+        Assert.Contains(GetPaths(result, "warnings"), p => p == "$schema");
     }
 
     [Fact]
@@ -2143,10 +1983,6 @@ public sealed class ConfigValidateTests : IDisposable
         var resultAfterChange = await ValidateAsync(config);
 
         Assert.Contains(GetMessages(result, "errors"), e => e.Message.Contains("customSetting", StringComparison.Ordinal));
-        var schema = Assert.Single(result.GetProperty("schemas").EnumerateArray());
-        Assert.Equal("validated", schema.GetProperty("status").GetString());
-        Assert.Equal("local", schema.GetProperty("copy").GetString());
-        Assert.Equal(new Uri(projectSchema).AbsoluteUri, schema.GetProperty("url").GetString());
         Assert.DoesNotContain(GetMessages(resultAfterChange, "errors"), e => e.Message.Contains("customSetting", StringComparison.Ordinal));
     }
 

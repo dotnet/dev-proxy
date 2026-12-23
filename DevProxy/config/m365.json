@@ -4,25 +4,24 @@
     {
       "name": "DevToolsPlugin",
       "enabled": false,
-      "config": {
-        "preferredBrowser": "Edge"
-      }
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
+      "configSection": "devTools"
     },
     {
       "name": "LatencyPlugin",
       "enabled": false,
-      "config": {
-        "minMs": 200,
-        "maxMs": 10000
-      }
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
+      "configSection": "latencyPlugin"
     },
     {
       "name": "RetryAfterPlugin",
-      "enabled": true
+      "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
     },
     {
       "name": "GraphSelectGuidancePlugin",
       "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
       "urlsToWatch": [
         "https://graph.microsoft.com/v1.0/*",
         "https://graph.microsoft.com/beta/*",
@@ -37,6 +36,7 @@
     {
       "name": "ODSPSearchGuidancePlugin",
       "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
       "urlsToWatch": [
         "https://graph.microsoft.com/v1.0/*",
         "https://graph.microsoft.com/beta/*",
@@ -51,6 +51,7 @@
     {
       "name": "GraphBetaSupportGuidancePlugin",
       "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
       "urlsToWatch": [
         "https://graph.microsoft.com/beta/*",
         "https://graph.microsoft.us/beta/*",
@@ -61,6 +62,7 @@
     {
       "name": "GraphConnectorGuidancePlugin",
       "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
       "urlsToWatch": [
         "https://graph.microsoft.com/*/external/connections/*/schema",
         "https://graph.microsoft.us/*/external/connections/*/schema",
@@ -71,6 +73,7 @@
     {
       "name": "GraphSdkGuidancePlugin",
       "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
       "urlsToWatch": [
         "https://graph.microsoft.com/v1.0/*",
         "https://graph.microsoft.com/beta/*",
@@ -84,11 +87,13 @@
     },
     {
       "name": "ODataPagingGuidancePlugin",
-      "enabled": true
+      "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
     },
     {
       "name": "GraphClientRequestIdGuidancePlugin",
       "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
       "urlsToWatch": [
         "https://graph.microsoft.com/v1.0/*",
         "https://graph.microsoft.com/beta/*",
@@ -103,6 +108,7 @@
     {
       "name": "GraphMissingPermissionsGuidancePlugin",
       "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
       "urlsToWatch": [
         "https://graph.microsoft.com/v1.0/*",
         "https://graph.microsoft.com/beta/*",
@@ -117,69 +123,59 @@
     {
       "name": "CachingGuidancePlugin",
       "enabled": true,
-      "config": {
-        "cacheThresholdSeconds": 5
-      }
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
+      "configSection": "cachingGuidance"
     },
     {
       "name": "RateLimitingPlugin",
       "enabled": false,
-      "config": {
-        "costPerRequest": 2,
-        "rateLimit": 120,
-        "resetTimeWindowSeconds": 5
-      }
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
+      "configSection": "rateLimiting"
     },
     {
       "name": "MockResponsePlugin",
       "enabled": false,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
       "configSection": "mocksPlugin"
     },
     {
       "name": "GraphMockResponsePlugin",
       "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
       "configSection": "mocksPlugin"
     },
     {
       "name": "GraphRandomErrorPlugin",
       "enabled": true,
-      "config": {
-        "allowedErrors": [
-          429,
-          500,
-          502,
-          503,
-          504,
-          507
-        ],
-        "rate": 50
-      }
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
+      "configSection": "graphRandomErrorsPlugin"
     },
     {
       "name": "ExecutionSummaryPlugin",
       "enabled": false,
-      "config": {
-        "groupBy": "url"
-      }
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
+      "configSection": "executionSummaryPlugin"
     },
     {
       "name": "GraphMinimalPermissionsPlugin",
       "enabled": true,
-      "config": {
-        "type": "delegated"
-      }
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
+      "configSection": "graphMinimalPermissionsPlugin"
     },
     {
       "name": "GraphMinimalPermissionsGuidancePlugin",
-      "enabled": false
+      "enabled": false,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
     },
     {
       "name": "MockGeneratorPlugin",
-      "enabled": false
+      "enabled": false,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
     },
     {
       "name": "MarkdownReporter",
-      "enabled": true
+      "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
     }
   ],
   "urlsToWatch": [
@@ -199,6 +195,45 @@
   "mocksPlugin": {
     "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/mockresponseplugin.schema.json",
     "mocksFile": "m365-mocks.json"
+  },
+  "graphRandomErrorsPlugin": {
+    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/graphrandomerrorplugin.schema.json",
+    "allowedErrors": [
+      429,
+      500,
+      502,
+      503,
+      504,
+      507
+    ],
+    "rate": 50
+  },
+  "executionSummaryPlugin": {
+    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/executionsummaryplugin.schema.json",
+    "groupBy": "url"
+  },
+  "graphMinimalPermissionsPlugin": {
+    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/graphminimalpermissionsplugin.schema.json",
+    "type": "delegated"
+  },
+  "cachingGuidance": {
+    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/cachingguidanceplugin.schema.json",
+    "cacheThresholdSeconds": 5
+  },
+  "latencyPlugin": {
+    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/latencyplugin.schema.json",
+    "minMs": 200,
+    "maxMs": 10000
+  },
+  "devTools": {
+    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/devtoolsplugin.schema.json",
+    "preferredBrowser": "Edge"
+  },
+  "rateLimiting": {
+    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/ratelimitingplugin.schema.json",
+    "costPerRequest": 2,
+    "rateLimit": 120,
+    "resetTimeWindowSeconds": 5
   },
   "labelMode": "text",
   "logLevel": "information"

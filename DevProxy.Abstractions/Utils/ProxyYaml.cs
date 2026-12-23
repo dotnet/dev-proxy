@@ -37,21 +37,7 @@ public static class ProxyYaml
     /// <param name="yamlContent">The YAML content to convert.</param>
     /// <returns>The JSON representation of the YAML content.</returns>
     /// <exception cref="YamlException">Thrown when the YAML is invalid.</exception>
-    public static string ConvertYamlToJson(string yamlContent) => ConvertYamlToJson(yamlContent, mergeRecursively: false);
-
-    /// <summary>
-    /// Converts a YAML config file to JSON, merging the mappings of merge
-    /// keys (<c>&lt;&lt;</c>) recursively like the YAML configuration provider
-    /// does, so that validation sees the settings that Dev Proxy uses.
-    /// </summary>
-    /// <exception cref="YamlException">Thrown when the YAML is invalid.</exception>
-    internal static string ConvertConfigYamlToJson(string yamlContent) => ConvertYamlToJson(yamlContent, mergeRecursively: true);
-
-    /// <inheritdoc cref="TryConvertYamlToJson(string, out string?, out string?)"/>
-    internal static bool TryConvertConfigYamlToJson(string yamlContent, out string? jsonContent, out string? error) =>
-        TryConvertYamlToJson(() => ConvertConfigYamlToJson(yamlContent), out jsonContent, out error);
-
-    private static string ConvertYamlToJson(string yamlContent, bool mergeRecursively)
+    public static string ConvertYamlToJson(string yamlContent)
     {
         ArgumentNullException.ThrowIfNull(yamlContent);
 
@@ -66,7 +52,7 @@ public static class ProxyYaml
         }
 
         var root = yaml.Documents[0].RootNode;
-        var jsonObject = ConvertNode(root, mergeRecursively);
+        var jsonObject = ConvertNode(root);
 
         return JsonSerializer.Serialize(jsonObject, ProxyUtils.JsonSerializerOptions);
     }
@@ -78,14 +64,11 @@ public static class ProxyYaml
     /// <param name="jsonContent">When successful, contains the JSON content; otherwise, null.</param>
     /// <param name="error">When unsuccessful, contains the error message; otherwise, null.</param>
     /// <returns>True if conversion was successful, false otherwise.</returns>
-    public static bool TryConvertYamlToJson(string yamlContent, out string? jsonContent, out string? error) =>
-        TryConvertYamlToJson(() => ConvertYamlToJson(yamlContent), out jsonContent, out error);
-
-    private static bool TryConvertYamlToJson(Func<string> convert, out string? jsonContent, out string? error)
+    public static bool TryConvertYamlToJson(string yamlContent, out string? jsonContent, out string? error)
     {
         try
         {
-            jsonContent = convert();
+            jsonContent = ConvertYamlToJson(yamlContent);
             error = null;
             return true;
         }
@@ -103,26 +86,23 @@ public static class ProxyYaml
         }
     }
 
-    private static object? ConvertNode(YamlNode node, bool mergeRecursively)
+    private static object? ConvertNode(YamlNode node)
     {
         return node switch
         {
-            YamlMappingNode mappingNode => ConvertMappingNode(mappingNode, mergeRecursively),
-            YamlSequenceNode sequenceNode => ConvertSequenceNode(sequenceNode, mergeRecursively),
-            // the YAML configuration provider also reads y and n as booleans
-            YamlScalarNode scalarNode => ConvertScalarNode(scalarNode, isConfig: mergeRecursively),
+            YamlMappingNode mappingNode => ConvertMappingNode(mappingNode),
+            YamlSequenceNode sequenceNode => ConvertSequenceNode(sequenceNode),
+            YamlScalarNode scalarNode => ConvertScalarNode(scalarNode),
             _ => null
         };
     }
 
-    private static Dictionary<string, object?> ConvertMappingNode(YamlMappingNode mappingNode, bool mergeRecursively)
+    private static Dictionary<string, object?> ConvertMappingNode(YamlMappingNode mappingNode)
     {
-        // like configuration keys, the keys that are merged recursively are case-insensitive
-        var comparer = mergeRecursively ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-        var result = new Dictionary<string, object?>(comparer);
+        var result = new Dictionary<string, object?>();
 
         // First, process all merge keys to get merged values
-        var mergedValues = new Dictionary<string, object?>(comparer);
+        var mergedValues = new Dictionary<string, object?>();
         foreach (var entry in mappingNode.Children)
         {
             var key = GetScalarValue(entry.Key);
@@ -135,11 +115,11 @@ public static class ProxyYaml
             {
                 if (entry.Value is YamlMappingNode mergeMapping)
                 {
-                    var mergeDict = ConvertMappingNode(mergeMapping, mergeRecursively);
+                    var mergeDict = ConvertMappingNode(mergeMapping);
                     foreach (var kvp in mergeDict)
                     {
                         // Later merges override earlier merges
-                        SetValue(mergedValues, kvp.Key, kvp.Value, mergeRecursively);
+                        mergedValues[kvp.Key] = kvp.Value;
                     }
                 }
                 else if (entry.Value is YamlSequenceNode mergeSequence)
@@ -149,10 +129,10 @@ public static class ProxyYaml
                     {
                         if (item is YamlMappingNode itemMapping)
                         {
-                            var mergeDict = ConvertMappingNode(itemMapping, mergeRecursively);
+                            var mergeDict = ConvertMappingNode(itemMapping);
                             foreach (var kvp in mergeDict)
                             {
-                                SetValue(mergedValues, kvp.Key, kvp.Value, mergeRecursively);
+                                mergedValues[kvp.Key] = kvp.Value;
                             }
                         }
                     }
@@ -182,32 +162,10 @@ public static class ProxyYaml
             }
 
             // Explicit keys always override merged values
-            SetValue(result, key, ConvertNode(entry.Value, mergeRecursively), mergeRecursively);
+            result[key] = ConvertNode(entry.Value);
         }
 
         return result;
-    }
-
-    // When merging recursively, a mapping that overrides another mapping
-    // overrides only its keys. Other values replace the value as a whole.
-    private static void SetValue(Dictionary<string, object?> mapping, string key, object? value, bool mergeRecursively)
-    {
-        if (mergeRecursively &&
-            value is Dictionary<string, object?> overridingMapping &&
-            mapping.TryGetValue(key, out var existing) &&
-            existing is Dictionary<string, object?> existingMapping)
-        {
-            // copied, so that a mapping merged in several places isn't changed
-            var merged = new Dictionary<string, object?>(existingMapping, existingMapping.Comparer);
-            foreach (var (childKey, childValue) in overridingMapping)
-            {
-                SetValue(merged, childKey, childValue, mergeRecursively);
-            }
-            mapping[key] = merged;
-            return;
-        }
-
-        mapping[key] = value;
     }
 
     private static string? GetScalarValue(YamlNode node)
@@ -215,17 +173,17 @@ public static class ProxyYaml
         return node is YamlScalarNode scalarNode ? scalarNode.Value : null;
     }
 
-    private static List<object?> ConvertSequenceNode(YamlSequenceNode sequenceNode, bool mergeRecursively)
+    private static List<object?> ConvertSequenceNode(YamlSequenceNode sequenceNode)
     {
         var result = new List<object?>();
         foreach (var item in sequenceNode.Children)
         {
-            result.Add(ConvertNode(item, mergeRecursively));
+            result.Add(ConvertNode(item));
         }
         return result;
     }
 
-    private static object? ConvertScalarNode(YamlScalarNode scalarNode, bool isConfig)
+    private static object? ConvertScalarNode(YamlScalarNode scalarNode)
     {
         var value = scalarNode.Value;
         
@@ -248,11 +206,11 @@ public static class ProxyYaml
         }
 
         // Check for boolean values (YAML 1.1 spec - commonly used)
-        if (IsTrueValue(value) || (isConfig && value.Equals("y", StringComparison.OrdinalIgnoreCase)))
+        if (IsTrueValue(value))
         {
             return true;
         }
-        if (IsFalseValue(value) || (isConfig && value.Equals("n", StringComparison.OrdinalIgnoreCase)))
+        if (IsFalseValue(value))
         {
             return false;
         }
@@ -269,8 +227,7 @@ public static class ProxyYaml
         }
 
         // Check for floating point values
-        // like the YAML configuration provider, values like Infinity and NaN, which JSON can't represent, stay strings
-        if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var doubleValue) && double.IsFinite(doubleValue))
+        if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var doubleValue))
         {
             return doubleValue;
         }

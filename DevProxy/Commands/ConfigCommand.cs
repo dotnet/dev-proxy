@@ -38,7 +38,7 @@ sealed class GitHubTreeItem
     public string Type { get; set; } = string.Empty;
 }
 
-sealed partial class ConfigCommand : Command
+sealed class ConfigCommand : Command
 {
     internal enum ConfigFileFormat
     {
@@ -925,7 +925,6 @@ sealed partial class ConfigCommand : Command
             return 2;
         }
 
-        var schemas = new SchemaValidator(httpClient, logger);
         var (configJson, configDoc, readError) = await ReadConfigFileAsync(resolvedConfigFile, cancellationToken);
         if (readError is not null)
         {
@@ -949,7 +948,6 @@ sealed partial class ConfigCommand : Command
             }
 
             var hasIncludes = configDoc!.RootElement.TryGetPropertyIgnoreCase(ConfigComposition.IncludeKey, out _);
-            schemas.TrustDomains(GetTrustedSchemaDomains(configuration, configDoc.RootElement));
             var hasEnabledPlugins = false;
             bool? validateSchemas = null;
             var includedUrlPatterns = new List<(string Pattern, string Source)>();
@@ -958,12 +956,12 @@ sealed partial class ConfigCommand : Command
             if (hasIncludes && rootConfigFile is not null)
             {
                 (hasEnabledPlugins, validateSchemas, includedSettings) = await ValidateIncludesAsync(
-                    rootConfigFile, portable, schemas, logger, errors, warnings, pluginNames, includedUrlPatterns, enabledPlugins, cancellationToken);
+                    rootConfigFile, portable, httpClient, logger, errors, warnings, pluginNames, includedUrlPatterns, enabledPlugins, cancellationToken);
             }
 
             hasEnabledPlugins |= await ValidateConfigFileAsync(
                 configJson!, configDoc.RootElement, configuration, resolvedConfigFile, null, hasIncludes, validateSchemas, portable,
-                schemas, logger, errors, warnings, pluginNames, urlPatterns, enabledPlugins, cancellationToken);
+                httpClient, logger, errors, warnings, pluginNames, urlPatterns, enabledPlugins, cancellationToken);
 
             warnings.AddRange(PluginOrderLint.GetWarnings(enabledPlugins)
                 .Select(w => new ValidationMessage($"plugins[{w.Index}]", w.Message, w.ConfigFile)));
@@ -992,7 +990,7 @@ sealed partial class ConfigCommand : Command
         }
 
         var isConfigValid = errors.Count == 0;
-        WriteResults(isJsonOutput, resolvedConfigFile, errors, warnings, pluginNames, urlPatterns, logger, stackedUrls, schemas.Checks);
+        WriteResults(isJsonOutput, resolvedConfigFile, errors, warnings, pluginNames, urlPatterns, logger, stackedUrls);
         return isConfigValid ? 0 : 2;
     }
 
@@ -1112,7 +1110,7 @@ sealed partial class ConfigCommand : Command
 
             if (ProxyYaml.IsYamlFile(configFile))
             {
-                if (!ProxyYaml.TryConvertConfigYamlToJson(configText, out var converted, out var yamlError))
+                if (!ProxyYaml.TryConvertYamlToJson(configText, out var converted, out var yamlError))
                 {
                     throw new JsonException($"Could not convert YAML configuration to JSON: {yamlError}");
                 }
@@ -1159,7 +1157,7 @@ sealed partial class ConfigCommand : Command
     private static async Task<(bool HasEnabledPlugins, bool ValidateSchemas, IReadOnlyDictionary<string, ConfigPortabilityChecker.ConfigFile> IncludedSettings)> ValidateIncludesAsync(
         ConfigPortabilityChecker.ConfigFile root,
         bool portable,
-        SchemaValidator schemas,
+        HttpClient httpClient,
         ILogger logger,
         List<ValidationMessage> errors,
         List<ValidationMessage> warnings,
@@ -1223,15 +1221,6 @@ sealed partial class ConfigCommand : Command
             errors.Add(new(conflict.Setting, conflict.Message));
         }
 
-        // like at startup, included config files can add trusted schema domains
-        // when the root config file doesn't set them
-        if (!rootConfiguration.GetSection(SchemaNetworkPolicy.TrustedDomainsKey).GetChildren().Any())
-        {
-            schemas.TrustDomains(globalSettings
-                .Where(s => s.Key.StartsWith(SchemaNetworkPolicy.TrustedDomainsKey + ConfigurationPath.KeyDelimiter, StringComparison.OrdinalIgnoreCase) && s.Value is not null)
-                .Select(s => s.Value!));
-        }
-
         // Plugins in included config files are validated with the setting
         // that the proxy uses, which the root config file can override
         var validateSchemasValue = rootConfiguration[ValidateSchemasKey] ??
@@ -1246,7 +1235,7 @@ sealed partial class ConfigCommand : Command
                 var urlPatterns = new List<string>();
                 hasEnabledPlugins |= await ValidateConfigFileAsync(
                     json, document.RootElement, configuration, path, path, false, validateSchemas, portable,
-                    schemas, logger, errors, warnings, pluginNames, urlPatterns, enabledPlugins, cancellationToken);
+                    httpClient, logger, errors, warnings, pluginNames, urlPatterns, enabledPlugins, cancellationToken);
                 includedUrlPatterns.AddRange(GetWatchedUrls(configuration, urlPatterns).Select(p => (p, path)));
             }
         }
@@ -1272,7 +1261,7 @@ sealed partial class ConfigCommand : Command
         bool hasIncludes,
         bool? validateSchemas,
         bool portable,
-        SchemaValidator schemas,
+        HttpClient httpClient,
         ILogger logger,
         List<ValidationMessage> allErrors,
         List<ValidationMessage> allWarnings,
@@ -1299,19 +1288,22 @@ sealed partial class ConfigCommand : Command
             }
         }
 
-        // the config schema can also report errors in inline plugin config,
+        // the config schema can also report errors in plugin definitions,
         // which are added after the plugins are validated
         var schemaErrorsIndex = errors.Count;
         List<string> schemaErrors = [];
+        // the config schema validates the inline config of built-in plugins
+        var isConfigSchemaValidated = false;
         if (!string.IsNullOrWhiteSpace(schemaUrl))
         {
-            var result = await schemas.ValidateAsync(configJson, schemaUrl, configFile, "$schema", source, cancellationToken);
-            if (GetSkippedSchemaWarning(result) is { } skippedWarning)
+            var result = await ValidateAgainstSchemaAsync(configJson, schemaUrl, configFile, httpClient, logger, cancellationToken);
+            if (result.Status == SchemaValidationStatus.SchemaUnavailable)
             {
-                warnings.Add(new("$schema", skippedWarning));
+                warnings.Add(new("$schema", $"Could not retrieve schema, skipping schema validation: {string.Join(", ", result.Errors)}"));
             }
-            else if (result.Status == SchemaValidationStatus.Invalid)
+            else
             {
+                isConfigSchemaValidated = true;
                 schemaErrors.AddRange(result.Errors);
             }
 
@@ -1329,16 +1321,17 @@ sealed partial class ConfigCommand : Command
         var hasEnabledPlugins = false;
         List<PluginEntry>? pluginEntries = null;
         Dictionary<int, Type> pluginTypes = [];
-        var hasRawPlugins = rootElement.TryGetPropertyIgnoreCase("plugins", out var pluginsElement);
-        if (hasRawPlugins && pluginsElement.ValueKind != JsonValueKind.Array)
+        if (rootElement.TryGetPropertyIgnoreCase("plugins", out var pluginsElement))
         {
-            errors.Add(new("plugins", $"Expected an array but got {pluginsElement.ValueKind}"));
-        }
-        // like at startup, plugins can also be defined with root keys like "plugins:0:name"
-        else if (hasRawPlugins || configuration?.GetSection("plugins").Exists() == true)
-        {
-            pluginEntries = GetPluginEntries(rootElement, pluginsElement, configuration);
-            hasEnabledPlugins = ValidatePlugins(pluginEntries, configuration, configFileDirectory, source, errors, pluginNames, allEnabledPlugins, out pluginTypes);
+            if (pluginsElement.ValueKind == JsonValueKind.Array)
+            {
+                pluginEntries = GetPluginEntries(pluginsElement, configuration);
+                hasEnabledPlugins = ValidatePlugins(pluginEntries, configuration, configFileDirectory, source, errors, pluginNames, allEnabledPlugins, out pluginTypes);
+            }
+            else
+            {
+                errors.Add(new("plugins", $"Expected an array but got {pluginsElement.ValueKind}"));
+            }
         }
 
         if (rootElement.TryGetPropertyIgnoreCase("urlsToWatch", out var urlsElement) &&
@@ -1351,30 +1344,25 @@ sealed partial class ConfigCommand : Command
             warnings.Add(new("urlsToWatch", "No URLs to watch configured"));
         }
 
-        Dictionary<int, HashSet<string>?> inlineConfigErrors = [];
         if (pluginEntries is not null)
         {
-            inlineConfigErrors = await ValidatePluginSettingsAsync(
-                rootElement, configuration, pluginEntries, pluginTypes, urlPatterns.Count > 0, validateSchemas, schemas, errors, warnings, configFile, source, cancellationToken);
+            await ValidatePluginSettingsAsync(
+                rootElement, configuration, pluginEntries, pluginTypes, urlPatterns.Count > 0, validateSchemas, isConfigSchemaValidated, httpClient, logger, errors, warnings, configFile, cancellationToken);
         }
 
-        // Skip the config schema's errors in inline plugin config that were
-        // already reported for the plugin, to report each error once and
-        // only when schema validation is enabled
-        // The config schema reports both config and configSection with a
-        // generic error, which is reported for the plugin instead
-        var conflictingConfigErrorKeys = (pluginEntries ?? [])
-            .Where(p => p.HasConflictingConfig)
-            .Select(p => $"plugins[{p.Index}]")
-            .ToHashSet();
-        var invalidPluginPaths = (pluginEntries ?? [])
-            .Where(p => p.InvalidPluginPathKind is not null)
-            .Select(p => $"plugins[{p.Index}].pluginPath")
+        // the config schema's errors in plugin definitions that already have
+        // an error, like both config and configSection, are reported once, by the plugin.
+        // Like at startup, inline plugin config isn't validated when schema validation is disabled
+        var shouldValidateSchemas = ShouldValidateSchemas(rootElement, configuration, validateSchemas);
+        var pluginsWithErrors = (pluginEntries ?? [])
+            .Where(p => p.HasConflictingConfig || p.InvalidPluginPathKind is not null || (p.HasInlineConfig && !p.HasObjectConfig))
+            .Select(p => $" Path 'plugins[{p.Index}]")
+            .Concat((pluginEntries ?? [])
+                .Where(p => p.HasInlineConfig && !shouldValidateSchemas)
+                .Select(p => $" Path 'plugins[{p.Index}].{PluginReference.InlineConfigKey}"))
             .ToList();
         errors.InsertRange(schemaErrorsIndex, schemaErrors
-            .Where(error => !IsReportedInlineConfigError(error, inlineConfigErrors) &&
-                !invalidPluginPaths.Any(path => GetSchemaErrorKey(error, path) is not null) &&
-                !conflictingConfigErrorKeys.Any(path => GetSchemaErrorKey(error, path) == ConflictingConfigSchemaErrorKey))
+            .Where(error => !pluginsWithErrors.Any(path => error.Contains(path + "'", StringComparison.Ordinal) || error.Contains(path + ".", StringComparison.Ordinal)))
             .Select(error => new ValidationMessage("schema", error)));
 
         if (configuration is not null)
@@ -1397,35 +1385,15 @@ sealed partial class ConfigCommand : Command
         return hasEnabledPlugins;
     }
 
-    // Reads the trusted schema domains like startup does, falling back to
-    // the raw JSON if the configuration couldn't be loaded
-    private static List<string> GetTrustedSchemaDomains(IConfiguration? configuration, JsonElement rootElement)
-    {
-        if (configuration is not null)
-        {
-            return [.. configuration.GetSection(SchemaNetworkPolicy.TrustedDomainsKey).GetChildren()
-                .Select(c => c.Value)
-                .OfType<string>()];
-        }
-
-        return rootElement.TryGetPropertyIgnoreCase(SchemaNetworkPolicy.TrustedDomainsKey, out var domains) && domains.ValueKind == JsonValueKind.Array
-            ? [.. domains.EnumerateArray().Where(d => d.ValueKind == JsonValueKind.String).Select(d => d.GetString()!)]
-            : [];
-    }
-
-    private static string? GetSkippedSchemaWarning(SchemaValidationResult result) => result.Status switch
-    {
-        SchemaValidationStatus.SchemaUnavailable => $"Could not retrieve schema, skipping schema validation: {string.Join(", ", result.Errors)}",
-        SchemaValidationStatus.SchemaNotTrusted => $"Skipping schema validation: {string.Join(", ", result.Errors)}",
-        _ => null
-    };
+    private static Task<SchemaValidationResult> ValidateAgainstSchemaAsync(string json, string schemaUrl, string configFile, HttpClient httpClient, ILogger logger, CancellationToken cancellationToken) =>
+        ProxyUtils.ValidateConfigurationAgainstSchemaAsync(json, ProxyUtils.ResolveSchemaUrl(schemaUrl, configFile), httpClient, logger, cancellationToken);
 
     private static void ValidateSchemaVersion(string schemaUrl, ILogger logger, List<ValidationMessage> warnings)
     {
         // extended schemas, like the ones that add custom plugins, have no version
         if (Uri.TryCreate(schemaUrl, UriKind.Absolute, out _) && !ProxyUtils.IsVersionedSchemaUrl(schemaUrl))
         {
-            logger.LogDebug(ProxyUtils.UnversionedSchemaMessage, SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
+            logger.LogDebug(ProxyUtils.UnversionedSchemaMessage, schemaUrl);
             return;
         }
 
@@ -1441,7 +1409,7 @@ sealed partial class ConfigCommand : Command
     /// loaded configuration with environment placeholders resolved. Falls
     /// back to the raw JSON if the configuration couldn't be loaded.
     /// </summary>
-    private static List<PluginEntry> GetPluginEntries(JsonElement rootElement, JsonElement pluginsElement, IConfiguration? configuration)
+    private static List<PluginEntry> GetPluginEntries(JsonElement pluginsElement, IConfiguration? configuration)
     {
         var entries = new List<PluginEntry>();
         var i = 0;
@@ -1456,18 +1424,11 @@ sealed partial class ConfigCommand : Command
             {
                 error = $"Invalid plugin definition: '{enabledValue}' is not a valid value for 'enabled'";
             }
-            // like at startup, the keys can also come from root keys like "plugins:0:configSection"
-            var hasInlineConfig = HasInlineConfig(plugin) || PluginReference.HasInlineConfig(configuration, pluginSection.Path);
             return new(index, plugin, pluginSection["name"], enabled, pluginSection["pluginPath"], pluginSection["configSection"],
-                hasInlineConfig,
-                HasConfigSectionKey(plugin) || PluginReference.SectionExists(configuration, ConfigurationPath.Combine(pluginSection.Path, "configSection")),
-                error)
-            {
-                InlineConfig = GetInlineConfig(rootElement, index, hasInlineConfig)
-            };
+                HasInlineConfig(plugin), HasConfigSectionKey(plugin), error);
         }
 
-        foreach (var plugin in pluginsElement.ValueKind == JsonValueKind.Array ? [.. pluginsElement.EnumerateArray()] : new List<JsonElement>())
+        foreach (var plugin in pluginsElement.EnumerateArray())
         {
             if (configuration is not null)
             {
@@ -1482,10 +1443,7 @@ sealed partial class ConfigCommand : Command
                     var pluginPath = plugin.TryGetPropertyIgnoreCase("pluginPath", out var pathProp) ? pathProp.GetString() : null;
                     var configSection = plugin.TryGetPropertyIgnoreCase("configSection", out var sectionProp) &&
                         sectionProp.ValueKind == JsonValueKind.String ? sectionProp.GetString() : null;
-                    entries.Add(new(i, plugin, name, enabled, pluginPath, configSection, HasInlineConfig(plugin), HasConfigSectionKey(plugin), null)
-                    {
-                        InlineConfig = GetInlineConfig(rootElement, i, HasInlineConfig(plugin))
-                    });
+                    entries.Add(new(i, plugin, name, enabled, pluginPath, configSection, HasInlineConfig(plugin), HasConfigSectionKey(plugin), null));
                 }
                 catch (InvalidOperationException ex)
                 {
@@ -1495,26 +1453,8 @@ sealed partial class ConfigCommand : Command
             i++;
         }
 
-        // plugins that are only defined with root keys like "plugins:1:name"
-        if (configuration is not null)
-        {
-            foreach (var child in configuration.GetSection("plugins").GetChildren())
-            {
-                if (int.TryParse(child.Key, NumberStyles.None, CultureInfo.InvariantCulture, out var index) && index >= i)
-                {
-                    var plugin = rootElement.TryGetConfigurationSection(child.Path, out var element) ? element : default;
-                    entries.Add(CreateEntryFromConfiguration(index, plugin, configuration));
-                }
-            }
-        }
-
         return entries;
     }
-
-    // the plugin's inline config, resolved like startup does, including
-    // from a root key like "plugins:0:config"
-    private static JsonElement GetInlineConfig(JsonElement rootElement, int index, bool hasInlineConfig) =>
-        hasInlineConfig && rootElement.TryGetConfigurationSection(PluginReference.GetInlineConfigPath(index), out var config) ? config : default;
 
     private static bool HasInlineConfig(JsonElement plugin) =>
         plugin.TryGetPropertyIgnoreCase(PluginReference.InlineConfigKey, out _);
@@ -1632,33 +1572,25 @@ sealed partial class ConfigCommand : Command
     /// the proxy starts: each plugin needs URLs to watch, and plugin config
     /// sections must exist and match the plugin's schema.
     /// </summary>
-    /// <returns>
-    /// By plugin index, the errors reported for the plugin's inline config,
-    /// as returned by <see cref="GetSchemaErrorKey"/>, or null when the config
-    /// schema's errors in it must be skipped, because the config isn't an
-    /// object, which is reported separately, or schema validation is disabled.
-    /// </returns>
-    private static async Task<Dictionary<int, HashSet<string>?>> ValidatePluginSettingsAsync(
+    /// <param name="isConfigSchemaValidated">Whether the config file was validated
+    /// against its schema, which validates the inline config of built-in plugins.</param>
+    private static async Task ValidatePluginSettingsAsync(
         JsonElement rootElement,
         IConfiguration? configuration,
         List<PluginEntry> pluginEntries,
         Dictionary<int, Type> pluginTypes,
         bool hasGlobalUrls,
         bool? validateSchemas,
-        SchemaValidator schemas,
+        bool isConfigSchemaValidated,
+        HttpClient httpClient,
+        ILogger logger,
         List<ValidationMessage> errors,
         List<ValidationMessage> warnings,
         string configFile,
-        string? source,
         CancellationToken cancellationToken)
     {
-        var shouldValidateSchemas = validateSchemas ?? (configuration is not null
-            ? !(bool.TryParse(configuration[ValidateSchemasKey], out var validateSchemasValue) && !validateSchemasValue)
-            : !rootElement.TryGetPropertyIgnoreCase(ValidateSchemasKey, out var validateSchemasProp) || !IsFalse(validateSchemasProp));
+        var shouldValidateSchemas = ShouldValidateSchemas(rootElement, configuration, validateSchemas);
 
-        var inlineConfigErrors = pluginEntries
-            .Where(p => p.HasInlineConfig && (!shouldValidateSchemas || (!p.HasObjectConfig && p.Error is null && !string.IsNullOrEmpty(p.Name))))
-            .ToDictionary(p => p.Index, _ => (HashSet<string>?)null);
         foreach (var entry in pluginEntries)
         {
             var (i, plugin, name) = (entry.Index, entry.Element, entry.Name);
@@ -1725,8 +1657,8 @@ sealed partial class ConfigCommand : Command
             var sectionSchemaUrl = configuration?.GetSection(configPath)["$schema"] ?? rawSectionSchemaUrl;
             var hasOwnSchema = !string.IsNullOrWhiteSpace(sectionSchemaUrl);
             // like at startup, inline config of built-in plugins is validated against
-            // the plugin's schema
-            if (!hasOwnSchema && entry.HasInlineConfig &&
+            // the plugin's schema, unless the config schema already did
+            if (!hasOwnSchema && entry.HasInlineConfig && !isConfigSchemaValidated &&
                 pluginTypes.TryGetValue(i, out var pluginType))
             {
                 sectionSchemaUrl = ProxyUtils.GetBuiltInPluginSchemaUrl(pluginType);
@@ -1737,27 +1669,14 @@ sealed partial class ConfigCommand : Command
             }
             try
             {
-                var result = await schemas.ValidateAsync(configSection.GetRawText(), sectionSchemaUrl, configFile, messagePath, source, cancellationToken);
-                if (GetSkippedSchemaWarning(result) is { } skippedWarning)
+                var result = await ValidateAgainstSchemaAsync(configSection.GetRawText(), sectionSchemaUrl, configFile, httpClient, logger, cancellationToken);
+                if (result.Status == SchemaValidationStatus.SchemaUnavailable)
                 {
-                    warnings.Add(new($"{messagePath}.$schema", skippedWarning));
+                    warnings.Add(new($"{messagePath}.$schema", $"Could not retrieve schema, skipping schema validation: {string.Join(", ", result.Errors)}"));
                 }
                 else
                 {
-                    foreach (var error in result.Errors)
-                    {
-                        errors.Add(new(messagePath, error));
-                        if (entry.HasInlineConfig && GetSchemaErrorKey(error, string.Empty) is { } errorKey)
-                        {
-                            if (!inlineConfigErrors.TryGetValue(i, out var reportedErrors))
-                            {
-                                reportedErrors = [];
-                                inlineConfigErrors[i] = reportedErrors;
-                            }
-                            // null means that all of the config schema's errors are skipped
-                            _ = reportedErrors?.Add(errorKey);
-                        }
-                    }
+                    errors.AddRange(result.Errors.Select(error => new ValidationMessage(messagePath, error)));
                 }
             }
             catch (Exception ex)
@@ -1771,55 +1690,12 @@ sealed partial class ConfigCommand : Command
                 warnings.Add(new($"{messagePath}.$schema", versionWarning));
             }
         }
-
-        return inlineConfigErrors;
     }
 
-    // the error of the config schema's rule that a plugin can't have both config and configSection
-    private const string ConflictingConfigSchemaErrorKey = "\nJSON is valid against schema from 'not'.";
-
-    private static bool IsReportedInlineConfigError(string error, Dictionary<int, HashSet<string>?> inlineConfigErrors)
-    {
-        foreach (var (pluginIndex, reportedErrors) in inlineConfigErrors)
-        {
-            var errorKey = GetSchemaErrorKey(error, $"plugins[{pluginIndex}].{PluginReference.InlineConfigKey}");
-            if (errorKey is not null && (reportedErrors is null || reportedErrors.Contains(errorKey)))
-            {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /// <summary>
-    /// Returns the message and the JSON path relative to <paramref name="rootPath"/>
-    /// of a schema error like "... Path 'plugins[0].config.rate', line 5, position 15.",
-    /// or null if the error isn't under <paramref name="rootPath"/>. Line positions
-    /// are ignored, because they're relative to the validated document.
-    /// </summary>
-    private static string? GetSchemaErrorKey(string error, string rootPath)
-    {
-        var match = SchemaErrorRegex().Match(error);
-        if (!match.Success)
-        {
-            return null;
-        }
-
-        var path = match.Groups["path"].Value;
-        if (rootPath.Length > 0)
-        {
-            if (!path.StartsWith(rootPath, StringComparison.Ordinal) ||
-                (path.Length > rootPath.Length && path[rootPath.Length] is not ('.' or '[')))
-            {
-                return null;
-            }
-            path = path[rootPath.Length..].TrimStart('.');
-        }
-        return $"{path}\n{match.Groups["message"].Value}";
-    }
-
-    [GeneratedRegex(@"^(?<message>.*) Path '(?<path>.*)'(?:, line \d+, position \d+)?\.$", RegexOptions.Singleline)]
-    private static partial Regex SchemaErrorRegex();
+    private static bool ShouldValidateSchemas(JsonElement rootElement, IConfiguration? configuration, bool? validateSchemas) =>
+        validateSchemas ?? (configuration is not null
+            ? !(bool.TryParse(configuration[ValidateSchemasKey], out var validateSchemasValue) && !validateSchemasValue)
+            : !rootElement.TryGetPropertyIgnoreCase(ValidateSchemasKey, out var validateSchemasProp) || !IsFalse(validateSchemasProp));
 
     private static bool IsFalse(JsonElement element) =>
         element.ValueKind == JsonValueKind.False ||
@@ -1874,14 +1750,13 @@ sealed partial class ConfigCommand : Command
         List<string> pluginNames,
         List<string> urlPatterns,
         ILogger logger,
-        List<(string Pattern, string? Source)>? stackedUrls = null,
-        IReadOnlyList<SchemaCheck>? schemaChecks = null)
+        List<(string Pattern, string? Source)>? stackedUrls = null)
     {
         var isValid = errors.Count == 0;
 
         if (isJsonOutput)
         {
-            WriteJsonResults(configFile, errors, warnings, pluginNames, urlPatterns, schemaChecks ?? [], isValid, logger);
+            WriteJsonResults(configFile, errors, warnings, pluginNames, urlPatterns, isValid, logger);
         }
         else
         {
@@ -1895,7 +1770,6 @@ sealed partial class ConfigCommand : Command
         List<ValidationMessage> warnings,
         List<string> pluginNames,
         List<string> urlPatterns,
-        IReadOnlyList<SchemaCheck> schemaChecks,
         bool isValid,
         ILogger logger)
     {
@@ -1906,8 +1780,7 @@ sealed partial class ConfigCommand : Command
             plugins = pluginNames,
             urlsToWatch = urlPatterns,
             errors = errors.Select(e => new { path = e.Path, message = e.Message, source = e.Source }),
-            warnings = warnings.Select(w => new { path = w.Path, message = w.Message, source = w.Source }),
-            schemas = schemaChecks.Select(c => new { path = c.Path, source = c.Source, url = c.Url, status = c.Status, copy = c.Copy, date = c.Date, reason = c.Reason })
+            warnings = warnings.Select(w => new { path = w.Path, message = w.Message, source = w.Source })
         };
 
         var json = JsonSerializer.Serialize(result, ProxyUtils.JsonSerializerOptions);
@@ -1989,48 +1862,6 @@ sealed partial class ConfigCommand : Command
     // about, or null for messages about the root config file
     internal sealed record ValidationMessage(string Path, string Message, string? Source = null);
 
-    /// <summary>
-    /// The outcome of validating part of a config file against a schema, so
-    /// that a skipped validation isn't mistaken for a successful one.
-    /// </summary>
-    /// <param name="Path">The validated part of the config file: <c>$schema</c> for the config file, otherwise the plugin's configuration.</param>
-    /// <param name="Source">The included config file, or null for the root config file.</param>
-    /// <param name="Status"><c>validated</c>, <c>skipped</c> when the schema couldn't be retrieved, or <c>untrusted</c> when the domain of the schema, or of a schema it references, isn't trusted.</param>
-    /// <param name="Copy">The copy of the schema that was used: <c>downloaded</c>, <c>cached</c>, <c>installed</c>, or <c>local</c> for a schema file on the machine.</param>
-    /// <param name="Date">When the copy was last confirmed to match the published schema, or for an installed copy, when it was installed.</param>
-    /// <param name="Reason">Why the validation was skipped.</param>
-    internal sealed record SchemaCheck(string Path, string? Source, string Url, string Status, string? Copy, DateTimeOffset? Date, string? Reason);
-
-    /// <summary>
-    /// Validates parts of config files against their schemas, with the schema
-    /// domains that the config files trust, and records the outcomes. Because
-    /// config validate runs on demand, it checks cached schemas for updates first.
-    /// </summary>
-    private sealed class SchemaValidator(HttpClient httpClient, ILogger logger)
-    {
-        private readonly List<string> _trustedDomains = [];
-
-        public List<SchemaCheck> Checks { get; } = [];
-
-        public void TrustDomains(IEnumerable<string> domains) => _trustedDomains.AddRange(domains);
-
-        /// <param name="configFile">The file that references the schema, against which a relative schema path is resolved.</param>
-        public async Task<SchemaValidationResult> ValidateAsync(string json, string schemaUrl, string configFile, string path, string? source, CancellationToken cancellationToken)
-        {
-            schemaUrl = ProxyUtils.ResolveSchemaUrl(schemaUrl, configFile);
-            var result = await ProxyUtils.ValidateConfigurationAgainstSchemaAsync(
-                json, schemaUrl, httpClient, logger, checkSchemasForUpdates: true, SchemaNetworkPolicy.GetTrustedDomains(_trustedDomains), cancellationToken);
-            var (status, reason) = result.Status switch
-            {
-                SchemaValidationStatus.SchemaNotTrusted => ("untrusted", string.Join(", ", result.Errors)),
-                SchemaValidationStatus.SchemaUnavailable => ("skipped", string.Join(", ", result.Errors)),
-                _ => ("validated", (string?)null)
-            };
-            Checks.Add(new(path, source, SchemaNetworkPolicy.RemoveUserInfo(schemaUrl), status, result.Origin?.Source.ToString().ToLowerInvariant(), result.Origin?.Date, reason));
-            return result;
-        }
-    }
-
     private sealed record PluginEntry(
         int Index,
         JsonElement Element,
@@ -2045,7 +1876,7 @@ sealed partial class ConfigCommand : Command
         // like the config schema, the keys conflict even when configSection is empty
         public bool HasConflictingConfig => HasInlineConfig && HasConfigSectionKey;
 
-        public JsonElement InlineConfig { get; init; }
+        public JsonElement InlineConfig => HasInlineConfig && Element.TryGetPropertyIgnoreCase(PluginReference.InlineConfigKey, out var config) ? config : default;
 
         public bool HasObjectConfig => InlineConfig.ValueKind == JsonValueKind.Object;
 

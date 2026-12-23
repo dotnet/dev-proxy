@@ -23,15 +23,18 @@ Add a check config to the repository, so the agent (and you) can confirm that re
     {
       "name": "MockResponsePlugin",
       "enabled": true,
-      "config": {
-        "mocksFile": "mocks.json",
-        "blockUnmockedRequests": true
-      }
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
+      "configSection": "mockResponsePlugin"
     }
   ],
   "urlsToWatch": [
     "https://api.contoso.com/*"
   ],
+  "mockResponsePlugin": {
+    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/mockresponseplugin.schema.json",
+    "mocksFile": "mocks.json",
+    "blockUnmockedRequests": true
+  },
   "newVersionNotification": "none"
 }
 ```

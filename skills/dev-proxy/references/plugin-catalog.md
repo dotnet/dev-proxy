@@ -281,7 +281,7 @@ Generates a self-contained `mocks-<timestamp>/` folder in the current directory 
 | `subscriptionId` | — | Azure subscription ID |
 | `resourceGroupName` | — | Resource group name |
 | `serviceName` | — | API Center instance name |
-| `workspaceName` | `default` | API Center workspace |
+| `workspace` | `default` | API Center workspace |
 | `createApicEntryForNewApis` | `true` | Auto-register shadow APIs |
 
 Supports `@ENV_VAR` syntax.
@@ -293,7 +293,7 @@ Supports `@ENV_VAR` syntax.
 | `subscriptionId` | — | Azure subscription ID |
 | `resourceGroupName` | — | Resource group name |
 | `serviceName` | — | API Center instance name |
-| `workspaceName` | `default` | API Center workspace |
+| `workspace` | `default` | API Center workspace |
 
 Supports `@ENV_VAR` syntax.
 

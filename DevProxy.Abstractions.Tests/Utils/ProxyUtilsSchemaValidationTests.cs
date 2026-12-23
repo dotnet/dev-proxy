@@ -10,7 +10,7 @@ using Xunit;
 
 namespace DevProxy.Abstractions.Tests.Utils;
 
-// these tests share the parsed schemas, the schema cache and the trust policy
+// these tests share the parsed schemas
 [Collection("schema-state")]
 public sealed class ProxyUtilsSchemaValidationTests : IDisposable
 {
@@ -185,44 +185,6 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
     }
 
     [Fact]
-    public async Task ValidateJsonAgainstSchemaAsync_RemoteSchemaWithReference_ResolvesReferenceAgainstIdAndIgnoresExamples()
-    {
-        var referencedFile = $"{Guid.NewGuid()}.schema.json";
-        using var handler = new FakeHandler((request, _) => Ok(request.RequestUri!.AbsolutePath.EndsWith(referencedFile, StringComparison.Ordinal)
-            ? RequireNameSchema
-            : $$"""
-              {
-                "type": "object",
-                "properties": {
-                  "config": { "$id": "https://example.com/schemas/", "$ref": "{{referencedFile}}" },
-                  "default": { "type": "object" }
-                },
-                "examples": [ { "$ref": "example.json" } ]
-              }
-              """));
-
-        var (isValid, errors) = await ValidateAsync("""{ "config": { "other": 1 } }""", UniqueSchemaUrl("4.0.0"), handler);
-
-        Assert.False(isValid);
-        Assert.Contains(errors, e => e.Contains("name", StringComparison.Ordinal));
-        Assert.Equal(2, handler.CallCount);
-        Assert.Contains(new Uri($"https://example.com/schemas/{referencedFile}"), handler.RequestUris);
-    }
-
-    [Fact]
-    public async Task ValidateJsonAgainstSchemaAsync_RemoteSchemaWithMissingReferenceInExtensionKeyword_Validates()
-    {
-        using var handler = new FakeHandler((request, _) => request.RequestUri!.AbsolutePath.EndsWith("example.json", StringComparison.Ordinal)
-            ? Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound))
-            : Ok("""{ "type": "object", "required": ["name"], "x-editor": { "sample": { "$ref": "example.json" } } }"""));
-
-        var (isValid, errors) = await ValidateAsync(JsonWithoutName, UniqueSchemaUrl("4.0.0"), handler);
-
-        Assert.False(isValid);
-        Assert.Contains(errors, e => e.Contains("name", StringComparison.Ordinal));
-    }
-
-    [Fact]
     public async Task ValidateJsonAgainstSchemaAsync_LocalSchemaInvalid_ChecksPublishedReferences()
     {
         var referencedFile = $"{Guid.NewGuid()}.schema.json";
@@ -238,73 +200,6 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
 
         Assert.True(isValid);
         Assert.Contains(handler.RequestUris, uri => uri!.AbsolutePath.EndsWith(referencedFile, StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public async Task ValidateJsonAgainstSchemaAsync_RelativeSchemaUrl_ResolvesAgainstClientBaseAddress()
-    {
-        var schemaFile = $"{Guid.NewGuid()}.schema.json";
-        using var handler = new FakeHandler((request, _) => request.RequestUri!.AbsoluteUri == $"https://example.com/schemas/{schemaFile}"
-            ? Ok(RequireNameSchema)
-            : Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)));
-        using var httpClient = new HttpClient(handler, false) { BaseAddress = new("https://example.com/schemas/") };
-
-        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync(JsonWithoutName, schemaFile, httpClient, NullLogger.Instance, _schemasFolder, CurrentVersion, TimeSpan.FromSeconds(5), CancellationToken.None);
-
-        Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
-    }
-
-    [Fact]
-    public async Task ValidateJsonAgainstSchemaAsync_LocalSchemaReferencingEmbeddedResource_DoesNotLoadIt()
-    {
-        WriteLocalSchema("""
-            {
-              "type": "object",
-              "properties": { "config": { "$ref": "https://example.com/embedded.schema.json" } },
-              "$defs": { "embedded": { "$id": "https://example.com/embedded.schema.json", "type": "object", "required": ["name"] } }
-            }
-            """);
-        using var handler = new FakeHandler(_ => throw new HttpRequestException("offline"));
-
-        var (isValid, errors) = await ValidateAsync("""{ "config": { "other": 1 } }""", UniqueSchemaUrl(), handler);
-
-        Assert.False(isValid);
-        Assert.Contains(errors, e => e.Contains("name", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public async Task ValidateJsonAgainstSchemaAsync_LocalSchemaWithTooManyReferences_IsUnavailableLocally()
-    {
-        var properties = string.Join(", ", Enumerable.Range(0, ProxyUtils.MaxReferencedSchemas + 1).Select(i =>
-        {
-            var referencedFile = $"{Guid.NewGuid()}.schema.json";
-            File.WriteAllText(Path.Combine(_schemasFolder, referencedFile), RequireNameSchema);
-            return $$"""
-                "p{{i}}": { "$ref": "{{referencedFile}}" }
-                """;
-        }));
-        WriteLocalSchema($$"""{ "type": "object", "properties": { {{properties}} } }""");
-        using var handler = new FakeHandler(_ => throw new HttpRequestException("offline"));
-        using var httpClient = new HttpClient(handler, false);
-
-        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync("{}", UniqueSchemaUrl(), httpClient, NullLogger.Instance, _schemasFolder, CurrentVersion, TimeSpan.FromSeconds(5), CancellationToken.None);
-
-        Assert.Equal(SchemaValidationStatus.SchemaUnavailable, result.Status);
-    }
-
-    [Fact]
-    public async Task ValidateJsonAgainstSchemaAsync_RemoteSchemaLargerThanLimitWithoutLength_IsUnavailable()
-    {
-        using var handler = new FakeHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-        {
-            Content = new UnknownLengthContent(ProxyUtils.MaxSchemasLength + 1)
-        }));
-
-        using var httpClient = new HttpClient(handler, false);
-        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync("{}", UniqueSchemaUrl("4.0.0"), httpClient, NullLogger.Instance, _schemasFolder, CurrentVersion, TimeSpan.FromSeconds(5), CancellationToken.None);
-
-        Assert.Equal(SchemaValidationStatus.SchemaUnavailable, result.Status);
-        Assert.Contains(result.Errors, e => e.Contains($"larger than {ProxyUtils.MaxSchemasLength} characters", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -339,19 +234,6 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
 
     private static Task<HttpResponseMessage> Ok(string content) =>
         Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(content) });
-
-    // a valid schema without a Content-Length header, which must be read to find its length
-    private sealed class UnknownLengthContent(int length) : HttpContent
-    {
-        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
-            stream.WriteAsync(Encoding.UTF8.GetBytes($$"""{ "description": "{{new string('x', length)}}" }""")).AsTask();
-
-        protected override bool TryComputeLength(out long length)
-        {
-            length = 0;
-            return false;
-        }
-    }
 
     private sealed class FakeHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
     {

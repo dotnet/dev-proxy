@@ -23,7 +23,8 @@ Use `OpenAIMockResponsePlugin` to simulate OpenAI/Azure OpenAI completions and c
   "plugins": [
     {
       "name": "OpenAIMockResponsePlugin",
-      "enabled": true
+      "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
     }
   ],
   "urlsToWatch": [
@@ -69,15 +70,17 @@ Use `LanguageModelFailurePlugin` to test how an app handles common LLM failure m
     {
       "name": "LanguageModelFailurePlugin",
       "enabled": true,
-      "config": {
-        "failures": ["Hallucination", "PlausibleIncorrect"]
-      }
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
+      "configSection": "languageModelFailurePlugin"
     }
   ],
   "urlsToWatch": [
     "https://api.openai.com/*",
     "https://*.openai.azure.com/*"
-  ]
+  ],
+  "languageModelFailurePlugin": {
+    "failures": ["Hallucination", "PlausibleIncorrect"]
+  }
 }
 ```
 
@@ -126,18 +129,20 @@ Use `LanguageModelRateLimitingPlugin` to test token quota handling.
     {
       "name": "LanguageModelRateLimitingPlugin",
       "enabled": true,
-      "config": {
-        "promptTokenLimit": 5000,
-        "completionTokenLimit": 5000,
-        "resetTimeWindowSeconds": 60,
-        "whenLimitExceeded": "Throttle"
-      }
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
+      "configSection": "languageModelRateLimitingPlugin"
     }
   ],
   "urlsToWatch": [
     "https://api.openai.com/*",
     "https://*.openai.azure.com/*"
-  ]
+  ],
+  "languageModelRateLimitingPlugin": {
+    "promptTokenLimit": 5000,
+    "completionTokenLimit": 5000,
+    "resetTimeWindowSeconds": 60,
+    "whenLimitExceeded": "Throttle"
+  }
 }
 ```
 
@@ -192,21 +197,23 @@ Use `OpenAITelemetryPlugin` to send usage telemetry to OpenTelemetry-compatible 
     {
       "name": "OpenAITelemetryPlugin",
       "enabled": true,
-      "config": {
-        "application": "my-ai-app",
-        "environment": "development",
-        "exporterEndpoint": "http://localhost:4318",
-        "includeCosts": true,
-        "pricesFile": "prices.json",
-        "includePrompt": true,
-        "includeCompletion": true
-      }
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
+      "configSection": "openAITelemetryPlugin"
     }
   ],
   "urlsToWatch": [
     "https://api.openai.com/*",
     "https://*.openai.azure.com/*"
-  ]
+  ],
+  "openAITelemetryPlugin": {
+    "application": "my-ai-app",
+    "environment": "development",
+    "exporterEndpoint": "http://localhost:4318",
+    "includeCosts": true,
+    "pricesFile": "prices.json",
+    "includePrompt": true,
+    "includeCompletion": true
+  }
 }
 ```
 
@@ -261,7 +268,8 @@ Use `OpenAIUsageDebuggingPlugin` for offline analysis. No configuration needed.
   "plugins": [
     {
       "name": "OpenAIUsageDebuggingPlugin",
-      "enabled": true
+      "enabled": true,
+      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
     }
   ]
 }
@@ -289,13 +297,16 @@ See the mocking reference (`references/mock-api-responses.md`) for STDIO mock fi
 {
   "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
-    { "name": "LanguageModelFailurePlugin", "enabled": true, "config": { "failures": ["Hallucination", "FailureFollowInstructions"] } },
-    { "name": "LanguageModelRateLimitingPlugin", "enabled": true, "config": { "promptTokenLimit": 10000, "completionTokenLimit": 5000, "resetTimeWindowSeconds": 60, "whenLimitExceeded": "Throttle" } },
-    { "name": "OpenAITelemetryPlugin", "enabled": true, "config": { "application": "my-ai-app", "environment": "test", "includeCosts": true, "pricesFile": "prices.json" } },
-    { "name": "OpenAIUsageDebuggingPlugin", "enabled": true }
+    { "name": "LanguageModelFailurePlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "languageModelFailurePlugin" },
+    { "name": "LanguageModelRateLimitingPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "languageModelRateLimitingPlugin" },
+    { "name": "OpenAITelemetryPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "openAITelemetryPlugin" },
+    { "name": "OpenAIUsageDebuggingPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" }
   ],
   "urlsToWatch": ["https://api.openai.com/*", "https://*.openai.azure.com/*"],
-  "rate": 50
+  "rate": 50,
+  "languageModelFailurePlugin": { "failures": ["Hallucination", "FailureFollowInstructions"] },
+  "languageModelRateLimitingPlugin": { "promptTokenLimit": 10000, "completionTokenLimit": 5000, "resetTimeWindowSeconds": 60, "whenLimitExceeded": "Throttle" },
+  "openAITelemetryPlugin": { "application": "my-ai-app", "environment": "test", "includeCosts": true, "pricesFile": "prices.json" }
 }
 ```
 
@@ -307,8 +318,8 @@ This config: randomly injects LLM failures (50% of requests), enforces token lim
 {
   "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
-    { "name": "OpenAIMockResponsePlugin", "enabled": true },
-    { "name": "OpenAIUsageDebuggingPlugin", "enabled": true }
+    { "name": "OpenAIMockResponsePlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" },
+    { "name": "OpenAIUsageDebuggingPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" }
   ],
   "urlsToWatch": ["https://api.openai.com/*", "https://*.openai.azure.com/*"],
   "languageModel": { "enabled": true, "model": "llama3.2", "url": "http://localhost:11434/v1/", "cacheResponses": true }
@@ -321,9 +332,11 @@ This config: randomly injects LLM failures (50% of requests), enforces token lim
 {
   "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
-    { "name": "LatencyPlugin", "enabled": true, "config": { "minMs": 200, "maxMs": 1000 } },
-    { "name": "MockStdioResponsePlugin", "enabled": true, "config": { "mocksFile": "mcp-mocks.json", "blockUnmockedRequests": true } }
-  ]
+    { "name": "LatencyPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "latencyPlugin" },
+    { "name": "MockStdioResponsePlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "mockStdioResponsePlugin" }
+  ],
+  "mockStdioResponsePlugin": { "mocksFile": "mcp-mocks.json", "blockUnmockedRequests": true },
+  "latencyPlugin": { "minMs": 200, "maxMs": 1000 }
 }
 ```
 
