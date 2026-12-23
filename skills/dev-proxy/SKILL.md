@@ -39,8 +39,10 @@ To verify, run the command that exercises the code, such as the test suite, thro
    devproxy run -c .devproxy/devproxyrc.json -- npm test
    ```
 
-   `devproxy run` starts its own Dev Proxy instance on free ports, without registering it as the system proxy or trusting its certificate, sets the proxy and certificate variables only for the command, and stops Dev Proxy when the command exits. With earlier versions, use the script in [Dev Proxy Versions Before v4.2.0](references/agent-environments.md#dev-proxy-versions-before-v420).
-4. Read the verdict in the run summary that Dev Proxy prints to stderr, and its exit code:
+   `devproxy run` starts its own Dev Proxy instance on free ports, without registering it as the system proxy or trusting its certificate, sets the proxy and certificate variables only for the command, and stops Dev Proxy when the command exits.
+
+   With v4.1, adapt the script in [Dev Proxy Versions Before v4.2.0](references/agent-environments.md#dev-proxy-versions-before-v420). Point `-c` at `.devproxy/devproxyrc.json` from step 2, replace the sample `curl | grep` pipeline with the application's test command, and use the proxy and certificate variables that its HTTP client honors. Assert that the app received the expected mocked responses or faults. The sample `curl` only checks the setup, and the fallback script doesn't produce a `devproxy run` verdict.
+4. If you used `devproxy run`, read the verdict in the run summary that Dev Proxy prints to stderr, and its exit code:
    - `passed` (exit code `0`): Dev Proxy checked how the app behaved, for example that it waited for `Retry-After`, and every check passed.
    - `violations` (exit code `3`): the app broke the API's rules. The summary lists each violation with an example URL. Fix the app, not the config.
    - `no-traffic` (exit code `4`): no request reached Dev Proxy, so nothing was tested. Check `urlsToWatch` and that the app's HTTP client uses the proxy variables (see [`devproxy run`](references/ci-cd-integration.md#run-a-command-through-dev-proxy-devproxy-run)).
