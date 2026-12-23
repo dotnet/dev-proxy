@@ -840,6 +840,27 @@ public sealed class RunRecorderTests
     }
 
     [Fact]
+    public void PluginOrderLint_ReportingPluginWithoutReporter_Warns()
+    {
+        var warning = Assert.Single(PluginOrderLint.GetWarnings(
+        [
+            new(0, "ExecutionSummaryPlugin", typeof(ExecutionSummaryPlugin)),
+            new(2, "LatencyPlugin", null)
+        ]));
+
+        Assert.Equal(0, warning.Index);
+        Assert.StartsWith("ExecutionSummaryPlugin produces a report, but no reporter comes after it", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PluginOrderLint_IncludedReportingPluginWithRootReporter_DoesNotWarn() =>
+        Assert.Empty(PluginOrderLint.GetWarnings(
+        [
+            new(0, "ExecutionSummaryPlugin", typeof(ExecutionSummaryPlugin), ConfigFile: "/configs/a/devproxyrc.json"),
+            new(0, "MarkdownReporter", typeof(MarkdownReporter))
+        ]));
+
+    [Fact]
     public void PluginOrderLint_IncludedReporterBeforeRootReportingPlugin_WarnsForTheIncludedFile()
     {
         var logger = new CapturingLogger();
@@ -874,6 +895,9 @@ public sealed class RunRecorderTests
             new(2, "GenericRandomErrorPlugin", null)
         ]));
 
+    // Keeps OpenApiValidationPlugin's report from being reported as unwritten
+    private static readonly PluginOrderLint.PluginInfo Reporter = new(2, "JsonReporter", typeof(JsonReporter));
+
     private static IConfiguration ValidationConfig(string onInvalidRequest) =>
         new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -892,7 +916,8 @@ public sealed class RunRecorderTests
         var warning = Assert.Single(PluginOrderLint.GetWarnings(
         [
             new(0, mockPlugin, null),
-            new(1, "OpenApiValidationPlugin", typeof(OpenApiValidationPlugin), ValidationConfig("Reject"))
+            new(1, "OpenApiValidationPlugin", typeof(OpenApiValidationPlugin), ValidationConfig("Reject")),
+            Reporter
         ]));
 
         Assert.Equal(1, warning.Index);
@@ -907,7 +932,7 @@ public sealed class RunRecorderTests
         PluginOrderLint.PluginInfo mock = new(mockFirst ? 0 : 1, "MockResponsePlugin", null);
         PluginOrderLint.PluginInfo validation = new(mockFirst ? 1 : 0, "OpenApiValidationPlugin", typeof(OpenApiValidationPlugin), ValidationConfig(onInvalidRequest));
 
-        Assert.Empty(PluginOrderLint.GetWarnings(mockFirst ? [mock, validation] : [validation, mock]));
+        Assert.Empty(PluginOrderLint.GetWarnings(mockFirst ? [mock, validation, Reporter] : [validation, mock, Reporter]));
     }
 
     [Fact]

@@ -50,7 +50,7 @@ public sealed class ProxyStateControllerTests
     }
 
     private static ProxyStateController CreateController(OutputFormat output, RecordingLogger<ProxyStateController> logger) =>
-        new(new FakeProxyState(), Array.Empty<IPlugin>(), new FakeHostApplicationLifetime(),
+        new(new FakeProxyState(), Array.Empty<IPlugin>(), new FakeHostApplicationLifetime(), new RunRecorder(),
             new FakeProxyConfiguration { Output = output }, logger);
 
     private static async Task<string> CaptureStderrAsync(Func<Task> action)
