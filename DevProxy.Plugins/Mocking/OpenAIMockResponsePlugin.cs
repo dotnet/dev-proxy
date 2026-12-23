@@ -172,14 +172,17 @@ public sealed class OpenAIMockResponsePlugin(
 
     private void SendMockResponse<TResponse>(OpenAIResponse response, string localLmUrl, ProxyRequestArgs e) where TResponse : OpenAIResponse
     {
+        var headers = new List<IHttpHeader>
+        {
+            new HttpHeader("content-type", "application/json")
+        };
+        ProxyUtils.AddCorsHeaders(e.ProxySession.Request.Headers, headers);
+
         e.ProxySession.Respond(
             // we need this cast or else the JsonSerializer drops derived properties
             JsonSerializer.Serialize((TResponse)response, ProxyUtils.JsonSerializerOptions),
             HttpStatusCode.OK,
-            [
-                new HttpHeader("content-type", "application/json"),
-                new HttpHeader("access-control-allow-origin", "*")
-            ]
+            headers
         );
         e.ResponseState.HasBeenSet = true;
         Logger.LogRequest($"200 {localLmUrl}", MessageType.Mocked, new LoggingContext(e.ProxySession));

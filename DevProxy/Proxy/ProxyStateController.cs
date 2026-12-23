@@ -12,6 +12,7 @@ sealed class ProxyStateController(
     IProxyState proxyState,
     IEnumerable<IPlugin> plugins,
     IHostApplicationLifetime hostApplicationLifetime,
+    RunRecorder runRecorder,
     IProxyConfiguration proxyConfiguration,
     ILogger<ProxyStateController> logger) : IProxyStateController
 {
@@ -33,6 +34,7 @@ sealed class ProxyStateController(
         }
 
         ProxyState.IsRecording = true;
+        runRecorder.MarkRecordingStarted();
         PrintRecordingIndicator(ProxyState.IsRecording);
     }
 

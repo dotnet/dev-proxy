@@ -643,9 +643,12 @@ public sealed class BehaviorPluginsIntegrationTests
         }
     }
 
-    [Fact]
-    public async Task RateLimiting_CustomResponseFileMissing_PassesThroughWithoutFault()
+    [Theory]
+    [InlineData("Custom", HttpStatusCode.OK, 0)]
+    [InlineData("Throttle", HttpStatusCode.TooManyRequests, 1)]
+    public async Task RateLimiting_LimitExceeded_RecordsFaultOnlyWhenRequestIsAnswered(string whenLimitExceeded, HttpStatusCode expectedStatus, long expectedFaults)
     {
+        // Without a custom response file, the request passes through
         await using var origin = await FakeOrigin.StartAsync();
         var dir = Directory.CreateTempSubdirectory("devproxy-ratelimit-");
         try
@@ -657,25 +660,33 @@ public sealed class BehaviorPluginsIntegrationTests
             var runRecorder = new RunRecorder();
             var plugin = new RateLimitingPlugin(
                 SharedHttpClient,
-                NullLogger<RateLimitingPlugin>.Instance,
+                new RunRecorderTestLogger<RateLimitingPlugin>(runRecorder),
                 KestrelProxyHarness.BuildUrlsToWatch(origin.Host),
                 proxyConfig,
-                PluginConfig.FromJson("""
-                    { "rateLimit": 2, "costPerRequest": 2, "resetTimeWindowSeconds": 300, "whenLimitExceeded": "Custom" }
-                    """),
-                runRecorder);
+                PluginConfig.FromJson($$"""
+                    { "rateLimit": 2, "costPerRequest": 2, "resetTimeWindowSeconds": 300, "whenLimitExceeded": "{{whenLimitExceeded}}" }
+                    """));
 
             using var host = new PluginTestHost(proxyConfig);
             await plugin.InitializeAsync(host.CreateInitArgs(), CancellationToken.None);
 
-            await using var proxy = await KestrelProxyHarness.StartAsync(origin.Host, [plugin]);
-            using var client = proxy.CreateHttpClient();
+            HttpStatusCode secondStatus;
+            await using (var proxy = await KestrelProxyHarness.StartAsync(origin.Host, [plugin], runRecorder: runRecorder))
+            {
+                using var client = proxy.CreateHttpClient();
+                using var first = await client.GetAsync(new Uri($"http://{origin.Host}/get"));
+                using var second = await client.GetAsync(new Uri($"http://{origin.Host}/get"));
+                secondStatus = second.StatusCode;
+            }
 
-            using var first = await client.GetAsync(new Uri($"http://{origin.Host}/get"));
-            using var second = await client.GetAsync(new Uri($"http://{origin.Host}/get"));
-
-            Assert.Equal(HttpStatusCode.OK, second.StatusCode);
-            Assert.Equal(0, runRecorder.GetSummary().Faults);
+            // Stopping the proxy waits until it finished the exchanges
+            Assert.Equal(expectedStatus, secondStatus);
+            var summary = runRecorder.GetSummary();
+            Assert.Equal(expectedFaults, summary.Faults);
+            if (expectedFaults > 0)
+            {
+                Assert.Equal("rate limit exceeded", Assert.Single(summary.Findings).Finding);
+            }
         }
         finally
         {

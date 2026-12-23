@@ -193,6 +193,7 @@ static class PluginServiceExtensions
         }
 
         _ = services.AddSingleton<ISet<UrlToWatch>>(GetGloballyWatchedUrls(pluginSources));
+        _ = services.AddSingleton<PluginInitializer>();
 
         // Register IStdioPlugin instances - plugins that implement IStdioPlugin can participate
         // in both HTTP proxy and stdio proxy scenarios
@@ -262,7 +263,6 @@ static class PluginServiceExtensions
                 var plugin = (IPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, GetPluginArguments(sp, pluginType, includedConfigFile, urlsToWatch)) ??
                     throw new InvalidOperationException($"Failed to create instance of plugin type {pluginType}");
                 AssignReportKey(plugin, reportKey);
-                InitializePlugin(plugin, sp);
                 return plugin;
             });
             logger.LogDebug("Registered plugin {PluginName}.", pluginRef.Name);
@@ -277,7 +277,6 @@ static class PluginServiceExtensions
             var plugin = (IPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, GetPluginArguments(sp, pluginType, includedConfigFile, configSection, urlsToWatch)) ??
                 throw new InvalidOperationException($"Failed to create instance of plugin type {pluginType}");
             AssignReportKey(plugin, reportKey);
-            InitializePlugin(plugin, sp);
             return plugin;
         });
         logger.LogDebug("Registered plugin {PluginName}.", pluginRef.Name);
@@ -341,32 +340,6 @@ static class PluginServiceExtensions
         }
 
         return [.. arguments, new IncludedProxyConfiguration(serviceProvider.GetRequiredService<IProxyConfiguration>(), includedConfigFile)];
-    }
-
-    private static void InitializePlugin(IPlugin plugin, IServiceProvider serviceProvider)
-    {
-        try
-        {
-            // we don't have a cancellation token right now, because this
-            // stage is synchronous, but if the implementation changes
-            // in the future then we won't need to change the interface
-#pragma warning disable VSTHRD002
-            plugin.InitializeAsync(new() { ServiceProvider = serviceProvider, IsProxyCommand = DevProxyCommand.IsProxyCommand }, CancellationToken.None).Wait();
-#pragma warning restore VSTHRD002
-        }
-        catch (Exception ex)
-        {
-            var docsLink = DocsLinks.ForPlugin(plugin.GetType());
-            if (docsLink is not null)
-            {
-                var message = (ex is AggregateException { InnerException: { } inner } ? inner.Message : ex.Message).TrimEnd('.');
-                // Resolve the logger from the live provider; the one used during
-                // registration belongs to a provider that's already disposed.
-                var logger = serviceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("Plugins");
-                logger.LogError("Failed to initialize plugin {PluginName}: {ErrorMessage}. Docs: {DocsUrl}", plugin.Name, message, docsLink);
-            }
-            throw;
-        }
     }
 
     internal static PluginLoadContext GetPluginLoadContext(string pluginLocation)
