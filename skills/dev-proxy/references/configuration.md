@@ -221,6 +221,8 @@ With `--output json`, the summary is a JSONL record:
 
 `proxyFailures` lists client TLS handshake failures for intercepted hosts, and upstream DNS and connection failures for requests that match `urlsToWatch`. It reports a `count` per `host` and `diagnostic` for the first 100 distinct groups. Dev Proxy logs the first occurrence of each retained group and keeps exception details at debug level. `additionalProxyFailures` counts occurrences outside these groups. Connection failures can help explain `no-traffic`, but don't change the verdict or exit code.
 
+Some clients, such as curl with OpenSSL, finish the TLS handshake and only then reject the Dev Proxy certificate and close the connection. Dev Proxy doesn't see a handshake failure, so it doesn't log a diagnostic or report it in `proxyFailures`. If a client reports a certificate error, or `no-traffic` doesn't explain why requests are missing, check that the client trusts the Dev Proxy root certificate: run `devproxy cert ensure`, or on Linux follow the steps in [First Run Setup](installation.md#first-run-setup).
+
 `devproxy stop` includes the summary of each instance it stops in its output and exits with the summary's exit code. `GET /proxy/summary` returns the summary while Dev Proxy runs.
 
 Put `RetryAfterPlugin` first in the plugins list. It checks for early retries when a request arrives, so a plugin before it, such as `LatencyPlugin`, can delay a request that the client then cancels, or fail it, before `RetryAfterPlugin` sees it. The early retry goes unnoticed and the verdict can report a false pass.
