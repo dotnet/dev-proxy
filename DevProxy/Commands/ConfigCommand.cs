@@ -1552,7 +1552,7 @@ sealed partial class ConfigCommand : Command
                 continue;
             }
 
-            // an object or array binds as missing, which would load the built-in plugins
+            // null, an object or an array binds as missing, which would load the built-in plugins
             if (entry.InvalidPluginPathKind is { } pluginPathKind)
             {
                 errors.Add(new($"plugins[{i}].pluginPath", $"Expected a string but got {pluginPathKind}"));
@@ -2052,7 +2052,7 @@ sealed partial class ConfigCommand : Command
         public JsonValueKind? InvalidPluginPathKind =>
             Element.ValueKind == JsonValueKind.Object &&
             Element.TryGetPropertyIgnoreCase("pluginPath", out var pluginPath) &&
-            pluginPath.ValueKind is not (JsonValueKind.String or JsonValueKind.Null)
+            pluginPath.ValueKind != JsonValueKind.String
                 ? pluginPath.ValueKind
                 : null;
 

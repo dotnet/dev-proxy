@@ -296,16 +296,18 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ReportsPluginPathThatIsNotAString(bool withSchema)
+    [InlineData(false, "{}", "Object")]
+    [InlineData(true, "{}", "Object")]
+    [InlineData(false, "null", "Null")]
+    [InlineData(true, "null", "Null")]
+    public async Task ReportsPluginPathThatIsNotAString(bool withSchema, string pluginPath, string kind)
     {
         var schemaUrl = $"https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v{ProxyUtils.NormalizeVersion(ProxyUtils.ProductVersion)}/rc.schema.json";
         var result = await ValidateAsync($$"""
             {
               {{(withSchema ? $"\"$schema\": \"{schemaUrl}\"," : "")}}
               "plugins": [
-                { "name": "LatencyPlugin", "pluginPath": {} }
+                { "name": "LatencyPlugin", "pluginPath": {{pluginPath}} }
               ],
               "urlsToWatch": ["https://api.example.com/*"]
             }
@@ -314,7 +316,7 @@ public sealed class ConfigValidateTests : IDisposable
         // reported once, not also by the config schema
         var error = Assert.Single(GetMessages(result, "errors"), e => e.Path == "plugins[0].pluginPath" || e.Message.Contains("pluginPath", StringComparison.Ordinal));
         Assert.Equal("plugins[0].pluginPath", error.Path);
-        Assert.Equal("Expected a string but got Object", error.Message);
+        Assert.Equal($"Expected a string but got {kind}", error.Message);
     }
 
     [Fact]

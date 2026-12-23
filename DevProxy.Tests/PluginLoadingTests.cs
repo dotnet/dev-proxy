@@ -290,6 +290,7 @@ namespace DevProxy.Tests
         [Theory]
         [InlineData("{}")]
         [InlineData("[]")]
+        [InlineData("null")]
         [InlineData("""{ "path": "plugins.dll" }""")]
         public void AddPlugins_PluginPathThatIsNotAString_DoesNotRegisterPlugin(string pluginPath)
         {
