@@ -2,12 +2,10 @@
   "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
     {
-      "name": "GraphSelectGuidancePlugin",
-      "enabled": true
+      "name": "GraphSelectGuidancePlugin"
     },
     {
       "name": "GraphBetaSupportGuidancePlugin",
-      "enabled": true,
       "urlsToWatch": [
         "https://graph.microsoft.com/beta/*",
         "https://graph.microsoft.us/beta/*",
@@ -17,7 +15,6 @@
     },
     {
       "name": "GraphConnectorGuidancePlugin",
-      "enabled": true,
       "urlsToWatch": [
         "https://graph.microsoft.com/*/external/connections/*/schema",
         "https://graph.microsoft.us/*/external/connections/*/schema",
@@ -26,24 +23,19 @@
       ]
     },
     {
-      "name": "GraphSdkGuidancePlugin",
-      "enabled": true
+      "name": "GraphSdkGuidancePlugin"
     },
     {
-      "name": "ODataPagingGuidancePlugin",
-      "enabled": true
+      "name": "ODataPagingGuidancePlugin"
     },
     {
-      "name": "GraphClientRequestIdGuidancePlugin",
-      "enabled": true
+      "name": "GraphClientRequestIdGuidancePlugin"
     },
     {
-      "name": "GraphMissingPermissionsGuidancePlugin",
-      "enabled": true
+      "name": "GraphMissingPermissionsGuidancePlugin"
     },
     {
       "name": "GraphRandomErrorPlugin",
-      "enabled": true,
       "config": {
         "allowedErrors": [
           429,
@@ -58,14 +50,12 @@
     },
     {
       "name": "ExecutionSummaryPlugin",
-      "enabled": true,
       "config": {
         "groupBy": "url"
       }
     },
     {
-      "name": "MarkdownReporter",
-      "enabled": true
+      "name": "MarkdownReporter"
     }
   ],
   "urlsToWatch": [

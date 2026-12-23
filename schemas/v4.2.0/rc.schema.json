@@ -168,7 +168,8 @@
           },
           "enabled": {
             "type": "boolean",
-            "description": "Whether the plugin is enabled."
+            "description": "Whether the plugin is enabled.",
+            "default": true
           },
           "pluginPath": {
             "type": "string",

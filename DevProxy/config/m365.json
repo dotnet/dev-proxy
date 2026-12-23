@@ -17,12 +17,10 @@
       }
     },
     {
-      "name": "RetryAfterPlugin",
-      "enabled": true
+      "name": "RetryAfterPlugin"
     },
     {
       "name": "GraphSelectGuidancePlugin",
-      "enabled": true,
       "urlsToWatch": [
         "https://graph.microsoft.com/v1.0/*",
         "https://graph.microsoft.com/beta/*",
@@ -36,7 +34,6 @@
     },
     {
       "name": "ODSPSearchGuidancePlugin",
-      "enabled": true,
       "urlsToWatch": [
         "https://graph.microsoft.com/v1.0/*",
         "https://graph.microsoft.com/beta/*",
@@ -50,7 +47,6 @@
     },
     {
       "name": "GraphBetaSupportGuidancePlugin",
-      "enabled": true,
       "urlsToWatch": [
         "https://graph.microsoft.com/beta/*",
         "https://graph.microsoft.us/beta/*",
@@ -60,7 +56,6 @@
     },
     {
       "name": "GraphConnectorGuidancePlugin",
-      "enabled": true,
       "urlsToWatch": [
         "https://graph.microsoft.com/*/external/connections/*/schema",
         "https://graph.microsoft.us/*/external/connections/*/schema",
@@ -70,7 +65,6 @@
     },
     {
       "name": "GraphSdkGuidancePlugin",
-      "enabled": true,
       "urlsToWatch": [
         "https://graph.microsoft.com/v1.0/*",
         "https://graph.microsoft.com/beta/*",
@@ -83,12 +77,10 @@
       ]
     },
     {
-      "name": "ODataPagingGuidancePlugin",
-      "enabled": true
+      "name": "ODataPagingGuidancePlugin"
     },
     {
       "name": "GraphClientRequestIdGuidancePlugin",
-      "enabled": true,
       "urlsToWatch": [
         "https://graph.microsoft.com/v1.0/*",
         "https://graph.microsoft.com/beta/*",
@@ -102,7 +94,6 @@
     },
     {
       "name": "GraphMissingPermissionsGuidancePlugin",
-      "enabled": true,
       "urlsToWatch": [
         "https://graph.microsoft.com/v1.0/*",
         "https://graph.microsoft.com/beta/*",
@@ -116,7 +107,6 @@
     },
     {
       "name": "CachingGuidancePlugin",
-      "enabled": true,
       "config": {
         "cacheThresholdSeconds": 5
       }
@@ -137,12 +127,10 @@
     },
     {
       "name": "GraphMockResponsePlugin",
-      "enabled": true,
       "configSection": "mocksPlugin"
     },
     {
       "name": "GraphRandomErrorPlugin",
-      "enabled": true,
       "config": {
         "allowedErrors": [
           429,
@@ -164,7 +152,6 @@
     },
     {
       "name": "GraphMinimalPermissionsPlugin",
-      "enabled": true,
       "config": {
         "type": "delegated"
       }
@@ -178,8 +165,7 @@
       "enabled": false
     },
     {
-      "name": "MarkdownReporter",
-      "enabled": true
+      "name": "MarkdownReporter"
     }
   ],
   "urlsToWatch": [

@@ -2,12 +2,10 @@
   "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
     {
-      "name": "RetryAfterPlugin",
-      "enabled": true
+      "name": "RetryAfterPlugin"
     },
     {
       "name": "GenericRandomErrorPlugin",
-      "enabled": true,
       "config": {
         "errorsFile": "devproxy-errors.json",
         "rate": 50

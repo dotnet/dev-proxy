@@ -4,10 +4,8 @@
 
 plugins:
   - name: RetryAfterPlugin
-    enabled: true
 
   - name: GenericRandomErrorPlugin
-    enabled: true
     config:
       errorsFile: devproxy-errors.yaml
       rate: 50
