@@ -3,6 +3,7 @@
 // See the LICENSE file in the project root for more information.
 
 using Microsoft.Extensions.Logging;
+using System.Net;
 using System.Net.Http.Headers;
 
 namespace DevProxy.Abstractions.Utils;
@@ -42,7 +43,8 @@ internal static class SchemaDownloadPolicy
     // same as the default of HttpClientHandler.MaxAutomaticRedirections
     internal const int MaxRedirects = 50;
 
-    private static readonly Lazy<HttpClient> _httpClient = new(CreateHttpClient);
+    private static readonly Lock _httpClientLock = new();
+    private static HttpClient? _httpClient;
 
     /// <summary>
     /// The user settings file with the trusted URL prefixes, which tests
@@ -64,10 +66,38 @@ internal static class SchemaDownloadPolicy
     internal static bool UseCallerHttpClient { get; set; }
 
     /// <summary>
+    /// Creates the proxy for schema downloads, or returns null for the default
+    /// proxy. It's called when the HTTP client is created, so that it reads the
+    /// proxy settings when they're needed. Setting it creates a new HTTP client
+    /// for later downloads.
+    /// </summary>
+    internal static Func<IWebProxy?>? ProxyFactory
+    {
+        get;
+        set
+        {
+            lock (_httpClientLock)
+            {
+                field = value;
+                _httpClient = null;
+            }
+        }
+    }
+
+    /// <summary>
     /// The HTTP client for schema downloads. It doesn't follow redirects, so
     /// that each redirect can be checked before it's followed.
     /// </summary>
-    internal static HttpClient HttpClient => _httpClient.Value;
+    internal static HttpClient HttpClient
+    {
+        get
+        {
+            lock (_httpClientLock)
+            {
+                return _httpClient ??= CreateHttpClient(ProxyFactory?.Invoke());
+            }
+        }
+    }
 
     internal static IReadOnlyCollection<string> GetTrustedUrlPrefixes(ILogger logger) =>
         [DevProxySchemasUrlPrefix, .. UserSettings.Load(SettingsFilePath, logger).TrustedSchemaDomains, .. AdditionalTrustedUrlPrefixes];
@@ -77,7 +107,7 @@ internal static class SchemaDownloadPolicy
     {
         if (!IsTrusted(uri, trustedUrlPrefixes))
         {
-            throw new SchemaNotTrustedException($"Schema URL {RemoveUserInfo(uri)} isn't trusted, so Dev Proxy didn't download it. To trust it, add a URL prefix that it starts with, like {GetSuggestedPrefix(uri)}, to {UserSettings.TrustedSchemaDomainsKey} in {SettingsFilePath}");
+            throw new SchemaNotTrustedException($"Schema URL {RemoveUserInfo(uri)} isn't trusted, so Dev Proxy didn't download it. To trust it, add a URL prefix that it starts with, like {GetSuggestedPrefix(uri)}, to {UserSettings.TrustedSchemaDomainsSettingName} in {SettingsFilePath}");
         }
     }
 
@@ -120,7 +150,7 @@ internal static class SchemaDownloadPolicy
             ? uri.ToString()
             : new UriBuilder(uri) { UserName = string.Empty, Password = string.Empty }.Uri.ToString();
 
-    private static HttpClient CreateHttpClient()
+    private static HttpClient CreateHttpClient(IWebProxy? proxy)
     {
 #pragma warning disable CA2000 // the handler is owned by the returned HttpClient
         var handler = new SocketsHttpHandler
@@ -128,6 +158,10 @@ internal static class SchemaDownloadPolicy
             AllowAutoRedirect = false,
             UseCookies = false
         };
+        if (proxy is not null)
+        {
+            handler.Proxy = proxy;
+        }
         var client = new HttpClient(handler, disposeHandler: true);
 #pragma warning restore CA2000
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("dev-proxy", ProxyUtils.ProductVersion));

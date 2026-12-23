@@ -364,6 +364,8 @@ static async Task<(int ExitCode, ProxyReloadState? ReloadState)> RunProxyAsync(s
 {
     // Keep overrides through host shutdown, but restore inherited values before a hot reload.
     using var environment = new ProcessEnvironment();
+    // like the HTTP clients of the application, keep schema downloads off a retained system proxy registration
+    SchemaDownloadPolicy.ProxyFactory = () => new RetainedSystemProxyBypass(HttpClient.DefaultProxy, systemProxySession);
     var app = BuildApplication(options, environment, proxyEnvironment, systemProxySession, runRecorder: runRecorder, hotReloadPorts: hotReloadPorts);
     // Dev Proxy doesn't accept new requests once the host starts stopping,
     // so it can't verify expectations after that

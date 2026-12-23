@@ -733,7 +733,8 @@ public static class ProxyUtils
         {
             SchemaDownloadPolicy.EnsureTrusted(uri, trustedUrlPrefixes);
             logger.LogDebug("Downloading schema from {SchemaUrl}", uri);
-            using var response = await httpClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            // reads the body too, so that the client's timeout covers the whole download
+            using var response = await httpClient.GetAsync(uri, cancellationToken);
             if (response.StatusCode is (HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect) &&
                 response.Headers.Location is { } location)
             {

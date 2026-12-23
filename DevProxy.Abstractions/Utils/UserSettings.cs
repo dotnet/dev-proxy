@@ -16,7 +16,7 @@ namespace DevProxy.Abstractions.Utils;
 internal sealed class UserSettings
 {
     internal const string FileName = "settings.json";
-    internal const string TrustedSchemaDomainsKey = "trustedSchemaDomains";
+    internal const string TrustedSchemaDomainsSettingName = "trustedSchemaDomains";
 
     private static readonly Lock _cacheLock = new();
     private static (string Path, DateTime LastWriteTimeUtc, long Length, UserSettings Settings)? _cache;
@@ -77,19 +77,19 @@ internal sealed class UserSettings
             List<string> trustedSchemaDomains = [];
             foreach (var property in document.RootElement.EnumerateObject())
             {
-                if (!string.Equals(property.Name, TrustedSchemaDomainsKey, StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(property.Name, TrustedSchemaDomainsSettingName, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
                 if (property.Value.ValueKind != JsonValueKind.Array)
                 {
-                    return Invalid(path, $"{TrustedSchemaDomainsKey} must be an array of URL prefixes", logger);
+                    return Invalid(path, $"{TrustedSchemaDomainsSettingName} must be an array of URL prefixes", logger);
                 }
                 foreach (var item in property.Value.EnumerateArray())
                 {
                     if (item.ValueKind != JsonValueKind.String || !IsValidUrlPrefix(item.GetString()))
                     {
-                        return Invalid(path, $"{TrustedSchemaDomainsKey} must contain absolute https:// URL prefixes without credentials, query or fragment, like https://contoso.com/schemas/. Invalid value: {item.GetRawText()}", logger);
+                        return Invalid(path, $"{TrustedSchemaDomainsSettingName} must contain absolute https:// URL prefixes without credentials, query or fragment, like https://contoso.com/schemas/. Invalid value: {item.GetRawText()}", logger);
                     }
                     trustedSchemaDomains.Add(item.GetString()!);
                 }

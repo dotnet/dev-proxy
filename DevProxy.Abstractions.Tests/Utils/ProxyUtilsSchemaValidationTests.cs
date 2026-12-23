@@ -228,7 +228,7 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
 
         Assert.Equal(SchemaValidationStatus.SchemaUnavailable, result.Status);
         Assert.Equal(0, handler.CallCount);
-        Assert.Contains(result.Errors, e => e.Contains(schemaUrl, StringComparison.Ordinal) && e.Contains(UserSettings.TrustedSchemaDomainsKey, StringComparison.Ordinal));
+        Assert.Contains(result.Errors, e => e.Contains(schemaUrl, StringComparison.Ordinal) && e.Contains(UserSettings.TrustedSchemaDomainsSettingName, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -283,6 +283,17 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
         Assert.Equal(expectFollowed ? 2 : 1, handler.CallCount);
     }
 
+    [Fact]
+    public async Task ValidateJsonAgainstSchemaAsync_ResponseBodyStalls_TimesOut()
+    {
+        using var handler = new FakeHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new StalledStream()) }));
+        using var httpClient = new HttpClient(handler, false) { Timeout = TimeSpan.FromMilliseconds(200) };
+
+        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync(JsonWithoutName, UniqueSchemaUrl("4.0.0"), httpClient, NullLogger.Instance, _schemasFolder, CurrentVersion, TimeSpan.FromSeconds(5), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(SchemaValidationStatus.SchemaUnavailable, result.Status);
+    }
+
     [Theory]
     [InlineData("${MIN_DELAY}", true)]
     [InlineData("${env:MIN_DELAY}", true)]
@@ -320,6 +331,18 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
 
     private static Task<HttpResponseMessage> Ok(string content) =>
         Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(content) });
+
+    private sealed class StalledStream : MemoryStream
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+    }
 
     private sealed class FakeHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
     {
