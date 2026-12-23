@@ -103,6 +103,8 @@ static class PluginServiceExtensions
         pluginSources.Add(new(pluginReferences, configuration, null, [.. rootUrlsToWatch], [.. rootUrlsToWatch]));
 
         _ = services.AddSingleton(new EnabledPluginDeclarations(pluginSources.Sum(s => s.PluginReferences.Count(p => p.Enabled))));
+        var reloadState = new ProxyReloadState();
+        _ = services.AddSingleton(reloadState);
 
         // Plugin order is checked across config files, in the order in which
         // the plugins run, and reported with each plugin's index in its own file
@@ -166,7 +168,8 @@ static class PluginServiceExtensions
                         services,
                         logger,
                         options.IsStdioMode,
-                        reportKeys[reportKeyOffset + pluginIndex]);
+                        reportKeys[reportKeyOffset + pluginIndex],
+                        reloadState);
                     var pluginConfiguration = pluginRef.ConfigSection is null ? null : pluginSource.Configuration.GetSection(pluginRef.ConfigSection);
                     enabledPlugins.Add(new(pluginIndex, pluginRef.Name, FindPluginType(assembly, pluginRef.Name), pluginConfiguration, pluginSource.ConfigFile));
                 }
@@ -237,7 +240,8 @@ static class PluginServiceExtensions
         IServiceCollection services,
         ILogger logger,
         bool isStdioMode,
-        string? reportKey)
+        string? reportKey,
+        ProxyReloadState reloadState)
     {
         var pluginType = FindPluginType(assembly, pluginRef.Name);
         if (pluginType is null)
@@ -262,6 +266,11 @@ static class PluginServiceExtensions
             return;
         }
 
+        var registration = reloadState.AddPlugin(pluginType,
+            includedConfigFile,
+            pluginRef.ConfigSection is { } section ? configuration.GetSection(section) : null,
+            urlsToWatch);
+
         // Passed to plugins whose constructor accepts it. If no section is
         // specified, use a guid to create an empty section.
         var configSection = configuration.GetSection(pluginRef.ConfigSection ?? Guid.NewGuid().ToString());
@@ -269,6 +278,10 @@ static class PluginServiceExtensions
         _ = services.AddSingleton(typeof(IProxyPlugin), sp =>
         {
             var plugin = CreatePlugin(sp, pluginType, includedConfigFile, urlsToWatch, configSection);
+            if (plugin is IPlugin legacyPlugin)
+            {
+                PluginReloadIdentity.Instances.Add(legacyPlugin, registration.Identity);
+            }
             AssignReportKey(plugin, reportKey);
             return plugin;
         });

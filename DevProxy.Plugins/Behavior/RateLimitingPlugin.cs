@@ -134,14 +134,7 @@ public sealed class RateLimitingPlugin(
             Logger.LogRequest($"Exceeded resource limit when calling {request.Url}. Request will be throttled", MessageType.Chaos, new LoggingContext(e.ProxySession), respondsToRequest ? RequestLogEvent.CreateFault("rate limit exceeded") : RequestLogEvent.CreateInfo());
             if (Configuration.WhenLimitExceeded == RateLimitResponseWhenLimitExceeded.Throttle)
             {
-                GetThrottlingRegistry(e).Register(new(
-                    ThrottleKeys.ForGraphWorkloadOrHost(request),
-                    ShouldThrottle,
-                    _resetTime
-                )
-                {
-                    MatchesRequest = MatchesThrottleKey
-                });
+                RegisterThrottler(GetThrottlingRegistry(e), request);
                 ThrottleResponse(e);
                 state.HasBeenSet = true;
             }
@@ -173,14 +166,7 @@ public sealed class RateLimitingPlugin(
                     var responseCode = (HttpStatusCode)(Configuration.CustomResponse.StatusCode ?? 200);
                     if (responseCode == HttpStatusCode.TooManyRequests)
                     {
-                        GetThrottlingRegistry(e).Register(new(
-                            ThrottleKeys.ForGraphWorkloadOrHost(request),
-                            ShouldThrottle,
-                            _resetTime
-                        )
-                        {
-                            MatchesRequest = MatchesThrottleKey
-                        });
+                        RegisterThrottler(GetThrottlingRegistry(e), request);
                     }
 
                     string body = ProxyUtils.SerializeBody(Configuration.CustomResponse.Body);
@@ -227,6 +213,10 @@ public sealed class RateLimitingPlugin(
 
     private static bool MatchesThrottleKey(IHttpRequest request, string throttlingKey) =>
         ThrottleKeys.ForGraphWorkloadOrHost(request) == throttlingKey;
+
+    private void RegisterThrottler(IThrottlingRegistry throttlingRegistry, IHttpRequest request) =>
+        RetryAfterPlugin.RegisterThrottler(throttlingRegistry, this, RetryAfterPlugin.CreateRateLimitThrottler(
+            ThrottleKeys.ForGraphWorkloadOrHost(request), _resetTime, Configuration.HeaderRetryAfter, ShouldThrottle, MatchesThrottleKey));
 
     private ThrottlingInfo ShouldThrottle(IHttpRequest request, string throttlingKey)
     {

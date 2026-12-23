@@ -255,7 +255,8 @@ public sealed class GenericRandomErrorPlugin(
 
                 var retryAfterDate = DateTime.Now.AddSeconds(retryAfterInSeconds);
                 var throttleKey = ThrottleKeys.ForHost(request);
-                GetThrottlingRegistry(e).Register(new(throttleKey, (req, key) => ShouldThrottle(req, key, retryAfterInSeconds), retryAfterDate));
+                RetryAfterPlugin.RegisterThrottler(GetThrottlingRegistry(e), this,
+                    new(throttleKey, (req, key) => ShouldThrottle(req, key, retryAfterInSeconds), retryAfterDate));
                 // replace the header with the @dynamic value with the actual value
                 var h = headers.First(h => string.Equals(h.Name, "Retry-After", StringComparison.OrdinalIgnoreCase));
                 _ = headers.Remove(h);

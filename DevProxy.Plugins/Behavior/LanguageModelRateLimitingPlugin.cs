@@ -119,14 +119,7 @@ public sealed class LanguageModelRateLimitingPlugin(
 
             if (Configuration.WhenLimitExceeded == TokenLimitResponseWhenExceeded.Throttle)
             {
-                GetThrottlingRegistry(e).Register(new(
-                    ThrottleKeys.ForHost(request),
-                    ShouldThrottle,
-                    window.ResetTime
-                )
-                {
-                    MatchesRequest = MatchesThrottleKey
-                });
+                RegisterThrottler(GetThrottlingRegistry(e), request, window.ResetTime);
                 ThrottleResponse(e, openAiRequest?.Model, window);
                 state.HasBeenSet = true;
             }
@@ -151,14 +144,7 @@ public sealed class LanguageModelRateLimitingPlugin(
                     var responseCode = (HttpStatusCode)(Configuration.CustomResponse.StatusCode ?? 200);
                     if (responseCode == HttpStatusCode.TooManyRequests)
                     {
-                        GetThrottlingRegistry(e).Register(new(
-                            ThrottleKeys.ForHost(request),
-                            ShouldThrottle,
-                            window.ResetTime
-                        )
-                        {
-                            MatchesRequest = MatchesThrottleKey
-                        });
+                        RegisterThrottler(GetThrottlingRegistry(e), request, window.ResetTime);
                     }
 
                     string body = Configuration.CustomResponse.Body is not null ?
@@ -295,6 +281,10 @@ public sealed class LanguageModelRateLimitingPlugin(
 
     private static bool MatchesThrottleKey(IHttpRequest request, string throttlingKey) =>
         ThrottleKeys.ForHost(request) == throttlingKey;
+
+    private void RegisterThrottler(IThrottlingRegistry throttlingRegistry, IHttpRequest request, DateTime resetTime) =>
+        RetryAfterPlugin.RegisterThrottler(throttlingRegistry, this, RetryAfterPlugin.CreateRateLimitThrottler(
+            ThrottleKeys.ForHost(request), resetTime, Configuration.HeaderRetryAfter, ShouldThrottle, MatchesThrottleKey));
 
     private ThrottlingInfo ShouldThrottle(IHttpRequest request, string throttlingKey)
     {

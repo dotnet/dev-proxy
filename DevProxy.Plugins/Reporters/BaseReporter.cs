@@ -56,28 +56,46 @@ public abstract class BaseReporter : BasePlugin
                 continue;
             }
 
-            var fileName = GetReportFilePath($"{report.Key}_{Name}{FileExtension}");
-            Logger.LogDebug("File name for report {Report}: {FileName}", report.Key, fileName);
-
-            if (File.Exists(fileName))
-            {
-                Logger.LogDebug("File {FileName} already exists, appending timestamp", fileName);
-                fileName = GetReportFilePath($"{report.Key}_{Name}_{DateTime.Now:yyyyMMddHHmmss}{FileExtension}");
-            }
-
-            Logger.LogInformation("Writing report {ReportKey} to {FileName}...", report.Key, fileName);
             if (!string.IsNullOrEmpty(ReportsFolder))
             {
                 _ = Directory.CreateDirectory(ReportsFolder);
             }
-            await File.WriteAllTextAsync(fileName, reportContents, cancellationToken);
-            e.ReportFiles.Add(Path.GetFullPath(fileName));
+            await using var file = CreateReportFile($"{report.Key}_{Name}");
+            Logger.LogInformation("Writing report {ReportKey} to {FileName}...", report.Key, file.Name);
+            await using (var writer = new StreamWriter(file, leaveOpen: true))
+            {
+                await writer.WriteAsync(reportContents.AsMemory(), cancellationToken);
+            }
+            e.ReportFiles.Add(Path.GetFullPath(file.Name));
         }
 
         Logger.LogTrace("Left {Name}", nameof(AfterRecordingStopAsync));
     }
 
     protected abstract string? GetReport(KeyValuePair<string, object> report);
+
+    private FileStream CreateReportFile(string stem)
+    {
+        var timestamp = DateTime.Now.ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture);
+        for (var attempt = 0; ; attempt++)
+        {
+            var suffix = attempt switch
+            {
+                0 => "",
+                1 => $"_{timestamp}",
+                _ => FormattableString.Invariant($"_{timestamp}_{attempt}")
+            };
+            var path = GetReportFilePath($"{stem}{suffix}{FileExtension}");
+            try
+            {
+                return new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read, bufferSize: 4096, useAsync: true);
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+                // A recording may finish more than once in the same second across reloads.
+            }
+        }
+    }
 
     /// <summary>
     /// Folder where reports are written. When null or empty, reports are written
