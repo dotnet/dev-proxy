@@ -406,7 +406,7 @@ public sealed class RunRecorderTests
         // A later plugin throttles the request
         throttledRequests.Add(throttler);
         // The throttled response registers the expectation
-        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await plugin.BeforeResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         // A rate limiter earlier in the pipeline answers the early retry
         await plugin.BeforeRequestAsync(new(session, new ResponseState { HasBeenSet = true }) { GlobalData = globalData }, CancellationToken.None);
 
@@ -438,7 +438,7 @@ public sealed class RunRecorderTests
 
         await plugin.BeforeRequestAsync(new(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         throttledRequests.Add(throttler);
-        await plugin.AfterResponseAsync(new(CreateSession("https://api.fabrikam.com/items", retryAfter: "1"), new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await plugin.BeforeResponseAsync(new(CreateSession("https://api.fabrikam.com/items", retryAfter: "1"), new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         await Task.Delay(_retryAfterOneSecondElapsed);
 
         // Retries to the original URL don't match the throttler, so the
@@ -472,7 +472,7 @@ public sealed class RunRecorderTests
         throttledRequests.Add(throttler);
         // A preceding RewritePlugin routed the request to a local server
         var inFlightRequest = new ProxyRequestArgs(CreateSession("https://api.contoso.com/items", rewrittenUrl: "http://localhost:3000/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] };
-        await plugin.AfterResponseAsync(new(throttledSession, new ResponseState()) { GlobalData = globalData, SessionData = throttledSessionData }, CancellationToken.None);
+        await plugin.BeforeResponseAsync(new(throttledSession, new ResponseState()) { GlobalData = globalData, SessionData = throttledSessionData }, CancellationToken.None);
         await plugin.BeforeRequestAsync(inFlightRequest, CancellationToken.None);
         await Task.Delay(_retryAfterOneSecondElapsed);
 
@@ -511,7 +511,7 @@ public sealed class RunRecorderTests
 
         await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         throttledRequests.Add(throttler);
-        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await plugin.BeforeResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         using (recorder.BeginRequest())
         {
             await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = [] }, CancellationToken.None);
@@ -731,7 +731,7 @@ public sealed class RunRecorderTests
 
         await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         throttledRequests.Add(throttler);
-        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await plugin.BeforeResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         var earlyRetry = new ProxyRequestArgs(session, new ResponseState()) { GlobalData = globalData, SessionData = [] };
         using (recorder.BeginRequestChecks(earlyRetry.RequestReceivedAt))
         {
@@ -778,7 +778,7 @@ public sealed class RunRecorderTests
 
         await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         throttledRequests.Add(throttler);
-        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await plugin.BeforeResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         throttler.ResetTime = DateTime.Now.AddSeconds(-1);
         var retry = new ProxyRequestArgs(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] };
         await plugin.BeforeRequestAsync(retry, CancellationToken.None);
@@ -815,7 +815,7 @@ public sealed class RunRecorderTests
             throttledRequests.Clear();
             await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
             throttledRequests.Add(throttler);
-            await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+            await plugin.BeforeResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         }
 
         await ThrottleAsync("1");
@@ -856,7 +856,7 @@ public sealed class RunRecorderTests
 
         await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         throttledRequests.Add(throttler);
-        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await plugin.BeforeResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         await plugin.BeforeRequestAsync(new(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] }, CancellationToken.None);
 
         var summary = recorder.GetSummary();
@@ -889,7 +889,7 @@ public sealed class RunRecorderTests
 
         await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         throttledRequests.Add(throttler);
-        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await plugin.BeforeResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         var firstRetry = new ProxyRequestArgs(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] };
         var secondRetry = new ProxyRequestArgs(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] };
         await plugin.BeforeRequestAsync(firstRetry, CancellationToken.None);
@@ -928,7 +928,7 @@ public sealed class RunRecorderTests
         throttledRequests.Add(throttler);
         await plugin.BeforeRequestAsync(new(CreateSession("https://api.contoso.com/other"), new ResponseState()) { GlobalData = globalData, SessionData = [] }, CancellationToken.None);
         Assert.Empty(throttledRequests);
-        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await plugin.BeforeResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         await plugin.BeforeRequestAsync(new(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] }, CancellationToken.None);
 
         var summary = recorder.GetSummary();
@@ -962,7 +962,7 @@ public sealed class RunRecorderTests
         var session = CreateSession("https://api.contoso.com/items", retryAfter: "60");
         var sessionData = new Dictionary<string, object>();
         await plugin.BeforeRequestAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
-        await plugin.AfterResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await plugin.BeforeResponseAsync(new(session, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         await plugin.BeforeRequestAsync(new(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = globalData, SessionData = [] }, CancellationToken.None);
 
         var summary = recorder.GetSummary();
@@ -998,7 +998,7 @@ public sealed class RunRecorderTests
 
         await plugin.BeforeRequestAsync(new(batch, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         throttledRequests.Add(throttler);
-        await plugin.AfterResponseAsync(new(batch, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await plugin.BeforeResponseAsync(new(batch, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         var retry = retryBatch is null
             ? CreateSession("https://graph.microsoft.com/v1.0/users")
             : CreateSession("https://graph.microsoft.com/v1.0/$batch", requestBody: retryBatch);
@@ -1035,7 +1035,7 @@ public sealed class RunRecorderTests
 
         await plugin.BeforeRequestAsync(new(batch, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         throttledRequests.Add(throttler);
-        await plugin.AfterResponseAsync(new(batch, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
+        await plugin.BeforeResponseAsync(new(batch, new ResponseState()) { GlobalData = globalData, SessionData = sessionData }, CancellationToken.None);
         throttledRequests.Clear();
         await plugin.BeforeRequestAsync(new(CreateSession("https://graph.microsoft.com/v1.0/users"), new ResponseState()) { GlobalData = globalData, SessionData = [] }, CancellationToken.None);
 

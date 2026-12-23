@@ -735,6 +735,90 @@ public sealed class BehaviorPluginsIntegrationTests
     }
 
     [Fact]
+    public async Task RetryAfter_ImmediateRetryOnNewConnection_IsViolation()
+    {
+        await using var origin = await FakeOrigin.StartAsync();
+        var urls = KestrelProxyHarness.BuildUrlsToWatch(origin.Host);
+        using var loggerFactory = new CapturingLoggerFactory();
+
+        var rateLimiting = new RateLimitingPlugin(
+            SharedHttpClient,
+            NullLogger<RateLimitingPlugin>.Instance,
+            urls,
+            ProxyConfig,
+            PluginConfig.FromJson("""
+                { "rateLimit": 2, "costPerRequest": 2, "resetTimeWindowSeconds": 300 }
+                """));
+        var retryAfter = new RetryAfterPlugin(
+            new Microsoft.Extensions.Logging.Logger<RetryAfterPlugin>(loggerFactory),
+            urls);
+        // Holds the response phase of the 429 after Dev Proxy wrote it, until
+        // the client retried, so that the retry deterministically arrives
+        // before the plugins that follow observe the 429 response
+        using var gate = new HoldThrottledResponsePlugin(urls);
+
+        await using var proxy = await KestrelProxyHarness.StartAsync(
+            origin.Host, [gate, retryAfter, rateLimiting]);
+        using var client = proxy.CreateHttpClient();
+        using var retryClient = proxy.CreateHttpClient();
+        var url = new Uri($"http://{origin.Host}/get");
+
+        // #1 passes, #2 is throttled, and the retry on a new connection is sent
+        // as soon as the client received the 429
+        using var first = await client.GetAsync(url);
+        using var throttled = await client.GetAsync(url);
+        HttpResponseMessage retry;
+        try
+        {
+            retry = await retryClient.GetAsync(url);
+        }
+        finally
+        {
+            gate.Release();
+        }
+        using (retry)
+        {
+            Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+            Assert.Equal(HttpStatusCode.TooManyRequests, throttled.StatusCode);
+            Assert.Equal(HttpStatusCode.TooManyRequests, retry.StatusCode);
+            Assert.Contains(
+                loggerFactory.LogsOfType(MessageType.Violation),
+                l => l.Message.Contains("before waiting for the Retry-After period", StringComparison.Ordinal));
+        }
+    }
+
+    private sealed class HoldThrottledResponsePlugin(ISet<UrlToWatch> urlsToWatch)
+        : BasePlugin(NullLogger.Instance, urlsToWatch)
+    {
+        private readonly SemaphoreSlim _released = new(0);
+        private int _held;
+
+        public override string Name => nameof(HoldThrottledResponsePlugin);
+
+        public void Release() => _released.Release();
+
+        public override async Task AfterResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(e);
+            // Only the first 429, so that the retry's response isn't held
+            if (e.ProxySession.Response?.StatusCode == HttpStatusCode.TooManyRequests &&
+                Interlocked.Exchange(ref _held, 1) == 0)
+            {
+                _ = await _released.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _released.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    [Fact]
     public async Task RateLimiting_TwoInstancesMatchingSameRequest_MergeTheirHeaders()
     {
         await using var origin = await FakeOrigin.StartAsync();
