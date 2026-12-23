@@ -105,8 +105,10 @@ public sealed class OutboundProxyIntegrationTests
         }
     }
 
-    [Fact]
-    public async Task InterceptedHttps_ReachesOriginThroughTrustedHttpsProxy()
+    [Theory]
+    [InlineData(HttpStatusCode.OK)]
+    [InlineData(HttpStatusCode.ProxyAuthenticationRequired)]
+    public async Task InterceptedHttps_ReachesOriginThroughTrustedHttpsProxy(HttpStatusCode originStatus)
     {
         const string origin = "dest.devproxy.invalid";
         var upstream = TcpListener.Create(0);
@@ -156,7 +158,8 @@ public sealed class OutboundProxyIntegrationTests
                     }, ct);
                     var request = await new Http1ConnectionReader(originTls).ReadHeadAsync(ct);
                     Assert.Equal(("GET", "/hello"), (request?.Method, request?.Target));
-                    await originTls.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\norigin"u8.ToArray(), ct);
+                    await originTls.WriteAsync(Encoding.ASCII.GetBytes(
+                        $"HTTP/1.1 {(int)originStatus} Origin\r\nContent-Length: 6\r\nConnection: close\r\n\r\norigin"), ct);
                 }, ct);
 
                 using var handler = new HttpClientHandler
@@ -167,7 +170,8 @@ public sealed class OutboundProxyIntegrationTests
                 };
                 using var client = new HttpClient(handler);
                 using var response = await client.GetAsync(new Uri($"https://{origin}/hello"), ct);
-                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                // A 407 from the origin inside the tunnel is the client's to handle.
+                Assert.Equal(originStatus, response.StatusCode);
                 Assert.Equal("origin", await response.Content.ReadAsStringAsync(ct));
                 await server;
                 Assert.Equal(("localhost", origin), (proxyName, originName));
@@ -207,9 +211,10 @@ public sealed class OutboundProxyIntegrationTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task PlainHttp_ReportsUpstreamProxyAuthenticationFailureAsBadGateway(bool bypassed)
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task PlainHttp_ReportsUpstreamProxyAuthenticationFailureAsBadGateway(bool bypassed, bool watched)
     {
         // Answers every request with 407, acting as the upstream proxy or, when bypassed, the origin.
         using var server = new TcpListener(IPAddress.Loopback, 0);
@@ -241,8 +246,9 @@ public sealed class OutboundProxyIntegrationTests
             using var ca = new CertificateAuthority(Path.Combine(paths.FullName, "root.pfx"), Path.Combine(paths.FullName, "leaves"));
             var config = new TestProxyConfiguration { Port = 0, IPAddress = "127.0.0.1", AsSystemProxy = false };
             var logs = new ExceptionCapturingLoggerFactory();
+            var failures = new FailureRecorder();
             var origin = bypassed ? new Uri($"http://{server.LocalEndpoint}/") : new Uri("http://plain.devproxy.invalid/");
-            using var engine = new KestrelProxyEngine(ca, [], KestrelProxyHarness.BuildUrlsToWatch(origin.Authority), config, [], logs)
+            using var engine = new KestrelProxyEngine(ca, [], KestrelProxyHarness.BuildUrlsToWatch(watched ? origin.Authority : "unwatched.devproxy.invalid"), config, [], logs, runRecorder: failures)
             {
                 OutboundProxy = new FixedProxy(new Uri($"http://{server.LocalEndpoint}"), bypassed)
                 {
@@ -266,8 +272,11 @@ public sealed class OutboundProxyIntegrationTests
                 await engine.StopAsync(CancellationToken.None);
             }
 
-            Assert.Equal(bypassed ? 0 : 1,
-                logs.Entries.Count(entry => entry.Contains(UpstreamFailure.ProxyAuthenticationDiagnostic, StringComparison.Ordinal)));
+            // Like other failures, only watched requests surface at error level and in the run summary.
+            var diagnostics = logs.Entries.Where(entry => entry.Contains(UpstreamFailure.ProxyAuthenticationDiagnostic, StringComparison.Ordinal)).ToList();
+            Assert.Equal(!bypassed && watched ? 1 : 0, diagnostics.Count(entry => entry.StartsWith("Error", StringComparison.Ordinal)));
+            Assert.Equal(!bypassed && !watched ? 2 : 0, diagnostics.Count(entry => entry.StartsWith("Debug", StringComparison.Ordinal)));
+            Assert.Equal(!bypassed && watched ? 2 : 0, failures.Count(UpstreamFailure.ProxyAuthenticationDiagnostic));
         }
         finally
         {
@@ -555,6 +564,48 @@ public sealed class OutboundProxyIntegrationTests
         public bool IsBypassed(Uri host) => bypass;
     }
 
+    private sealed class FailureRecorder : IRunRecorder, IProxyFailureRecorder
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _failures = new();
+
+        public int Count(string diagnostic) => _failures.Count(failure => failure == diagnostic);
+
+        public bool RecordProxyFailure(string host, string diagnostic)
+        {
+            _failures.Enqueue(diagnostic);
+            return _failures.Count(failure => failure == diagnostic) == 1;
+        }
+
+        public void RecordWatchedRequest()
+        {
+        }
+
+        public void RecordFault(string pluginName, string finding, string? url)
+        {
+        }
+
+        public void RecordCheck(string pluginName)
+        {
+        }
+
+        public void ExpectCheck(string pluginName, object expectation, DateTime monitoredFrom, Func<DateTime> deadline)
+        {
+        }
+
+        public IDisposable BeginRequestChecks(DateTime requestReceivedAt) => new Scope();
+
+        public void RecordViolation(string pluginName, string finding, string? url, object? expectation = null)
+        {
+        }
+
+        private sealed class Scope : IDisposable
+        {
+            public void Dispose()
+            {
+            }
+        }
+    }
+
     private sealed class ExceptionCapturingLoggerFactory : ILoggerFactory, ILogger
     {
         private readonly System.Collections.Concurrent.ConcurrentQueue<string> _entries = new();
@@ -576,6 +627,6 @@ public sealed class OutboundProxyIntegrationTests
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-            _entries.Enqueue($"{formatter(state, exception)} {exception} {exception?.Message} {exception?.StackTrace}");
+            _entries.Enqueue($"{logLevel} {formatter(state, exception)} {exception} {exception?.Message} {exception?.StackTrace}");
     }
 }

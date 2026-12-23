@@ -48,7 +48,7 @@ Node.js 24+ and OpenSSL-based Python clients can use these environment variables
 
 Don't disable TLS validation.
 
-Dev Proxy itself keeps the proxy settings it started with and forwards traffic it doesn't mock through them. It uses `HTTP_PROXY` for HTTP, and `HTTPS_PROXY` for HTTPS, CONNECT tunnels and WebSockets. Both accept `http://` or `https://` proxy URLs. On case-sensitive platforms, lowercase variables take precedence. `NO_PROXY` (or `no_proxy`) lists destinations Dev Proxy connects to directly: comma-separated domains, IP addresses or CIDR ranges, or `*` for all. Write internationalized domain names in their ASCII form (Punycode), for example `xn--bcher-kva.example` for `bücher.example`. Changes require a full restart. The upstream proxy must allow CONNECT to the destination port for tunnels and WebSockets.
+Dev Proxy itself keeps the proxy settings it started with and forwards traffic it doesn't mock through them. It uses `HTTP_PROXY` for HTTP, and `HTTPS_PROXY` for HTTPS, CONNECT tunnels and WebSockets. Both accept `http://` or `https://` proxy URLs. On case-sensitive platforms, lowercase variables take precedence. `NO_PROXY` (or `no_proxy`) lists destinations Dev Proxy connects to directly: comma-separated domains, IP addresses or CIDR ranges, or `*` for all. Write internationalized domain names in their ASCII form (Punycode), for example `xn--bcher-kva.example` for `bücher.example`. Changes require a full restart. The upstream proxy must allow CONNECT to the destination port for tunnels and WebSockets. Dev Proxy never falls back to a direct connection when the upstream proxy fails. If the upstream proxy rejects Dev Proxy's credentials, clients get `502 Bad Gateway`.
 
 ### Collect reports on failure
 

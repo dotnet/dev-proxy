@@ -586,13 +586,22 @@ internal sealed class ProxyConnectionHandler(
             return false;
         }
 
-        if (origin.Response.StatusCode == HttpStatusCode.ProxyAuthenticationRequired && IsSentThroughUpstreamProxy(request.RequestUri))
+        if (origin.Response.StatusCode == HttpStatusCode.ProxyAuthenticationRequired &&
+            request.RequestUri.Scheme == Uri.UriSchemeHttp && IsSentThroughUpstreamProxy(request.RequestUri))
         {
-            // The credentials belong to Dev Proxy's upstream proxy, so the client can't answer
-            // this challenge. Report it like a failed CONNECT to the upstream proxy.
+            // Only plain HTTP gets a 407 from the upstream proxy itself; for HTTPS, a rejected
+            // CONNECT throws, so a 407 comes from the origin. The credentials belong to Dev Proxy,
+            // so the client can't answer this challenge.
             await origin.DisposeAsync().ConfigureAwait(false);
             pipeline.Forget(session);
-            ReportFailure(request.RequestUri.IdnHost, UpstreamFailure.ProxyAuthenticationDiagnostic, exception: null);
+            if (phase == RequestPhase.Watched)
+            {
+                ReportFailure(request.RequestUri.IdnHost, UpstreamFailure.ProxyAuthenticationDiagnostic, exception: null);
+            }
+            else
+            {
+                logger.LogDebug("Proxy connection to {Host}: {Diagnostic}", request.RequestUri.IdnHost, UpstreamFailure.ProxyAuthenticationDiagnostic);
+            }
             await WriteErrorAsync(clientStream, HttpStatusCode.BadGateway, "Upstream proxy authentication failed", ct).ConfigureAwait(false);
             return false;
         }
