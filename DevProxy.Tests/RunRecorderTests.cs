@@ -516,6 +516,25 @@ public sealed class RunRecorderTests
         Assert.Equal((nameof(LoggingHttpPlugin), "delayed"), (finding.Plugin, finding.Finding));
     }
 
+    [Fact]
+    public void RunRecorderLogger_PluginWithExplicitIPluginName_RecordsExplicitName()
+    {
+        var recorder = new RunRecorder();
+        using var services = CreateRunRecorderServices(recorder, () => new ExplicitNamePlugin());
+        var pluginLogger = services.GetRequiredService<ILogger<ExplicitNamePlugin>>();
+
+        pluginLogger.LogRequest("delayed", MessageType.Chaos, "GET", "https://api.contoso.com/items");
+
+        var finding = Assert.Single(recorder.GetSummary().Findings);
+        Assert.Equal("ExplicitName", finding.Plugin);
+    }
+
+    public sealed class ExplicitNamePlugin() : BasePlugin(NullLogger.Instance, new HashSet<UrlToWatch>()), IPlugin
+    {
+        public override string Name => "InheritedName";
+        string IPlugin.Name => "ExplicitName";
+    }
+
     public sealed class LoggingHttpPlugin : IHttpPlugin
     {
         public string Name => nameof(LoggingHttpPlugin);
