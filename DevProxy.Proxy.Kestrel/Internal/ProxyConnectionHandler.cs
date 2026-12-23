@@ -184,7 +184,7 @@ internal sealed class ProxyConnectionHandler(
             // An unsaved root changes on every run, and the cert commands refuse or replace it,
             // so trusting it can't help until Dev Proxy can save it.
             var guidance = !ca.IsRootPersisted
-                ? "Dev Proxy couldn't save its root certificate, so it changes on every run. Set DEV_PROXY_CERT_PATH to the path of a .pfx file in a writable folder, for example ~/devproxy/rootCert.pfx, restart Dev Proxy, and then trust the root certificate."
+                ? "Dev Proxy couldn't save its root certificate, so it changes on every run. Set DEV_PROXY_CERT_PATH to the absolute path of a .pfx file in a writable folder, restart Dev Proxy, and then trust the root certificate."
                 : OperatingSystem.IsLinux()
                     ? "Run 'devproxy cert export' and manually add the Dev Proxy root certificate to the client's trust store."
                     : "Run 'devproxy cert ensure' and make sure the client trusts the Dev Proxy root certificate.";
@@ -526,7 +526,8 @@ internal sealed class ProxyConnectionHandler(
                 {
                     if (connectFailure is not null && UpstreamFailure.GetConnectivityDiagnostic(connectFailure) is { } diagnostic)
                     {
-                        ReportFailure(request.RequestUri.IdnHost, diagnostic, connectFailure);
+                        // WebSocketRelay already logged the socket exception at debug level.
+                        ReportFailure(request.RequestUri.IdnHost, diagnostic, exception: null);
                     }
                     session.SetOriginResponse(new MutableHttpResponse(
                         HttpStatusCode.BadGateway, HttpVersion.Version11, new HeaderCollection(), ReadOnlyMemory<byte>.Empty));
@@ -598,7 +599,7 @@ internal sealed class ProxyConnectionHandler(
         }
     }
 
-    private void ReportFailure(string host, string diagnostic, Exception exception)
+    private void ReportFailure(string host, string diagnostic, Exception? exception)
     {
         host = host.ToLowerInvariant();
         var firstOccurrence = failureRecorder?.RecordProxyFailure(host, diagnostic)
@@ -607,7 +608,10 @@ internal sealed class ProxyConnectionHandler(
         {
             logger.LogError("{Diagnostic}", $"Proxy connection to {host}: {diagnostic}");
         }
-        logger.LogDebug(exception, "Proxy connection to {Host}: {Diagnostic}", host, diagnostic);
+        if (exception is not null)
+        {
+            logger.LogDebug(exception, "Proxy connection to {Host}: {Diagnostic}", host, diagnostic);
+        }
     }
 
     private bool TryRememberFailure(string host, string diagnostic)

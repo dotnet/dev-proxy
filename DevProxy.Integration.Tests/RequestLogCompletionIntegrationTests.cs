@@ -87,7 +87,7 @@ public sealed class RequestLogCompletionIntegrationTests
         var error = Assert.Single(factory.Diagnostics, log => log.Level == LogLevel.Error);
         Assert.Contains("127.0.0.1: Could not connect", error.Message, StringComparison.Ordinal);
         Assert.Null(error.Exception);
-        Assert.Contains(factory.Diagnostics, log => log.Level == LogLevel.Debug && log.Exception is SocketException);
+        _ = Assert.Single(factory.Diagnostics, log => log.Exception is SocketException);
         Assert.Equal("127.0.0.1", Assert.Single(recorder.GetSummary().ProxyFailures).Host);
     }
 
@@ -156,7 +156,7 @@ public sealed class RequestLogCompletionIntegrationTests
         }
 
         var error = Assert.Single(factory.Diagnostics, log => log.Level == LogLevel.Error);
-        Assert.Contains("DEV_PROXY_CERT_PATH to the path of a .pfx file", error.Message, StringComparison.Ordinal);
+        Assert.Contains("DEV_PROXY_CERT_PATH to the absolute path of a .pfx file", error.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("devproxy cert", error.Message, StringComparison.Ordinal);
     }
 
