@@ -25,27 +25,6 @@ sealed class GraphUtils(
     private readonly HttpClient _httpClient = httpClient;
     private readonly ILogger _logger = logger;
 
-    // throttle requests per workload
-    public static string BuildThrottleKey(IHttpRequest r) => BuildThrottleKey(new Uri(r.OriginalUrl));
-
-    public static string BuildThrottleKey(Uri uri)
-    {
-        if (uri.Segments.Length < 3)
-        {
-            return uri.Host;
-        }
-
-        // first segment is /
-        // second segment is Graph version (v1.0, beta)
-        // third segment is the workload (users, groups, etc.)
-        // segment can end with / if there are other segments following
-        var workload = uri.Segments[2].Trim('/');
-
-        // TODO: handle 'me' which is a proxy to other resources
-
-        return workload;
-    }
-
     internal static string GetScopeTypeString(GraphPermissionsType type)
     {
         return type switch

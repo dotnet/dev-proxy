@@ -35,9 +35,8 @@ public abstract class BaseReporter : BasePlugin
 
         await base.AfterRecordingStopAsync(e, cancellationToken);
 
-        if (!e.GlobalData.TryGetValue(ProxyUtils.ReportsKey, out var value) ||
-            value is not Dictionary<string, object> reports ||
-            reports.Count == 0)
+        var reports = new ReportStore(e.GlobalData).GetReports();
+        if (reports.Count == 0)
         {
             Logger.LogDebug("No reports found");
             return;

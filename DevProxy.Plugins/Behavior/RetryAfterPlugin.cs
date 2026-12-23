@@ -20,7 +20,8 @@ namespace DevProxy.Plugins.Behavior;
 public sealed class RetryAfterPlugin(
     ILogger<RetryAfterPlugin> logger,
     ISet<UrlToWatch> urlsToWatch,
-    IRunRecorder? runRecorder = null) : BasePlugin(logger, urlsToWatch)
+    IRunRecorder? runRecorder = null,
+    IThrottlingRegistry? throttlingRegistry = null) : BasePlugin(logger, urlsToWatch)
 {
     public static readonly string ThrottledRequestsKey = RetryAfterReloadState.ThrottledRequestsKey;
     private const string EarlyRetryFinding = "retried before the Retry-After period";
@@ -43,20 +44,13 @@ public sealed class RetryAfterPlugin(
 
     public override string Name => nameof(RetryAfterPlugin);
 
-    internal static void RegisterThrottler(Dictionary<string, object> globalData, IPlugin plugin, ThrottlerInfo throttler)
+    // Owned by the plugin, so that Dev Proxy keeps the registration when it
+    // reloads the configuration without changing the plugin
+    internal static void RegisterThrottler(IThrottlingRegistry throttlingRegistry, IPlugin plugin, ThrottlerInfo throttler)
     {
-        if (!globalData.TryGetValue(ThrottledRequestsKey, out var value))
-        {
-            value = new List<ThrottlerInfo>();
-            globalData.Add(ThrottledRequestsKey, value);
-        }
-
-        if (value is List<ThrottlerInfo> throttlers)
-        {
-            _ = PluginReloadIdentity.Instances.TryGetValue(plugin, out var owner);
-            throttler.Owner = owner;
-            throttlers.Add(throttler);
-        }
+        _ = PluginReloadIdentity.Instances.TryGetValue(plugin, out var owner);
+        throttler.Owner = owner;
+        throttlingRegistry.Register(throttler);
     }
 
     internal static ThrottlerInfo CreateRateLimitThrottler(
@@ -92,7 +86,7 @@ public sealed class RetryAfterPlugin(
         // Includes removed throttlers, so that this request's response
         // doesn't register them again
         e.SessionData[_knownThrottlersKey] = new HashSet<ThrottlerInfo>(
-            GetThrottlers(e.GlobalData).Concat(GetRemovedThrottlers()), ReferenceEqualityComparer.Instance);
+            GetThrottlingRegistry(e).GetThrottlers().Concat(GetRemovedThrottlers()), ReferenceEqualityComparer.Instance);
         var batchRequests = GetGraphBatchRequests(e.ProxySession.Request);
         if (batchRequests.Count > 0)
         {
@@ -157,7 +151,7 @@ public sealed class RetryAfterPlugin(
             : null;
         // Only throttling that this response announces. Other throttlers
         // might have been created meanwhile by concurrent requests.
-        var announcedThrottlers = GetThrottlers(e.GlobalData)
+        var announcedThrottlers = GetThrottlingRegistry(e).GetThrottlers()
             .Concat(GetRemovedThrottlers())
             .Distinct(ReferenceEqualityComparer.Instance)
             .Cast<ThrottlerInfo>()
@@ -265,10 +259,8 @@ public sealed class RetryAfterPlugin(
         }
     }
 
-    private static ThrottlerInfo[] GetThrottlers(Dictionary<string, object> globalData) =>
-        globalData.TryGetValue(ThrottledRequestsKey, out var value) && value is List<ThrottlerInfo> throttledRequests
-            ? [.. throttledRequests]
-            : [];
+    private IThrottlingRegistry GetThrottlingRegistry(ProxyEventArgsBase e) =>
+        throttlingRegistry ?? new ThrottlingRegistry(e.GlobalData);
 
     // Whether the request matches the throttler's key, also after its
     // throttling window reset
@@ -392,23 +384,12 @@ public sealed class RetryAfterPlugin(
     private bool ThrottleIfNecessary(ProxyRequestArgs e, RetryAfterPeriod? violatedPeriod)
     {
         var request = e.ProxySession.Request;
-        if (!e.GlobalData.TryGetValue(ThrottledRequestsKey, out var value))
-        {
-            Logger.LogRequest("Request not throttled", MessageType.Skipped, new LoggingContext(e.ProxySession));
-            return false;
-        }
-
-        if (value is not List<ThrottlerInfo> throttledRequests)
-        {
-            Logger.LogRequest("Request not throttled", MessageType.Skipped, new LoggingContext(e.ProxySession));
-            return false;
-        }
-
+        var registry = GetThrottlingRegistry(e);
         var now = DateTime.Now;
-        var expiredThrottlers = throttledRequests.Where(t => t.ResetTime < now).ToArray();
+        var expiredThrottlers = registry.GetThrottlers().Where(t => t.ResetTime < now).ToArray();
         foreach (var throttler in expiredThrottlers)
         {
-            _ = throttledRequests.Remove(throttler);
+            _ = registry.Remove(throttler);
         }
         if (expiredThrottlers.Length > 0)
         {
@@ -419,6 +400,7 @@ public sealed class RetryAfterPlugin(
             }
         }
 
+        var throttledRequests = registry.GetThrottlers();
         if (throttledRequests.Count == 0)
         {
             Logger.LogRequest("Request not throttled", MessageType.Skipped, new LoggingContext(e.ProxySession));

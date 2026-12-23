@@ -13,7 +13,7 @@ namespace DevProxy.Plugins;
 /// Initializes the loaded plugins. Constructing a plugin is enough to get its
 /// options and commands, so plugins are initialized only for commands that run them.
 /// </summary>
-sealed class PluginInitializer(IEnumerable<IPlugin> plugins, IServiceProvider serviceProvider, ILoggerFactory loggerFactory)
+sealed class PluginInitializer(IEnumerable<IProxyPlugin> plugins, IServiceProvider serviceProvider, ILoggerFactory loggerFactory)
 {
     private bool _initialized;
 
@@ -34,7 +34,7 @@ sealed class PluginInitializer(IEnumerable<IPlugin> plugins, IServiceProvider se
         {
             try
             {
-                await plugin.InitializeAsync(initArgs, cancellationToken);
+                await PluginCapabilities.ForHost(plugin).InitializeAsync(initArgs, cancellationToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
