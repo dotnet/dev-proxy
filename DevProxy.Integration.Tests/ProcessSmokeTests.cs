@@ -39,7 +39,7 @@ public sealed class ProcessSmokeTests
     private const string DetachInheritsRedirectedHandlesOnWindows =
         "On Windows the --detach daemon inherits the caller's redirected output handles, so output never reaches EOF.";
 
-    [Fact]
+    [RequiresCurlFact]
     public async Task Run_ForwardsChildRequestsThroughInheritedHttpProxy()
     {
         var workDir = Directory.CreateTempSubdirectory("devproxy-run-upstream-");
@@ -59,7 +59,7 @@ public sealed class ProcessSmokeTests
 
             result = RunCommandAsync(host, workDir.FullName,
                 ["run", "--fail-on", "violations", "-c", Path.Combine(workDir.FullName, "devproxyrc.json"),
-                 "--", OperatingSystem.IsWindows() ? "curl.exe" : "curl", "-q", "--max-time", "10",
+                 "--", RequiresCurlFactAttribute.Executable, "-q", "--max-time", "10",
                  "--fail", "--silent", "--show-error", "--write-out", "\n%{remote_port}", "http://127.0.0.2:1/test"], environment);
 
             while (true)

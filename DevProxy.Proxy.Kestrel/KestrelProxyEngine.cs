@@ -4,6 +4,7 @@
 
 using System.Globalization;
 using System.Net;
+using System.Net.Security;
 using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Proxy.Kestrel.Internal;
@@ -54,6 +55,11 @@ public sealed class KestrelProxyEngine(
     /// </summary>
     public IWebProxy? OutboundProxy { get; init; }
 
+    /// <summary>
+    /// Replaces the default certificate validation of upstream proxies and origins. Only tests set it.
+    /// </summary>
+    internal RemoteCertificateValidationCallback? UpstreamCertificateValidation { get; init; }
+
     private static bool IsAddressInUse(Exception? ex)
     {
         for (var current = ex; current is not null; current = current.InnerException)
@@ -91,7 +97,7 @@ public sealed class KestrelProxyEngine(
         rootCertificateTrust?.EnsureTrusted(ca.RootCertificate);
         Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions? listenOptions = null;
         var outboundProxy = OutboundProxy is null ? null : new ProxyErrorRedactor(OutboundProxy);
-        using var upstream = outboundProxy is null ? null : new UpstreamConnection(outboundProxy, () => listenOptions?.IPEndPoint);
+        using var upstream = outboundProxy is null ? null : new UpstreamConnection(outboundProxy, () => listenOptions?.IPEndPoint, UpstreamCertificateValidation);
         using var httpHandler = new SocketsHttpHandler
         {
             UseProxy = outboundProxy is not null,
@@ -100,6 +106,11 @@ public sealed class KestrelProxyEngine(
             AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.All,
         };
+        if (UpstreamCertificateValidation is not null)
+        {
+            // SocketsHttpHandler applies these options to HTTPS proxies as well as origins.
+            httpHandler.SslOptions.RemoteCertificateValidationCallback = UpstreamCertificateValidation;
+        }
         using var httpClient = new HttpClient(httpHandler, disposeHandler: false);
         var forwarder = new UpstreamForwarder(httpClient);
         var watchList = HostWatchList.FromUrls(urlsToWatch);

@@ -586,6 +586,17 @@ internal sealed class ProxyConnectionHandler(
             return false;
         }
 
+        if (origin.Response.StatusCode == HttpStatusCode.ProxyAuthenticationRequired && IsSentThroughUpstreamProxy(request.RequestUri))
+        {
+            // The credentials belong to Dev Proxy's upstream proxy, so the client can't answer
+            // this challenge. Report it like a failed CONNECT to the upstream proxy.
+            await origin.DisposeAsync().ConfigureAwait(false);
+            pipeline.Forget(session);
+            ReportFailure(request.RequestUri.IdnHost, UpstreamFailure.ProxyAuthenticationDiagnostic, exception: null);
+            await WriteErrorAsync(clientStream, HttpStatusCode.BadGateway, "Upstream proxy authentication failed", ct).ConfigureAwait(false);
+            return false;
+        }
+
         await using (origin.ConfigureAwait(false))
         {
             // text/event-stream: forward the body to the client piece-by-piece (chunked)
@@ -612,6 +623,10 @@ internal sealed class ProxyConnectionHandler(
             return keepAlive;
         }
     }
+
+    // Mirrors how SocketsHttpHandler selects the proxy for the forwarded request.
+    private bool IsSentThroughUpstreamProxy(Uri uri) =>
+        redactor is not null && !redactor.IsBypassed(uri) && redactor.GetProxy(uri) is not null;
 
     private void ReportFailure(string host, string diagnostic, Exception? exception)
     {

@@ -73,21 +73,7 @@ public sealed class OutboundProxyIntegrationTests
         {
             using var ca = new CertificateAuthority(Path.Combine(paths.FullName, "root.pfx"), Path.Combine(paths.FullName, "leaves"));
             var port = ((IPEndPoint)upstream.LocalEndpoint).Port;
-            // Trusts only the test CA, keeping the default hostname and chain checks.
-            using var connection = new UpstreamConnection(new WebProxy($"https://localhost:{port}"), () => null,
-                (_, certificate, _, errors) =>
-                {
-                    if ((errors & ~SslPolicyErrors.RemoteCertificateChainErrors) != SslPolicyErrors.None || certificate is null)
-                    {
-                        return false;
-                    }
-                    using var chain = new X509Chain();
-                    chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
-                    chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
-                    _ = chain.ChainPolicy.CustomTrustStore.Add(ca.RootCertificate);
-                    using var leaf = X509CertificateLoader.LoadCertificate(certificate.GetRawCertData());
-                    return chain.Build(leaf);
-                });
+            using var connection = new UpstreamConnection(new WebProxy($"https://localhost:{port}"), () => null, TrustOnly(ca));
             var connect = connection.ConnectAsync(new Uri("https://dest.devproxy.invalid"), ct);
 
             using var upstreamClient = await upstream.AcceptTcpClientAsync(ct);
@@ -115,6 +101,179 @@ public sealed class OutboundProxyIntegrationTests
         finally
         {
             upstream.Stop();
+            paths.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task InterceptedHttps_ReachesOriginThroughTrustedHttpsProxy()
+    {
+        const string origin = "dest.devproxy.invalid";
+        var upstream = TcpListener.Create(0);
+        upstream.Start();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        var paths = Directory.CreateTempSubdirectory("devproxy-upstream-https-");
+        try
+        {
+            using var ca = new CertificateAuthority(Path.Combine(paths.FullName, "root.pfx"), Path.Combine(paths.FullName, "leaves"));
+            var port = ((IPEndPoint)upstream.LocalEndpoint).Port;
+            var config = new TestProxyConfiguration { Port = 0, IPAddress = "127.0.0.1", AsSystemProxy = false };
+            using var engine = new KestrelProxyEngine(ca, [], KestrelProxyHarness.BuildUrlsToWatch(origin), config, [], NullLoggerFactory.Instance)
+            {
+                OutboundProxy = new WebProxy($"https://localhost:{port}"),
+                UpstreamCertificateValidation = TrustOnly(ca),
+            };
+            await engine.StartAsync(ct);
+            try
+            {
+                Assert.True(await engine.Started.WaitAsync(ct));
+                string? proxyName = null, originName = null;
+                var server = Task.Run(async () =>
+                {
+                    using var upstreamClient = await upstream.AcceptTcpClientAsync(ct);
+                    await using var proxyTls = new SslStream(upstreamClient.GetStream());
+                    await proxyTls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                    {
+                        ServerCertificateSelectionCallback = (_, name) =>
+                        {
+                            proxyName = name;
+                            return ca.GetCertificateForHost("localhost");
+                        },
+                    }, ct);
+                    var connect = await new Http1ConnectionReader(proxyTls).ReadHeadAsync(ct);
+                    Assert.Equal(("CONNECT", $"{origin}:443"), (connect?.Method, connect?.Target));
+                    await proxyTls.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(), ct);
+
+                    await using var originTls = new SslStream(proxyTls);
+                    await originTls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                    {
+                        ServerCertificateSelectionCallback = (_, name) =>
+                        {
+                            originName = name;
+                            return ca.GetCertificateForHost(origin);
+                        },
+                    }, ct);
+                    var request = await new Http1ConnectionReader(originTls).ReadHeadAsync(ct);
+                    Assert.Equal(("GET", "/hello"), (request?.Method, request?.Target));
+                    await originTls.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\norigin"u8.ToArray(), ct);
+                }, ct);
+
+                using var handler = new HttpClientHandler
+                {
+                    Proxy = new WebProxy($"http://127.0.0.1:{config.Port}"),
+                    // The test client trusts Dev Proxy's interception certificate.
+                    ServerCertificateCustomValidationCallback = (_, _, _, _) => true,
+                };
+                using var client = new HttpClient(handler);
+                using var response = await client.GetAsync(new Uri($"https://{origin}/hello"), ct);
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                Assert.Equal("origin", await response.Content.ReadAsStringAsync(ct));
+                await server;
+                Assert.Equal(("localhost", origin), (proxyName, originName));
+            }
+            finally
+            {
+                await engine.StopAsync(CancellationToken.None);
+            }
+        }
+        finally
+        {
+            upstream.Stop();
+            paths.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Connect_TunnelsThroughProxyEvenToTheProxyAddress()
+    {
+        using var upstream = new TcpListener(IPAddress.Loopback, 0);
+        upstream.Start();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        var address = new Uri($"http://{upstream.LocalEndpoint}/");
+        using var connection = new UpstreamConnection(new FixedProxy(address), () => null);
+        var server = Task.Run(async () =>
+        {
+            using var upstreamClient = await upstream.AcceptTcpClientAsync(ct);
+            await using var stream = upstreamClient.GetStream();
+            var request = await new Http1ConnectionReader(stream).ReadHeadAsync(ct);
+            Assert.Equal(("CONNECT", upstream.LocalEndpoint.ToString()), (request?.Method, request?.Target));
+            await stream.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(), ct);
+        }, ct);
+
+        await using var tunnel = await connection.ConnectAsync(address, ct);
+        await server;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PlainHttp_ReportsUpstreamProxyAuthenticationFailureAsBadGateway(bool bypassed)
+    {
+        // Answers every request with 407, acting as the upstream proxy or, when bypassed, the origin.
+        using var server = new TcpListener(IPAddress.Loopback, 0);
+        server.Start();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = deadline.Token;
+        var paths = Directory.CreateTempSubdirectory("devproxy-upstream-407-");
+        var serving = Task.Run(async () =>
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                var client = await server.AcceptTcpClientAsync(ct);
+                _ = Task.Run(async () =>
+                {
+                    using (client)
+                    {
+                        var stream = client.GetStream();
+                        while (await new Http1ConnectionReader(stream).ReadHeadAsync(ct) is not null)
+                        {
+                            await stream.WriteAsync(
+                                "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"test\"\r\nContent-Length: 0\r\n\r\n"u8.ToArray(), ct);
+                        }
+                    }
+                }, ct);
+            }
+        }, ct);
+        try
+        {
+            using var ca = new CertificateAuthority(Path.Combine(paths.FullName, "root.pfx"), Path.Combine(paths.FullName, "leaves"));
+            var config = new TestProxyConfiguration { Port = 0, IPAddress = "127.0.0.1", AsSystemProxy = false };
+            var logs = new ExceptionCapturingLoggerFactory();
+            var origin = bypassed ? new Uri($"http://{server.LocalEndpoint}/") : new Uri("http://plain.devproxy.invalid/");
+            using var engine = new KestrelProxyEngine(ca, [], KestrelProxyHarness.BuildUrlsToWatch(origin.Authority), config, [], logs)
+            {
+                OutboundProxy = new FixedProxy(new Uri($"http://{server.LocalEndpoint}"), bypassed)
+                {
+                    Credentials = new NetworkCredential("test-user", "test-password"),
+                },
+            };
+            await engine.StartAsync(ct);
+            try
+            {
+                Assert.True(await engine.Started.WaitAsync(ct));
+                using var handler = new HttpClientHandler { Proxy = new WebProxy($"http://127.0.0.1:{config.Port}") };
+                using var client = new HttpClient(handler);
+                for (var i = 0; i < 2; i++)
+                {
+                    using var response = await client.GetAsync(origin, ct);
+                    Assert.Equal(bypassed ? HttpStatusCode.ProxyAuthenticationRequired : HttpStatusCode.BadGateway, response.StatusCode);
+                }
+            }
+            finally
+            {
+                await engine.StopAsync(CancellationToken.None);
+            }
+
+            Assert.Equal(bypassed ? 0 : 1,
+                logs.Entries.Count(entry => entry.Contains(UpstreamFailure.ProxyAuthenticationDiagnostic, StringComparison.Ordinal)));
+        }
+        finally
+        {
+            await deadline.CancelAsync();
+            server.Stop();
+            _ = await Record.ExceptionAsync(() => serving);
             paths.Delete(recursive: true);
         }
     }
@@ -371,13 +530,29 @@ public sealed class OutboundProxyIntegrationTests
         return Encoding.ASCII.GetString([.. head]);
     }
 
-    private sealed class FixedProxy(Uri address) : IWebProxy
+    // Trusts only the test CA, keeping the default hostname and chain checks.
+    private static RemoteCertificateValidationCallback TrustOnly(CertificateAuthority ca) =>
+        (_, certificate, _, errors) =>
+        {
+            if ((errors & ~SslPolicyErrors.RemoteCertificateChainErrors) != SslPolicyErrors.None || certificate is null)
+            {
+                return false;
+            }
+            using var chain = new X509Chain();
+            chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+            chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+            _ = chain.ChainPolicy.CustomTrustStore.Add(ca.RootCertificate);
+            using var leaf = X509CertificateLoader.LoadCertificate(certificate.GetRawCertData());
+            return chain.Build(leaf);
+        };
+
+    private sealed class FixedProxy(Uri address, bool bypass = false) : IWebProxy
     {
         public ICredentials? Credentials { get; set; }
 
         public Uri GetProxy(Uri destination) => address;
 
-        public bool IsBypassed(Uri host) => false;
+        public bool IsBypassed(Uri host) => bypass;
     }
 
     private sealed class ExceptionCapturingLoggerFactory : ILoggerFactory, ILogger

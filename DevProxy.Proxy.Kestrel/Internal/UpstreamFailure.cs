@@ -33,6 +33,9 @@ internal static class UpstreamFailure
     private const string ConnectionDiagnostic =
         "Could not connect to the upstream host. Check that the service is running and reachable.";
 
+    public const string ProxyAuthenticationDiagnostic =
+        "The upstream proxy rejected Dev Proxy's credentials. Check the credentials in the HTTP_PROXY variable Dev Proxy started with.";
+
     // SocketsHttpHandler reports only HostNotFound and TryAgain as NameResolutionError, so other
     // lookup failures (NoData, NoRecovery) arrive as ConnectionError. Check the socket error
     // first so they still get the DNS guidance.

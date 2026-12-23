@@ -49,7 +49,7 @@ internal sealed class UpstreamConnection(IWebProxy proxy, Func<IPEndPoint?> list
     public async Task<Stream> ConnectAsync(Uri destination, CancellationToken ct)
     {
         var upstream = proxy.IsBypassed(destination) ? null : proxy.GetProxy(destination);
-        if (upstream is null || upstream == destination)
+        if (upstream is null)
         {
             return await ConnectDirectAsync(destination, ct).ConfigureAwait(false);
         }
