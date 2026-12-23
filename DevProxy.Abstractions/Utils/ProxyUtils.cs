@@ -939,7 +939,14 @@ public static class ProxyUtils
         var resolver = new JSchemaPreloadedResolver();
         var loaded = new HashSet<string>(StringComparer.Ordinal) { GetUriWithoutFragment(baseUri).AbsoluteUri };
         // the references of an optional schema are optional too
-        var pending = new Queue<(Uri BaseUri, string Contents, bool IsOptional)>([(baseUri, schemaContents, false)]);
+        // schemas embedded in a loaded schema with their own $id don't need to
+        // be loaded, so they're registered as soon as the schema is loaded
+        var rootReferences = GetExternalSchemaReferences(baseUri, schemaContents);
+        loaded.UnionWith(rootReferences.Resources.Keys.Select(id => id.AbsoluteUri));
+        var pending = new Queue<(Uri BaseUri, SchemaReferences References, bool IsOptional)>([(baseUri, rootReferences, false)]);
+        // required references that couldn't be loaded, which are reported if
+        // a schema loaded later doesn't embed them
+        var failedRequired = new List<(Uri ReferenceUri, System.Runtime.ExceptionServices.ExceptionDispatchInfo Error)>();
         var totalLength = schemaContents.Length;
         var referencedSchemasCount = 0;
         var optionalReferencesTime = System.Diagnostics.Stopwatch.StartNew();
@@ -950,9 +957,7 @@ public static class ProxyUtils
         {
             if (pending.TryDequeue(out var schema))
             {
-                var references = GetExternalSchemaReferences(schema.BaseUri, schema.Contents);
-                // schemas embedded in a loaded schema with their own $id don't need to be loaded
-                loaded.UnionWith(references.ResourceIds.Select(id => id.AbsoluteUri));
+                var references = schema.References;
                 foreach (var (referenceUri, isOptional) in references.Required.Select(uri => (uri, schema.IsOptional)).Concat(references.Optional.Select(uri => (uri, true))))
                 {
                     if (isOptional)
@@ -964,6 +969,17 @@ public static class ProxyUtils
                         await LoadReferenceAsync(referenceUri, schema.BaseUri, isOptional: false);
                     }
                 }
+            }
+            else if (failedRequired.Count > 0)
+            {
+                foreach (var (referenceUri, error) in failedRequired)
+                {
+                    if (!loaded.Contains(referenceUri.AbsoluteUri))
+                    {
+                        error.Throw();
+                    }
+                }
+                failedRequired.Clear();
             }
             else if (deferred.TryDequeue(out var reference))
             {
@@ -1031,6 +1047,13 @@ public static class ProxyUtils
                 // the validator resolves it only if another reference points into it
                 return;
             }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                // it can be embedded in a schema that's loaded later
+                _ = loaded.Remove(referenceUri.AbsoluteUri);
+                failedRequired.Add((referenceUri, System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex)));
+                return;
+            }
             if (isOptional && totalLength + contents.Length > MaxSchemasLength)
             {
                 return;
@@ -1043,7 +1066,17 @@ public static class ProxyUtils
 
             contents = SetBaseUri(contents, referenceUri, retrievedFrom);
             resolver.Add(referenceUri, contents);
-            pending.Enqueue((retrievedFrom, contents, isOptional));
+            var loadedReferences = GetExternalSchemaReferences(retrievedFrom, contents);
+            // the validator doesn't find schemas embedded in a referenced schema
+            // by their $id, so they're added as schemas of their own
+            foreach (var (resourceId, resource) in loadedReferences.Resources)
+            {
+                if (loaded.Add(resourceId.AbsoluteUri))
+                {
+                    resolver.Add(resourceId, resource.ToString(Newtonsoft.Json.Formatting.None));
+                }
+            }
+            pending.Enqueue((retrievedFrom, loadedReferences, isOptional));
         }
     }
 
@@ -1144,7 +1177,7 @@ public static class ProxyUtils
     // keywords whose values are data, not schemas, so a $ref in them isn't a reference
     private static readonly HashSet<string> _schemaDataKeywords = new(["const", "default", "enum", "example", "examples"], StringComparer.Ordinal);
 
-    private sealed record SchemaReferences(HashSet<Uri> Required, HashSet<Uri> Optional, HashSet<Uri> ResourceIds);
+    private sealed record SchemaReferences(HashSet<Uri> Required, HashSet<Uri> Optional, Dictionary<Uri, JObject> Resources);
 
     /// <returns>
     /// The absolute URLs, without fragment, of the schemas that the schema references,
@@ -1192,7 +1225,7 @@ public static class ProxyUtils
             Uri.TryCreate(baseUri, id.Value<string>(), out var idUri))
         {
             baseUri = idUri;
-            _ = references.ResourceIds.Add(GetUriWithoutFragment(idUri));
+            _ = references.Resources.TryAdd(GetUriWithoutFragment(idUri), schema);
         }
 
         foreach (var property in schema.Properties())

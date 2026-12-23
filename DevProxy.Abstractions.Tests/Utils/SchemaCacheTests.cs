@@ -846,6 +846,47 @@ public sealed class SchemaCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task ResolvesReferenceToSchemaEmbeddedInReferencedBundle()
+    {
+        var bundleUri = new Uri(_schemaUri, "bundle.json");
+        var embeddedUri = new Uri(_schemaUri, "embedded.json");
+        using var handler = new Handler(request =>
+        {
+            if (request.RequestUri == bundleUri)
+            {
+                return Ok($$"""{ "definitions": { "embedded": { "$id": "{{embeddedUri}}", "required": ["name"] } } }""", "\"v1\"");
+            }
+            return request.RequestUri == _schemaUri
+                ? Ok($$"""{ "allOf": [{ "$ref": "{{embeddedUri}}" }, { "$ref": "{{bundleUri}}" }] }""", "\"v1\"")
+                : new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        using var client = new HttpClient(handler);
+
+        var result = await ValidateAsync(CreateCache(), client);
+
+        Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
+        Assert.Contains(result.Errors, e => e.Contains("name", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task UsesWorkingCopyWhenPendingUpdateIsLargerThanTheLimitOfTheLoad()
+    {
+        using var handler = new Handler(_ => Ok(AllowAnythingSchema, "\"v1\""));
+        using var client = new HttpClient(handler);
+        var cache = CreateCache();
+        cache.Commit(_schemaUri, await LoadAsync(cache, client, checkForUpdates: false), NullLogger.Instance);
+        var largerSchema = $$"""{ "type": "object", "description": "{{new string('x', 100)}}" }""";
+        handler.Respond = _ => Ok(largerSchema, "\"v2\"");
+        _now += TimeSpan.FromDays(2);
+        Assert.True((await LoadAsync(cache, client, checkForUpdates: true)).IsPending);
+
+        var document = await cache.LoadAsync(_schemaUri, client, AllowAnythingSchema.Length, SchemaCacheMode.CheckInBackground, NullLogger.Instance, CancellationToken.None);
+
+        Assert.Equal(AllowAnythingSchema, document.Contents);
+        Assert.NotEmpty(cache.GetPendingPaths(_schemaUri));
+    }
+
+    [Fact]
     public async Task ReadsSchemaInDeclaredCharset()
     {
         using var handler = new Handler(_ =>

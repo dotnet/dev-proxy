@@ -111,6 +111,14 @@ internal sealed class SchemaCache(string folder)
             TryDelete(pendingCopy.Value.Path);
             pendingCopy = null;
         }
+        // an update that's too large for this load, for example a reference that
+        // gets what's left of the size limit, is kept for loads that it fits
+        if (pendingCopy is not null && workingCopy is not null &&
+            pendingCopy.Value.Entry.Contents.Length > maxLength && workingCopy.Contents.Length <= maxLength)
+        {
+            logger.LogDebug("Updated copy of schema {SchemaUrl} is larger than {MaxLength} characters. Using the working copy", uri, maxLength);
+            pendingCopy = null;
+        }
         var entry = pendingCopy?.Entry ?? workingCopy;
         var pendingPath = pendingCopy?.Path;
         if (entry is null)
@@ -328,8 +336,9 @@ internal sealed class SchemaCache(string folder)
     private async Task<SchemaDocument> CheckForUpdateAsync(Uri uri, CacheEntry entry, string? pendingPath, HttpClient httpClient, int maxLength, ILogger logger, CancellationToken cancellationToken)
     {
         logger.LogDebug("Checking schema {SchemaUrl} for updates", uri);
-        // the update replaces this working copy only if it's still the working copy
-        var basedOn = GetVersion(ReadEntry(uri, GetEntryPath(uri)));
+        // the update replaces the working copy that the checked copy is based on,
+        // only if it's still the working copy
+        var basedOn = pendingPath is null ? GetVersion(entry) : entry.BasedOn;
         var retrievedFrom = entry.RedirectedTo is [.., var lastRedirect] ? lastRedirect : entry.Url;
         var response = await DownloadAsync(httpClient, uri, entry.ETag, maxLength, cancellationToken);
         if (response.Contents is null && response.Uri.AbsoluteUri != retrievedFrom)
