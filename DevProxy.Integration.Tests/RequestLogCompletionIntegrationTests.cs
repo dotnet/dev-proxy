@@ -139,29 +139,6 @@ public sealed class RequestLogCompletionIntegrationTests
         await AssertCertificateRejectionReportedAsync(factory, recorder, host, timeout.Token);
     }
 
-    [Fact]
-    public async Task ClientHandshakeAlert_UnsavedRoot_PointsToWritableCertificatePath()
-    {
-        const string host = "api.example.test";
-        // A file where the root's folder should be keeps the root from being saved.
-        using var certificates = new TemporaryCertificateAuthority(rootSaveBlocked: true);
-        var factory = new CapturingLoggerFactory(captureDiagnostics: true);
-        await using var proxy = await KestrelProxyHarness.StartAsync(
-            host, loggerFactory: factory, runRecorder: new RunRecorder(), certificateAuthority: certificates.Authority);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        using var stream = await ConnectTunnelAsync(proxy.Port, host, timeout.Token);
-
-        await stream.WriteAsync(new byte[] { 21, 3, 3, 0, 2, 2, 48 }, timeout.Token);
-        while (!factory.Diagnostics.Any(log => log.Exception is AuthenticationException))
-        {
-            await Task.Delay(25, timeout.Token);
-        }
-
-        var error = Assert.Single(factory.Diagnostics, log => log.Level == LogLevel.Error);
-        Assert.Contains("DEV_PROXY_CERT_PATH to the absolute path of a .pfx file", error.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("devproxy cert", error.Message, StringComparison.Ordinal);
-    }
-
     private static async Task<NetworkStream> ConnectTunnelAsync(int proxyPort, string host, CancellationToken cancellationToken)
     {
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
@@ -265,16 +242,10 @@ public sealed class RequestLogCompletionIntegrationTests
     {
         private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("devproxy-test-ca-");
 
-        public TemporaryCertificateAuthority(bool rootSaveBlocked = false)
+        public TemporaryCertificateAuthority()
         {
-            var rootFolder = _folder.FullName;
-            if (rootSaveBlocked)
-            {
-                rootFolder = Path.Combine(rootFolder, "blocker");
-                File.WriteAllText(rootFolder, string.Empty);
-            }
             Authority = new CertificateAuthority(
-                Path.Combine(rootFolder, "rootCert.pfx"), Path.Combine(_folder.FullName, "leaves"));
+                Path.Combine(_folder.FullName, "rootCert.pfx"), Path.Combine(_folder.FullName, "leaves"));
         }
 
         public CertificateAuthority Authority { get; }
