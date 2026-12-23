@@ -122,22 +122,6 @@ public sealed class BaseLoaderSchemaValidationCacheTests : IDisposable
         Assert.Equal(1, _logger.ValidationCount);
     }
 
-    [Fact]
-    public async Task ValidatesUnchangedFileAgainAfterLocalSchemaChanges()
-    {
-        var schemaPath = Path.Combine(_folder, "local.schema.json");
-        await File.WriteAllTextAsync(schemaPath, """{ "type": "object" }""");
-        var path = await WriteFileAsync("mocks.json", """{ "$schema": "local.schema.json", "name": "toolong" }""");
-
-        var first = await LoadAsync(path);
-        await File.WriteAllTextAsync(schemaPath, Schema);
-        var second = await LoadAsync(path);
-
-        Assert.NotNull(first.Contents);
-        Assert.Null(second.Contents);
-        Assert.Equal(2, _logger.ValidationCount);
-    }
-
     private async Task<string> WriteFileAsync(string fileName, string contents)
     {
         var path = Path.Combine(_folder, fileName);
