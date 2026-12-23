@@ -83,7 +83,8 @@
             "type": "string"
           },
           "enabled": {
-            "type": "boolean"
+            "type": "boolean",
+            "default": true
           },
           "pluginPath": {
             "type": "string"
