@@ -118,7 +118,8 @@ public sealed class KestrelProxyEngine(
             : null;
         var handler = new ProxyConnectionHandler(
             ca, forwarder, pipeline, watchList, processFilter, _logger,
-            inactivityTimer is null ? null : inactivityTimer.Reset);
+            inactivityTimer is null ? null : inactivityTimer.Reset,
+            runRecorder as IProxyFailureRecorder);
 
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
         _ = builder.WebHost.UseKestrelCore();

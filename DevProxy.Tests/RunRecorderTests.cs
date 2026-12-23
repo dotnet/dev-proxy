@@ -6,18 +6,21 @@ using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Proxy.Http;
 using DevProxy.Commands;
+using DevProxy.Logging;
 using DevProxy.Plugins;
 using DevProxy.Plugins.Behavior;
 using DevProxy.Plugins.Mocking;
 using DevProxy.Plugins.Reporters;
 using DevProxy.Plugins.Reporting;
 using DevProxy.Proxy;
+using DevProxy.Proxy.Kestrel;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Globalization;
 using System.Reflection;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Xunit;
 
@@ -25,6 +28,48 @@ namespace DevProxy.Tests;
 
 public sealed class RunRecorderTests
 {
+    [Fact]
+    public void GetSummary_CapsFailureGroupsWithoutLosingCounts()
+    {
+        var recorder = new RunRecorder();
+        IProxyFailureRecorder failures = recorder;
+        const string diagnostic = "Could not resolve the upstream host";
+        for (var i = 0; i < 100; i++)
+        {
+            Assert.True(failures.RecordProxyFailure($"host{i.ToString(CultureInfo.InvariantCulture)}.example.test", diagnostic));
+        }
+
+        Assert.False(failures.RecordProxyFailure("overflow.example.test", diagnostic));
+        Assert.False(failures.RecordProxyFailure("overflow.example.test", diagnostic));
+        Assert.False(failures.RecordProxyFailure("host0.example.test", diagnostic));
+
+        var summary = recorder.GetSummary();
+        Assert.Equal(100, summary.ProxyFailures.Count);
+        Assert.Equal(2, Assert.Single(summary.ProxyFailures, f => f.Host == "host0.example.test").Count);
+        Assert.Equal(2, summary.AdditionalProxyFailures);
+        Assert.Contains("without a host breakdown: 2", RunSummaryFormatter.FormatText(summary), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void GetSummary_CountsDistinctDiagnosticsForSameHostSeparately()
+    {
+        var recorder = new RunRecorder();
+        IProxyFailureRecorder failures = recorder;
+        const string host = "api.example.test";
+        const string dns = "Could not resolve the upstream host";
+        const string refused = "The upstream host refused the connection";
+
+        Assert.True(failures.RecordProxyFailure(host, dns));
+        Assert.True(failures.RecordProxyFailure(host, refused));
+        Assert.False(failures.RecordProxyFailure(host, dns));
+
+        var summary = recorder.GetSummary();
+        Assert.Equal(2, summary.ProxyFailures.Count);
+        Assert.Equal(2, Assert.Single(summary.ProxyFailures, f => f.Diagnostic == dns).Count);
+        Assert.Equal(1, Assert.Single(summary.ProxyFailures, f => f.Diagnostic == refused).Count);
+        Assert.Equal(0, summary.AdditionalProxyFailures);
+    }
+
     [Fact]
     public void GetSummary_SameTrafficWithAndWithoutChecks_DistinguishesPassedFromNotVerified()
     {
@@ -80,6 +125,31 @@ public sealed class RunRecorderTests
     }
 
     [Fact]
+    public void JsonSummaryRecord_IncludesProxyFailuresAndOverflowCount()
+    {
+        var recorder = new RunRecorder();
+        IProxyFailureRecorder failures = recorder;
+        const string diagnostic = "Could not resolve the upstream host.";
+        for (var i = 0; i < 100; i++)
+        {
+            _ = failures.RecordProxyFailure($"host{i.ToString(CultureInfo.InvariantCulture)}.example.test", diagnostic);
+        }
+        _ = failures.RecordProxyFailure("host0.example.test", diagnostic);
+        _ = failures.RecordProxyFailure("overflow.example.test", diagnostic);
+
+        using var record = JsonDocument.Parse(JsonOutputRecord.Format("summary", recorder.GetSummary()));
+
+        Assert.Equal("summary", record.RootElement.GetProperty("type").GetString());
+        var data = record.RootElement.GetProperty("data");
+        var first = data.GetProperty("proxyFailures")[0];
+        Assert.Equal("host0.example.test", first.GetProperty("host").GetString());
+        Assert.Equal(diagnostic, first.GetProperty("diagnostic").GetString());
+        Assert.Equal(2, first.GetProperty("count").GetInt64());
+        Assert.Equal(100, data.GetProperty("proxyFailures").GetArrayLength());
+        Assert.Equal(1, data.GetProperty("additionalProxyFailures").GetInt64());
+    }
+
+    [Fact]
     public void GetSummary_NoWatchedRequests_ReturnsNoTraffic()
     {
         var summary = new RunRecorder().GetSummary();
@@ -102,6 +172,19 @@ public sealed class RunRecorderTests
         Assert.Contains(lines, l => l.StartsWith("    - ", StringComparison.Ordinal) && l.Contains("in-process", StringComparison.Ordinal));
         Assert.DoesNotContain(lines, l => l.Contains('\r', StringComparison.Ordinal));
         Assert.DoesNotContain("Check that your app uses Dev Proxy", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FormatText_NoTrafficForCommandWithProxyFailures_KeepsCommandCausesAndReferencesFailures()
+    {
+        var recorder = new RunRecorder();
+        _ = ((IProxyFailureRecorder)recorder).RecordProxyFailure("api.example.test", "Could not resolve the upstream host.");
+
+        var lines = RunSummaryFormatter.FormatText(recorder.GetSummary(), forCommand: true).Split(Environment.NewLine);
+
+        Assert.Contains("  Proxy connection to api.example.test: Could not resolve the upstream host. (1x)", lines);
+        Assert.Contains("  None of the command's requests matched the URLs to watch. Likely causes:", lines);
+        Assert.Equal("  See also the proxy connection failures above.", lines[^1]);
     }
 
     [Fact]
