@@ -20,6 +20,7 @@ For CI/CD and agents, start Dev Proxy in the background and use its API instead 
 started=$(devproxy --config-file .devproxy/devproxyrc.json --detach --output json \
   --as-system-proxy false --install-cert false --port 0 --api-port 0 | grep '"type":"result"')
 pid=$(sed -E 's/.*"pid":([0-9]+).*/\1/' <<<"$started")
+trap 'devproxy stop --pid "$pid"' EXIT
 api_url=$(sed -E 's/.*"apiUrl":"([^"]+)".*/\1/' <<<"$started")
 TOKEN=$(devproxy api token --pid "$pid")
 
@@ -34,9 +35,9 @@ curl --noproxy '*' --fail -X POST "$api_url/proxy" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"recording": false}'
-
-devproxy stop --pid "$pid"
 ```
+
+The `EXIT` trap stops this instance even if a later command fails.
 
 Use `--record` to start recording automatically when Dev Proxy starts.
 
