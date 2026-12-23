@@ -51,7 +51,8 @@ if ($IsMacOS) {
 elseif ($IsWindows) {
     foreach ($location in 'CurrentUser', 'LocalMachine') {
         foreach ($store in Get-ChildItem "Cert:\$location" | Sort-Object Name) {
-            Write-Section "Cert:\$location\$($store.Name)" (Get-ChildItem $store.PSPath |
+            $path = "Cert:\$location\$($store.Name)"
+            Write-Section $path (Get-ChildItem $path |
                 ForEach-Object Thumbprint | Sort-Object)
         }
     }
