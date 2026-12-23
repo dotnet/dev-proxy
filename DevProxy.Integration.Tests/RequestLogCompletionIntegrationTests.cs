@@ -97,7 +97,9 @@ public sealed class RequestLogCompletionIntegrationTests
         const string host = "api.example.test";
         var factory = new CapturingLoggerFactory(captureDiagnostics: true);
         var recorder = new RunRecorder { FailOn = FailOn.NoTraffic };
-        await using var proxy = await KestrelProxyHarness.StartAsync(host, loggerFactory: factory, runRecorder: recorder);
+        using var certificates = new TemporaryCertificateAuthority();
+        await using var proxy = await KestrelProxyHarness.StartAsync(
+            host, loggerFactory: factory, runRecorder: recorder, certificateAuthority: certificates.Authority);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var stream = await ConnectTunnelAsync(proxy.Port, host, timeout.Token);
 
@@ -122,7 +124,9 @@ public sealed class RequestLogCompletionIntegrationTests
         const string host = "api.example.test";
         var factory = new CapturingLoggerFactory(captureDiagnostics: true);
         var recorder = new RunRecorder { FailOn = FailOn.NoTraffic };
-        await using var proxy = await KestrelProxyHarness.StartAsync(host, loggerFactory: factory, runRecorder: recorder);
+        using var certificates = new TemporaryCertificateAuthority();
+        await using var proxy = await KestrelProxyHarness.StartAsync(
+            host, loggerFactory: factory, runRecorder: recorder, certificateAuthority: certificates.Authority);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var stream = await ConnectTunnelAsync(proxy.Port, host, timeout.Token);
 
@@ -137,34 +141,23 @@ public sealed class RequestLogCompletionIntegrationTests
     public async Task ClientHandshakeAlert_UnsavedRoot_PointsToWritableCertificatePath()
     {
         const string host = "api.example.test";
-        var certificateFolder = Directory.CreateTempSubdirectory("devproxy-unsaved-root-");
-        try
-        {
-            // A file where the root's folder should be keeps the root from being saved.
-            var blocker = Path.Combine(certificateFolder.FullName, "blocker");
-            await File.WriteAllTextAsync(blocker, string.Empty);
-            using var ca = new CertificateAuthority(
-                Path.Combine(blocker, "rootCert.pfx"), Path.Combine(certificateFolder.FullName, "leaves"));
-            var factory = new CapturingLoggerFactory(captureDiagnostics: true);
-            await using var proxy = await KestrelProxyHarness.StartAsync(
-                host, loggerFactory: factory, runRecorder: new RunRecorder(), certificateAuthority: ca);
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            using var stream = await ConnectTunnelAsync(proxy.Port, host, timeout.Token);
+        // A file where the root's folder should be keeps the root from being saved.
+        using var certificates = new TemporaryCertificateAuthority(rootSaveBlocked: true);
+        var factory = new CapturingLoggerFactory(captureDiagnostics: true);
+        await using var proxy = await KestrelProxyHarness.StartAsync(
+            host, loggerFactory: factory, runRecorder: new RunRecorder(), certificateAuthority: certificates.Authority);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var stream = await ConnectTunnelAsync(proxy.Port, host, timeout.Token);
 
-            await stream.WriteAsync(new byte[] { 21, 3, 3, 0, 2, 2, 48 }, timeout.Token);
-            while (!factory.Diagnostics.Any(log => log.Exception is AuthenticationException))
-            {
-                await Task.Delay(25, timeout.Token);
-            }
-
-            var error = Assert.Single(factory.Diagnostics, log => log.Level == LogLevel.Error);
-            Assert.Contains("DEV_PROXY_CERT_PATH", error.Message, StringComparison.Ordinal);
-            Assert.DoesNotContain("devproxy cert", error.Message, StringComparison.Ordinal);
-        }
-        finally
+        await stream.WriteAsync(new byte[] { 21, 3, 3, 0, 2, 2, 48 }, timeout.Token);
+        while (!factory.Diagnostics.Any(log => log.Exception is AuthenticationException))
         {
-            certificateFolder.Delete(recursive: true);
+            await Task.Delay(25, timeout.Token);
         }
+
+        var error = Assert.Single(factory.Diagnostics, log => log.Level == LogLevel.Error);
+        Assert.Contains("DEV_PROXY_CERT_PATH to the path of a .pfx file", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("devproxy cert", error.Message, StringComparison.Ordinal);
     }
 
     private static async Task<NetworkStream> ConnectTunnelAsync(int proxyPort, string host, CancellationToken cancellationToken)
@@ -260,6 +253,35 @@ public sealed class RequestLogCompletionIntegrationTests
         }
 
         _ = Assert.Single(factory.LogsOfType(MessageType.FinishedProcessingRequest));
+    }
+
+    /// <summary>
+    /// A certificate authority with its root and leaf certificates in a temporary folder,
+    /// so that tests don't read or replace the shared Dev Proxy certificates.
+    /// </summary>
+    private sealed class TemporaryCertificateAuthority : IDisposable
+    {
+        private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("devproxy-test-ca-");
+
+        public TemporaryCertificateAuthority(bool rootSaveBlocked = false)
+        {
+            var rootFolder = _folder.FullName;
+            if (rootSaveBlocked)
+            {
+                rootFolder = Path.Combine(rootFolder, "blocker");
+                File.WriteAllText(rootFolder, string.Empty);
+            }
+            Authority = new CertificateAuthority(
+                Path.Combine(rootFolder, "rootCert.pfx"), Path.Combine(_folder.FullName, "leaves"));
+        }
+
+        public CertificateAuthority Authority { get; }
+
+        public void Dispose()
+        {
+            Authority.Dispose();
+            _folder.Delete(recursive: true);
+        }
     }
 
     /// <summary>
