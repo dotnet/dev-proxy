@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
+using DevProxy.Abstractions.Proxy;
 using DevProxy.Commands;
 using DevProxy.Logging;
 using Microsoft.Extensions.Configuration;
@@ -144,5 +145,27 @@ public class LoggingConfigurationTests
 
         var line = Assert.Single(writer.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
         Assert.Contains("\"type\":\"result\"", line, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void JsonFormatter_RequestLog_IncludesStructuredDataOnlyWhenSet()
+    {
+        var formatter = new JsonConsoleFormatter(Options.Create(new ProxyConsoleFormatterOptions()));
+        using var writer = new StringWriter(CultureInfo.InvariantCulture);
+        var withData = new RequestLog("503 ServiceUnavailable", MessageType.Chaos, "GET", "https://api.contoso.com/items")
+        {
+            Data = RequestLogEvent.CreateFault("503 ServiceUnavailable").ToJsonElement()
+        };
+        var withoutData = new RequestLog("Passed through", MessageType.PassedThrough, "GET", "https://api.contoso.com/items");
+
+        foreach (var requestLog in new[] { withData, withoutData })
+        {
+            formatter.Write(new LogEntry<RequestLog>(LogLevel.Information, "Tests", new EventId(0), requestLog, null, (state, _) => state.Message), null, writer);
+        }
+
+        var lines = writer.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert.Equal(2, lines.Length);
+        Assert.Contains("\"data\":{\"kind\":\"fault\",\"finding\":\"503 ServiceUnavailable\"}", lines[0], StringComparison.Ordinal);
+        Assert.DoesNotContain("\"data\"", lines[1], StringComparison.Ordinal);
     }
 }

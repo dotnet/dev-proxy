@@ -26,8 +26,5 @@
       "description": "The number of seconds to wait before retrying the request. Included on the Retry-After response header for dynamic throttling. Default: 5."
     }
   },
-  "required": [
-    "errorsFile"
-  ],
   "additionalProperties": false
 }

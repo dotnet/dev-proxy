@@ -13,8 +13,5 @@
       "description": "Path to the file containing the mock request."
     }
   },
-  "required": [
-    "mockFile"
-  ],
   "additionalProperties": false
 }

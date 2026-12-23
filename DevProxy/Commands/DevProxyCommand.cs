@@ -20,6 +20,7 @@ sealed class DevProxyCommand : RootCommand
 {
     private readonly IServiceProvider _serviceProvider;
     private readonly IEnumerable<IPlugin> _plugins;
+    private readonly PluginInitializer _pluginInitializer;
     private readonly ILogger _logger;
     private readonly IProxyConfiguration _proxyConfiguration;
     private readonly ISet<UrlToWatch> _urlsToWatch;
@@ -27,6 +28,7 @@ sealed class DevProxyCommand : RootCommand
     private readonly UpdateNotification _updateNotification;
     private readonly DevProxyConfigOptions _configOptions;
     private readonly RunRecorder _runRecorder;
+    private readonly HotReloadPorts _hotReloadPorts;
     private WebApplication? _app;
 
     internal static readonly TimeSpan NewVersionCheckTimeout = TimeSpan.FromSeconds(5);
@@ -498,6 +500,7 @@ sealed class DevProxyCommand : RootCommand
 
     public DevProxyCommand(
         IEnumerable<IPlugin> plugins,
+        PluginInitializer pluginInitializer,
         ISet<UrlToWatch> urlsToWatch,
         EnabledPluginDeclarations enabledPluginDeclarations,
         IProxyConfiguration proxyConfiguration,
@@ -505,10 +508,12 @@ sealed class DevProxyCommand : RootCommand
         UpdateNotification updateNotification,
         DevProxyConfigOptions configOptions,
         ILogger<DevProxyCommand> logger,
-        RunRecorder runRecorder) : base($"Start Dev Proxy\n\nAPI:\n  Dev Proxy exposes an authenticated REST API for runtime management.\n  Use --api-port (default: {proxyConfiguration.ApiPort}) and --api-ip-address (default: 127.0.0.1).\n  The API bind address is independent of --ip-address.\n  Run 'devproxy status' for the API URL and token, or 'devproxy api show' for endpoints\n  ('devproxy api show --output json' includes request and response schemas).\n  Set the DEV_PROXY_API_TOKEN environment variable (at least 32 characters) to use a fixed API token instead of a generated one.")
+        RunRecorder runRecorder,
+        HotReloadPorts hotReloadPorts) : base($"Start Dev Proxy\n\nAPI:\n  Dev Proxy exposes an authenticated REST API for runtime management.\n  Use --api-port (default: {proxyConfiguration.ApiPort}) and --api-ip-address (default: 127.0.0.1).\n  The API bind address is independent of --ip-address.\n  Run 'devproxy status' for the API URL and token, or 'devproxy api show' for endpoints\n  ('devproxy api show --output json' includes request and response schemas).\n  Set the DEV_PROXY_API_TOKEN environment variable (at least 32 characters) to use a fixed API token instead of a generated one.")
     {
         _serviceProvider = serviceProvider;
         _plugins = plugins;
+        _pluginInitializer = pluginInitializer;
         _urlsToWatch = urlsToWatch;
         _enabledPluginDeclarations = enabledPluginDeclarations;
         _proxyConfiguration = proxyConfiguration;
@@ -516,6 +521,7 @@ sealed class DevProxyCommand : RootCommand
         _configOptions = configOptions;
         _logger = logger;
         _runRecorder = runRecorder;
+        _hotReloadPorts = hotReloadPorts;
 
         ConfigureCommand();
     }
@@ -552,6 +558,10 @@ sealed class DevProxyCommand : RootCommand
         }
 
         IsPluginCommandRunning = IsPluginProvidedCommand(parseResult);
+        if (RunsPlugins(parseResult, IsPluginCommandRunning))
+        {
+            await _pluginInitializer.InitializeAsync(app.Lifetime.ApplicationStopping);
+        }
         var exitCode = await parseResult.InvokeAsync(null, app.Lifetime.ApplicationStopping);
 
         // Return exit code 2 for input validation and parse errors to distinguish
@@ -653,6 +663,21 @@ sealed class DevProxyCommand : RootCommand
         }
 
         return false;
+    }
+
+    // Plugins are constructed for every command, because they contribute options and
+    // commands, but initialized only when the command runs them: starting the proxy,
+    // devproxy run, devproxy stdio and the commands that plugins contribute.
+    // Help, version and parse errors don't run the command.
+    internal static bool RunsPlugins(ParseResult parseResult, bool isPluginCommand)
+    {
+        var command = parseResult.CommandResult.Command;
+        if (parseResult.Action is null || parseResult.Action != command.Action)
+        {
+            return false;
+        }
+
+        return isPluginCommand || command is RootCommand or RunCommand or StdioCommand;
     }
 
     internal static string? GetLeadingOptionsError(ParseResult parseResult, string[] args)
@@ -828,6 +853,17 @@ sealed class DevProxyCommand : RootCommand
             return 1;
         }
 
+        var useEphemeralProxyPort = _proxyConfiguration.Port == 0;
+        var useEphemeralApiPort = _proxyConfiguration.ApiPort == 0;
+        if (useEphemeralProxyPort && _hotReloadPorts.ProxyPort is int previousProxyPort)
+        {
+            _proxyConfiguration.Port = previousProxyPort;
+        }
+        if (useEphemeralApiPort && _hotReloadPorts.ApiPort is int previousApiPort)
+        {
+            _proxyConfiguration.ApiPort = previousApiPort;
+        }
+
         // Only one instance can be the system proxy. This also runs on every hot reload,
         // so a reload doesn't take the system proxy over from an instance that registered
         // while this one was restarting.
@@ -894,6 +930,11 @@ sealed class DevProxyCommand : RootCommand
 
             var serverAddresses = _app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>();
             var serverAddress = serverAddresses?.Addresses.FirstOrDefault();
+            _hotReloadPorts.ProxyPort = useEphemeralProxyPort ? _proxyConfiguration.Port : null;
+            _hotReloadPorts.ApiPort = useEphemeralApiPort &&
+                Uri.TryCreate(serverAddress, UriKind.Absolute, out var boundApiUri) && boundApiUri.Port > 0
+                ? boundApiUri.Port
+                : null;
             var address = ApiSecurity.GetApiUrl(serverAddress ??
                 new UriBuilder(Uri.UriSchemeHttp, _proxyConfiguration.ApiIpAddress, _proxyConfiguration.ApiPort).Uri.AbsoluteUri);
             _logger.LogInformation("Dev Proxy API listening on {Address}...", address);

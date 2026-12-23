@@ -116,7 +116,8 @@ sealed class JsonConsoleFormatter : ConsoleFormatter
             Url = requestLog.Url,
             Plugin = pluginName,
             RequestId = requestId?.ToString(CultureInfo.InvariantCulture),
-            Timestamp = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture)
+            Timestamp = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+            Data = requestLog.Data
         };
 
         var json = JsonSerializer.Serialize(logObject, _jsonOptions);
@@ -233,6 +234,7 @@ sealed class JsonConsoleFormatter : ConsoleFormatter
         public string? Plugin { get; set; }
         public string? RequestId { get; set; }
         public string? Timestamp { get; set; }
+        public JsonElement? Data { get; set; }
     }
 
     private sealed class JsonLogEntry
