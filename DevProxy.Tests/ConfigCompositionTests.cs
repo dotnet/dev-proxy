@@ -92,6 +92,46 @@ public sealed class ConfigCompositionTests : IDisposable
     }
 
     [Fact]
+    public async Task LoadsInlineConfigOfIncludedPlugins()
+    {
+        WriteFile("stripe/devproxyrc.yaml", $$"""
+            plugins:
+              - name: LatencyPlugin
+                pluginPath: {{PluginPath}}
+                config:
+                  minMs: 3
+                configSection: latency
+              - name: GenericRandomErrorPlugin
+                pluginPath: {{PluginPath}}
+                config:
+                  errorsFile: stripe-errors.json
+                  rate: 50
+            urlsToWatch:
+              - https://api.stripe.com/*
+            """);
+        WriteFile("stripe/stripe-errors.json", """
+            {
+              "errors": [
+                { "request": { "url": "https://api.stripe.com/*" }, "responses": [ { "statusCode": 500 } ] }
+              ]
+            }
+            """);
+        var rootConfigFile = WriteFile("devproxyrc.json", """{ "include": ["stripe/devproxyrc.yaml"] }""");
+
+        using var provider = BuildPlugins(rootConfigFile);
+        // Plugins resolve relative paths in their settings when they're initialized
+        await provider.GetRequiredService<PluginInitializer>().InitializeAsync(CancellationToken.None);
+        var plugin = Assert.Single(provider.GetServices<IPlugin>());
+
+        // the plugin with both config and configSection isn't loaded
+        Assert.Equal("GenericRandomErrorPlugin", plugin.Name);
+        Assert.Equal(50, GetConfigurationValue<int>(plugin, "Rate"));
+        Assert.Equal(
+            Path.Combine(_tempDir, "stripe", "stripe-errors.json"),
+            GetConfigurationValue<string>(plugin, "ErrorsFile"));
+    }
+
+    [Fact]
     public void RunsIncludedPluginsBeforeRootPlugins()
     {
         WriteFile("api/devproxyrc.json", $$"""

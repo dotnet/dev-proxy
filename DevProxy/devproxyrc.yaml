@@ -4,21 +4,14 @@
 
 plugins:
   - name: RetryAfterPlugin
-    enabled: true
-    pluginPath: "~appFolder/plugins/DevProxy.Plugins.dll"
 
   - name: GenericRandomErrorPlugin
-    enabled: true
-    pluginPath: "~appFolder/plugins/DevProxy.Plugins.dll"
-    configSection: genericRandomErrorPlugin
+    config:
+      errorsFile: devproxy-errors.yaml
+      rate: 50
 
 urlsToWatch:
   - "https://jsonplaceholder.typicode.com/*"
-
-genericRandomErrorPlugin:
-  # yaml-language-server: $schema=https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/genericrandomerrorplugin.schema.json
-  errorsFile: devproxy-errors.yaml
-  rate: 50
 
 logLevel: information
 newVersionNotification: stable

@@ -168,15 +168,20 @@
           },
           "enabled": {
             "type": "boolean",
-            "description": "Whether the plugin is enabled."
+            "description": "Whether the plugin is enabled.",
+            "default": true
           },
           "pluginPath": {
             "type": "string",
-            "description": "Path to the plugin DLL."
+            "description": "Path to the plugin assembly, relative to this configuration file. Omit it for plugins that ship with Dev Proxy."
           },
           "configSection": {
             "type": "string",
-            "description": "Name of the configuration section for this plugin instance."
+            "description": "Name of the root-level configuration section with the settings for this plugin instance. Use it for settings that multiple plugins share. Can't be combined with config."
+          },
+          "config": {
+            "type": "object",
+            "description": "Settings for this plugin instance. Settings of plugins that ship with Dev Proxy are validated against the plugin's schema. Can't be combined with configSection."
           },
           "urlsToWatch": {
             "type": "array",
@@ -187,8 +192,59 @@
           }
         },
         "required": [
-          "name",
-          "pluginPath"
+          "name"
+        ],
+        "not": {
+          "required": ["config", "configSection"]
+        },
+        "allOf": [
+          {
+            "$comment": "Validates the inline config of plugins that ship with Dev Proxy against the plugin's schema",
+            "if": {
+              "properties": {
+                "pluginPath": { "const": "~appFolder/plugins/DevProxy.Plugins.dll" }
+              }
+            },
+            "then": {
+              "allOf": [
+                { "if": { "properties": { "name": { "const": "ApiCenterMinimalPermissionsPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "apicenterminimalpermissionsplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "ApiCenterOnboardingPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "apicenteronboardingplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "ApiCenterProductionVersionPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "apicenterproductionversionplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "AuthPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "authplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "CachingGuidancePlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "cachingguidanceplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "CrudApiPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "crudapiplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "DevToolsPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "devtoolsplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "EntraMockResponsePlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "mockresponseplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "ExecutionSummaryPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "executionsummaryplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "GenericRandomErrorPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "genericrandomerrorplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "GraphMinimalPermissionsGuidancePlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "graphminimalpermissionsguidanceplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "GraphMinimalPermissionsPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "graphminimalpermissionsplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "GraphMockResponsePlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "mockresponseplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "GraphRandomErrorPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "graphrandomerrorplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "HarGeneratorPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "hargeneratorplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "HttpFileGeneratorPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "httpfilegeneratorplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "LanguageModelFailurePlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "languagemodelfailureplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "LanguageModelRateLimitingPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "languagemodelratelimitingplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "LatencyPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "latencyplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "MinimalCsomPermissionsPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "minimalcsompermissionsplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "MinimalPermissionsGuidancePlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "minimalpermissionsguidanceplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "MinimalPermissionsPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "minimalpermissionsplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "MockGeneratorPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "mockgeneratorplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "MockRequestPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "mockrequestplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "MockResponsePlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "mockresponseplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "MockStdioResponsePlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "mockstdioresponseplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "OAuthProviderMockPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "oauthprovidermockplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "OpenAITelemetryPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "openaitelemetryplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "OpenApiMockResponsePlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "openapimockresponseplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "OpenApiSpecGeneratorPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "openapispecgeneratorplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "OpenApiValidationPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "openapivalidationplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "RateLimitingPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "ratelimitingplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "RewritePlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "rewriteplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "TypeSpecGeneratorPlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "typespecgeneratorplugin.schema.json" } } } },
+                { "if": { "properties": { "name": { "const": "WebSocketMockResponsePlugin" } }, "required": ["name"] }, "then": { "properties": { "config": { "$ref": "websocketmockresponseplugin.schema.json" } } } }
+              ]
+            }
+          }
         ]
       }
     },

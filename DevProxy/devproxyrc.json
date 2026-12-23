@@ -2,25 +2,19 @@
   "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
     {
-      "name": "RetryAfterPlugin",
-      "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
+      "name": "RetryAfterPlugin"
     },
     {
       "name": "GenericRandomErrorPlugin",
-      "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "genericRandomErrorPlugin"
+      "config": {
+        "errorsFile": "devproxy-errors.json",
+        "rate": 50
+      }
     }
   ],
   "urlsToWatch": [
     "https://jsonplaceholder.typicode.com/*"
   ],
-  "genericRandomErrorPlugin": {
-    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/genericrandomerrorplugin.schema.json",
-    "errorsFile": "devproxy-errors.json",
-    "rate": 50
-  },
   "logLevel": "information",
   "newVersionNotification": "stable",
   "showSkipMessages": true,

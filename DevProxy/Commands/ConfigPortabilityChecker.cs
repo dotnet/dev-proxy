@@ -70,7 +70,7 @@ static partial class ConfigPortabilityChecker
     /// Input files that plugins read from a default path, relative to the
     /// configuration file, when the setting is omitted. <c>IsUsed</c> returns
     /// whether the plugin reads the file with its configuration section,
-    /// which is null when the plugin has no configSection.
+    /// which is null when the plugin has no configuration.
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, PluginDefaultInputFile> PluginDefaultInputFiles =
         new Dictionary<string, PluginDefaultInputFile>(StringComparer.Ordinal)
@@ -113,7 +113,7 @@ static partial class ConfigPortabilityChecker
     /// </summary>
     internal static void CheckFile(
         ConfigFile configFile,
-        IEnumerable<(int Index, string? Name, string? PluginPath, string? ConfigSection)> enabledPlugins,
+        IEnumerable<(int Index, string? Name, string? PluginPath, string? ConfigPath, string? ConfigDisplayPath)> enabledPlugins,
         bool portable,
         List<ConfigCommand.ValidationMessage> errors,
         List<ConfigCommand.ValidationMessage> warnings)
@@ -129,19 +129,20 @@ static partial class ConfigPortabilityChecker
         }
 
         var configSections = new List<string>();
-        foreach (var (index, name, pluginPath, configSectionName) in enabledPlugins)
+        foreach (var (index, name, pluginPath, configPath, configDisplayPath) in enabledPlugins)
         {
             // a missing plugin assembly is already reported as an error
             CheckPath(context, $"plugins[{index}].pluginPath", pluginPath, PathKind.Output);
-            CheckDefaultInputFile(context, index, name, configSectionName, configuration);
+            CheckDefaultInputFile(context, index, name, configPath, configDisplayPath, configuration);
 
-            if (string.IsNullOrWhiteSpace(configSectionName) ||
-                configSections.Contains(configSectionName, StringComparer.OrdinalIgnoreCase))
+            // plugins can share a section
+            if (string.IsNullOrWhiteSpace(configPath) ||
+                configSections.Contains(configPath, StringComparer.OrdinalIgnoreCase))
             {
                 continue;
             }
-            configSections.Add(configSectionName);
-            CheckPluginSection(context, configSectionName, configuration.GetSection(configSectionName));
+            configSections.Add(configPath);
+            CheckPluginSection(context, configDisplayPath ?? configPath, configuration.GetSection(configPath));
         }
     }
 
@@ -223,21 +224,21 @@ static partial class ConfigPortabilityChecker
         return configFolder;
     }
 
-    private static void CheckDefaultInputFile(CheckContext context, int index, string? pluginName, string? configSectionName, IConfiguration configuration)
+    private static void CheckDefaultInputFile(CheckContext context, int index, string? pluginName, string? configPath, string? configDisplayPath, IConfiguration configuration)
     {
         if (pluginName is null || !PluginDefaultInputFiles.TryGetValue(pluginName, out var input))
         {
             return;
         }
 
-        var section = string.IsNullOrWhiteSpace(configSectionName) ? null : configuration.GetSection(configSectionName);
+        var section = string.IsNullOrWhiteSpace(configPath) ? null : configuration.GetSection(configPath);
         var configuredValue = section?[input.Setting];
         if (!input.IsUsed(section))
         {
             return;
         }
 
-        var settingPath = section is null ? $"plugins[{index}]" : $"{configSectionName!.Replace(':', '.')}.{input.Setting}";
+        var settingPath = section is null ? $"plugins[{index}]" : $"{configDisplayPath ?? configPath}.{input.Setting}";
         // the plugin always reads this file, so a blank value points at a file that doesn't exist
         if (configuredValue is not null && string.IsNullOrWhiteSpace(configuredValue))
         {
@@ -261,13 +262,12 @@ static partial class ConfigPortabilityChecker
         if (!File.Exists(fullPath))
         {
             context.AddMachineDependent(settingPath,
-                $"{pluginName} reads '{input.DefaultValue}' by default, but file '{fullPath}' not found. Add it to the project or set '{input.Setting}' in the plugin's configuration section");
+                $"{pluginName} reads '{input.DefaultValue}' by default, but file '{fullPath}' not found. Add it to the project or set '{input.Setting}' in the plugin's configuration");
         }
     }
 
-    private static void CheckPluginSection(CheckContext context, string configSectionName, IConfigurationSection section)
+    private static void CheckPluginSection(CheckContext context, string settingPathPrefix, IConfigurationSection section)
     {
-        var settingPathPrefix = configSectionName.Replace(':', '.');
         foreach (var setting in section.GetChildren())
         {
             var settingPath = $"{settingPathPrefix}.{setting.Key}";

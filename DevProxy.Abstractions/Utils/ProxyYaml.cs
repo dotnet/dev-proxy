@@ -226,8 +226,10 @@ public static class ProxyYaml
             return longValue;
         }
 
-        // Check for floating point values
-        if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var doubleValue))
+        // Check for floating point values. JSON can't represent NaN or infinity,
+        // so keep those as strings
+        if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var doubleValue) &&
+            double.IsFinite(doubleValue))
         {
             return doubleValue;
         }

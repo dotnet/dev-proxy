@@ -226,6 +226,77 @@ public class PluginSchemaConsistencyTests(ITestOutputHelper output)
         Assert.Equal(expected, compared);
     }
 
+    [Theory]
+    [InlineData(typeof(LatencyPlugin), "latencyplugin.schema.json")]
+    [InlineData(typeof(DevProxy.Plugins.Mocking.GraphMockResponsePlugin), "mockresponseplugin.schema.json")]
+    [InlineData(typeof(RetryAfterPlugin), null)]
+    [InlineData(typeof(PluginSchemaConsistencyTests), null)]
+    public void GetBuiltInPluginSchemaUrl_ReturnsSchemaOfPluginOrItsBasePlugin(Type pluginType, string? expectedSchemaFile)
+    {
+        var version = GetCurrentVersion();
+
+        var schemaUrl = DevProxy.Abstractions.Utils.ProxyUtils.GetBuiltInPluginSchemaUrl(pluginType, version, _schemaFolder);
+
+        Assert.Equal(
+            expectedSchemaFile is null ? null : $"https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v{version}/{expectedSchemaFile}",
+            schemaUrl);
+    }
+
+    [Theory]
+    [InlineData("""{ "name": "RetryAfterPlugin" }""", true)]
+    [InlineData("""{ "name": "GenericRandomErrorPlugin", "config": { "errorsFile": "errors.json", "rate": 50 } }""", true)]
+    [InlineData("""{ "name": "GenericRandomErrorPlugin", "config": { "errorsFile": "errors.json", "rate": "high" } }""", false)]
+    [InlineData("""{ "name": "GenericRandomErrorPlugin", "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "config": { "rate": "high" } }""", false)]
+    [InlineData("""{ "name": "GraphMockResponsePlugin", "config": { "mocksFile": 1 } }""", false)]
+    [InlineData("""{ "name": "GenericRandomErrorPlugin", "pluginPath": "./custom.dll", "config": { "rate": "high" } }""", true)]
+    [InlineData("""{ "name": "ContosoPlugin", "pluginPath": "./contoso.dll", "config": { "tenant": "dev" } }""", true)]
+    [InlineData("""{ "name": "GenericRandomErrorPlugin", "config": { "errorsFile": "errors.json" }, "configSection": "errors" }""", false)]
+    public async Task ConfigSchema_ValidatesInlinePluginConfig(string pluginReference, bool expectedValid)
+    {
+        var version = GetCurrentVersion();
+        using var httpClient = new HttpClient(new OfflineHandler());
+
+        var result = await DevProxy.Abstractions.Utils.ProxyUtils.ValidateJsonAgainstSchemaAsync(
+            $$"""{ "plugins": [ {{pluginReference}} ], "urlsToWatch": [] }""",
+            $"https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v{version}/rc.schema.json",
+            httpClient,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
+            _schemaFolder,
+            version,
+            TimeSpan.FromSeconds(1),
+            CancellationToken.None);
+
+        Assert.Equal(expectedValid ? DevProxy.Abstractions.Utils.SchemaValidationStatus.Valid : DevProxy.Abstractions.Utils.SchemaValidationStatus.Invalid, result.Status);
+    }
+
+    private sealed class OfflineHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            throw new HttpRequestException("offline");
+    }
+
+    [Fact]
+    public void ConfigSchema_ValidatesInlineConfigOfEveryConfigurablePlugin()
+    {
+        var expected = typeof(LatencyPlugin).Assembly.GetTypes()
+            .Where(t => t.IsPublic && t.IsClass && !t.IsAbstract && typeof(IPlugin).IsAssignableFrom(t) && GetConfigurationType(t) is not null)
+            .ToDictionary(
+                t => t.Name,
+                t => $"{(_pluginsSharingSchema.TryGetValue(t.Name, out var sharedWith) ? sharedWith : t.Name).ToLowerInvariant()}.schema.json",
+                StringComparer.Ordinal);
+
+        var configSchema = JsonNode.Parse(File.ReadAllText(Path.Combine(_schemaFolder, "rc.schema.json")))!;
+        var actual = configSchema["properties"]!["plugins"]!["items"]!["allOf"]!.AsArray()
+            .SelectMany(c => c!["then"]!["allOf"]!.AsArray())
+            .ToDictionary(
+                c => c!["if"]!["properties"]!["name"]!["const"]!.GetValue<string>(),
+                c => c!["then"]!["properties"]!["config"]!["$ref"]!.GetValue<string>(),
+                StringComparer.Ordinal);
+
+        Assert.Equal(expected.OrderBy(e => e.Key, StringComparer.Ordinal), actual.OrderBy(e => e.Key, StringComparer.Ordinal));
+        Assert.All(actual.Values, schema => Assert.True(File.Exists(Path.Combine(_schemaFolder, schema)), $"{schema} not found"));
+    }
+
     private static Type? GetConfigurationType(Type plugin)
     {
         for (var type = plugin.BaseType; type is not null; type = type.BaseType)

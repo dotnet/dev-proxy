@@ -131,6 +131,7 @@ public abstract class BaseLoader(HttpClient httpClient, ILogger logger, IProxyCo
             return true;
         }
 
+        schemaUrl = ProxyUtils.ResolveSchemaUrl(schemaUrl, FilePath);
         ProxyUtils.ValidateSchemaVersion(schemaUrl, Logger);
 
         var cacheKey = SchemaValidationCache.CreateKey(FilePath, schemaUrl);

@@ -7,6 +7,7 @@ using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Utils;
 using DevProxy.Commands;
 using DevProxy.Plugins;
+using DevProxy.Proxy;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -316,6 +317,261 @@ namespace DevProxy.Tests
         }
 
         [Fact]
+        public void AddPlugins_InlineConfig_PassesConfigToPlugin()
+        {
+            var services = AddPlugins($$"""
+                {
+                  "plugins": [ { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": { "minMs": 10 } } ],
+                  "urlsToWatch": ["https://api.example.com/*"]
+                }
+                """);
+
+            using var provider = services
+                .AddSingleton<IProxyConfiguration>(new FakeProxyConfiguration())
+                .AddSingleton<HttpClient>()
+                .BuildServiceProvider();
+            var plugin = Assert.Single(provider.GetServices<IPlugin>());
+            var section = Assert.IsAssignableFrom<IConfigurationSection>(plugin.GetType().GetProperty("ConfigurationSection")!.GetValue(plugin));
+            Assert.Equal("plugins:0:config", section.Path);
+            Assert.Equal("10", section["minMs"]);
+        }
+
+        [Theory]
+        [InlineData(10, true)]
+        [InlineData(20, false)]
+        public void AddPlugins_InlineConfig_KeepsReloadStateOnlyWhenConfigIsUnchanged(int nextMinMs, bool isRetained)
+        {
+            static (ProxyReloadState State, PluginReloadIdentity Identity) Load(int minMs, ProxyReloadState? previous)
+            {
+                var services = AddPlugins($$"""
+                    {
+                      "plugins": [ { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": { "minMs": {{minMs}} } } ],
+                      "urlsToWatch": ["https://api.example.com/*"]
+                    }
+                    """);
+                using var provider = services
+                    .AddSingleton<IProxyConfiguration>(new FakeProxyConfiguration())
+                    .AddSingleton<HttpClient>()
+                    .BuildServiceProvider();
+                var state = provider.GetRequiredService<ProxyReloadState>();
+                if (previous is not null)
+                {
+                    state.ResumeFrom(previous, new ProxyState(), new RunRecorder());
+                }
+                Assert.True(PluginReloadIdentity.Instances.TryGetValue(Assert.Single(provider.GetServices<IPlugin>()), out var identity));
+                return (state, identity);
+            }
+
+            var (previousState, previousIdentity) = Load(10, null);
+            var (_, nextIdentity) = Load(nextMinMs, previousState);
+
+            Assert.Equal(isRetained, ReferenceEquals(previousIdentity, nextIdentity));
+        }
+
+        [Fact]
+        public void AddPlugins_PluginKeyDiffersFromPosition_PassesConfigOfThatKey()
+        {
+            // like the YAML provider, which drops an empty item, leaving a gap in the keys
+            var services = AddPlugins("""
+                { "urlsToWatch": ["https://api.example.com/*"] }
+                """, new()
+            {
+                ["plugins:1:name"] = "LatencyPlugin",
+                ["plugins:1:pluginPath"] = JsonSerializer.Deserialize<string>(RealPluginPath),
+                ["plugins:1:config:minMs"] = "10",
+            });
+
+            using var provider = services
+                .AddSingleton<IProxyConfiguration>(new FakeProxyConfiguration())
+                .AddSingleton<HttpClient>()
+                .BuildServiceProvider();
+            var plugin = Assert.Single(provider.GetServices<IPlugin>());
+            var section = Assert.IsAssignableFrom<IConfigurationSection>(plugin.GetType().GetProperty("ConfigurationSection")!.GetValue(plugin));
+            Assert.Equal("plugins:1:config", section.Path);
+            Assert.Equal("10", section["minMs"]);
+        }
+
+        [Fact]
+        public void AddPlugins_InvalidPluginDefinition_SkipsIt()
+        {
+            var services = AddPlugins($$"""
+                {
+                  "plugins": [
+                    { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "enabled": "maybe" },
+                    { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": { "minMs": 10 } }
+                  ],
+                  "urlsToWatch": ["https://api.example.com/*"]
+                }
+                """);
+
+            using var provider = services
+                .AddSingleton<IProxyConfiguration>(new FakeProxyConfiguration())
+                .AddSingleton<HttpClient>()
+                .BuildServiceProvider();
+            var plugin = Assert.Single(provider.GetServices<IPlugin>());
+            var section = Assert.IsAssignableFrom<IConfigurationSection>(plugin.GetType().GetProperty("ConfigurationSection")!.GetValue(plugin));
+            Assert.Equal("plugins:1:config", section.Path);
+        }
+
+        [Fact]
+        public void AddPlugins_YamlInlineConfigWithNaNElsewhere_RegistersPlugin()
+        {
+            var services = AddPlugins($$"""
+                plugins:
+                  - name: LatencyPlugin
+                    pluginPath: {{RealPluginPath}}
+                    config:
+                      minMs: 10
+                urlsToWatch:
+                  - https://api.example.com/*
+                ratio: NaN
+                """, fileName: "devproxyrc.yaml");
+
+            Assert.Contains(services, d => d.ServiceType == typeof(IProxyPlugin));
+        }
+
+        [Fact]
+        public void AddPlugins_YamlEmptyConfigAndConfigSection_DoesNotRegisterPlugin()
+        {
+            var services = AddPlugins($$"""
+                plugins:
+                  - name: LatencyPlugin
+                    pluginPath: {{RealPluginPath}}
+                    config: {}
+                    configSection: latency
+                urlsToWatch:
+                  - https://api.example.com/*
+                latency:
+                  minMs: 20
+                """, fileName: "devproxyrc.yaml");
+
+            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IProxyPlugin));
+        }
+
+        [Theory]
+        [InlineData("\"\"")]
+        [InlineData("null")]
+        public void AddPlugins_ConfigAndEmptyConfigSection_DoesNotRegisterPlugin(string configSection)
+        {
+            var services = AddPlugins($$"""
+                {
+                  "plugins": [ { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": { "minMs": 10 }, "configSection": {{configSection}} } ],
+                  "urlsToWatch": ["https://api.example.com/*"]
+                }
+                """);
+
+            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IProxyPlugin));
+        }
+
+        [Theory]
+        [InlineData("\"fast\"")]
+        [InlineData("5")]
+        [InlineData("true")]
+        [InlineData("null")]
+        [InlineData("[]")]
+        [InlineData("[1]")]
+        public void AddPlugins_NonObjectConfig_DoesNotRegisterPlugin(string config)
+        {
+            var services = AddPlugins($$"""
+                {
+                  "plugins": [ { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": {{config}} } ],
+                  "urlsToWatch": ["https://api.example.com/*"]
+                }
+                """);
+
+            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IProxyPlugin));
+        }
+
+        [Theory]
+        [InlineData("{}", "The pluginPath of plugin LatencyPlugin must be a string")]
+        [InlineData("[]", "The pluginPath of plugin LatencyPlugin must be a string")]
+        [InlineData("null", "The pluginPath of plugin LatencyPlugin must be a string")]
+        [InlineData("123", "The pluginPath of plugin LatencyPlugin must be a string")]
+        [InlineData("true", "The pluginPath of plugin LatencyPlugin must be a string")]
+        [InlineData("""{ "path": "plugins.dll" }""", "Skipping invalid plugin definition plugins:0")]
+        public void AddPlugins_PluginPathThatIsNotAString_DoesNotRegisterPlugin(string pluginPath, string expectedError)
+        {
+            var logger = new RecordingLogger();
+            var services = AddPlugins($$"""
+                {
+                  "plugins": [ { "name": "LatencyPlugin", "pluginPath": {{pluginPath}} } ],
+                  "urlsToWatch": ["https://api.example.com/*"]
+                }
+                """, logger: logger);
+
+            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IProxyPlugin));
+            Assert.Contains(logger.Messages, m => m.LogLevel == LogLevel.Error && m.Message.StartsWith(expectedError, StringComparison.Ordinal));
+        }
+
+        [Theory]
+        [InlineData("schemas/rc.schema.json", false)]
+        [InlineData("./schemas/v4.2.0/rc.schema.json", true)]
+        public void ResolveLocalSchemaUrl_RelativePathOfExistingFile_ResolvesToFileUrl(string schemaPath, bool versioned)
+        {
+            var directory = Directory.CreateTempSubdirectory("devproxy-schema-url-tests").FullName;
+            try
+            {
+                var schemaFile = Path.Combine(directory, schemaPath);
+                _ = Directory.CreateDirectory(Path.GetDirectoryName(schemaFile)!);
+                File.WriteAllText(schemaFile, "{}");
+
+                var resolved = PluginServiceExtensions.ResolveLocalSchemaUrl(schemaPath, Path.Combine(directory, "devproxyrc.json"));
+
+                Assert.Equal(new Uri(Path.GetFullPath(schemaFile)).AbsoluteUri, resolved);
+                Assert.Equal(versioned, ProxyUtils.IsVersionedSchemaUrl(resolved));
+                Assert.DoesNotContain("not a valid URL", ProxyUtils.GetSchemaVersionMismatchWarning(resolved, "4.2.0") ?? string.Empty, StringComparison.Ordinal);
+            }
+            finally
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+
+        [Theory]
+        [InlineData("not a url")]
+        [InlineData("schemas/missing.schema.json")]
+        [InlineData("https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json")]
+        public void ResolveLocalSchemaUrl_NotAnExistingLocalFile_ReturnsValueUnchanged(string schemaUrl)
+        {
+            var directory = Directory.CreateTempSubdirectory("devproxy-schema-url-tests").FullName;
+            try
+            {
+                Assert.Equal(schemaUrl, PluginServiceExtensions.ResolveLocalSchemaUrl(schemaUrl, Path.Combine(directory, "devproxyrc.json")));
+            }
+            finally
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+
+        [Fact]
+        public void AddPlugins_EmptyConfig_RegistersPlugin()
+        {
+            var services = AddPlugins($$"""
+                {
+                  "plugins": [ { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": {} } ],
+                  "urlsToWatch": ["https://api.example.com/*"]
+                }
+                """);
+
+            Assert.Contains(services, d => d.ServiceType == typeof(IProxyPlugin));
+        }
+
+        [Fact]
+        public void AddPlugins_ConfigAndConfigSection_DoesNotRegisterPlugin()
+        {
+            var services = AddPlugins($$"""
+                {
+                  "plugins": [ { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": { "minMs": 10 }, "configSection": "latency" } ],
+                  "urlsToWatch": ["https://api.example.com/*"],
+                  "latency": { "minMs": 20 }
+                }
+                """);
+
+            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IProxyPlugin));
+        }
+
+        [Fact]
         public async Task PluginInitializer_InitializesEachPluginOnce()
         {
             var plugins = new[] { new InitCountingPlugin(), new InitCountingPlugin() };
@@ -423,16 +679,22 @@ namespace DevProxy.Tests
             return pluginPath;
         }
 
-        private static ServiceCollection AddPlugins(string config)
+        private static ServiceCollection AddPlugins(string config, Dictionary<string, string?>? settings = null, string fileName = "devproxyrc.json", RecordingLogger? logger = null)
         {
             var directory = Directory.CreateTempSubdirectory("devproxy-plugin-tests").FullName;
             try
             {
-                var configFile = Path.Combine(directory, "devproxyrc.json");
+                var configFile = Path.Combine(directory, fileName);
                 File.WriteAllText(configFile, config);
-                var configuration = new ConfigurationBuilder().AddJsonFile(configFile).Build();
+                var configuration = new ConfigurationBuilder().AddConfigFile(configFile).AddInMemoryCollection(settings ?? []).Build();
                 var services = new ServiceCollection();
-                _ = services.AddLogging();
+                _ = services.AddLogging(builder =>
+                {
+                    if (logger is not null)
+                    {
+                        _ = builder.AddProvider(new RecordingLoggerProvider(logger));
+                    }
+                });
                 _ = services.AddPlugins(configuration, new DevProxyConfigOptions());
                 return services;
             }
@@ -449,6 +711,15 @@ namespace DevProxy.Tests
         }
 
         private const string DependencyName = "xunit.assert";
+
+        private sealed class RecordingLoggerProvider(RecordingLogger logger) : ILoggerProvider
+        {
+            public ILogger CreateLogger(string categoryName) => logger;
+
+            public void Dispose()
+            {
+            }
+        }
 
         private sealed class TempPlugin : IDisposable
         {

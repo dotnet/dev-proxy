@@ -16,6 +16,19 @@ namespace DevProxy.Tests;
 public sealed class ConfigValidateTests : IDisposable
 {
     private const string SectionSchemaUrl = "https://example.com/schemas/v0.0.0/plugin.schema.json";
+    private const string RootSchemaUrl = "https://example.com/schemas/v0.0.0/rc.schema.json";
+    // a project's config schema that's stricter than the plugin's schema
+    private const string RootSchema = """
+        {
+          "type": "object",
+          "properties": {
+            "plugins": {
+              "type": "array",
+              "items": { "properties": { "config": { "properties": { "rate": { "type": "integer", "maximum": 5 } } } } }
+            }
+          }
+        }
+        """;
     private const string SectionSchema = """
         {
           "type": "object",
@@ -152,6 +165,221 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
+    public async Task AcceptsInlinePluginConfig()
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": { "$schema": "{{SectionSchemaUrl}}", "rate": 1 } }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(GetPaths(result, "errors"));
+        // the test schema's version doesn't match Dev Proxy's
+        Assert.Equal(["plugins[0].config.$schema"], GetPaths(result, "warnings").Where(p => p.StartsWith("plugins", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task ValidatesInlineConfigOfBuiltInPluginWithoutSchema()
+    {
+        var result = await ValidateAsync($$"""
+            {
+              "plugins": [
+                { "name": "GenericRandomErrorPlugin", "pluginPath": {{RealPluginPath}}, "config": { "errorsFile": "errors.json", "rate": "high" } }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        Assert.Contains("plugins[0].config", GetPaths(result, "errors"));
+    }
+
+    [Fact]
+    public async Task ValidatesInlineConfigOfBuiltInPluginWithConfigSchema()
+    {
+        var schemaUrl = $"https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v{ProxyUtils.NormalizeVersion(ProxyUtils.ProductVersion)}/rc.schema.json";
+        var result = await ValidateAsync($$"""
+            {
+              "$schema": "{{schemaUrl}}",
+              "plugins": [
+                { "name": "GenericRandomErrorPlugin", "config": { "errorsFile": "errors.json", "rate": "high" } }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        var errors = GetMessages(result, "errors");
+        Assert.Contains(errors, e => e.Path == "schema" && e.Message.Contains("plugins[0].config.rate", StringComparison.Ordinal));
+        Assert.DoesNotContain(errors, e => e.Path == "plugins[0].config");
+    }
+
+    [Fact]
+    public async Task ReportsConfigSchemaErrorsInInlineConfigThatThePluginSchemaDoesNotReport()
+    {
+        var result = await ValidateAsync($$"""
+            {
+              "$schema": "{{RootSchemaUrl}}",
+              "plugins": [
+                { "name": "GenericRandomErrorPlugin", "pluginPath": {{RealPluginPath}}, "config": { "errorsFile": "errors.json", "rate": 50 } },
+                { "name": "GenericRandomErrorPlugin", "pluginPath": {{RealPluginPath}}, "config": { "errorsFile": "errors.json", "rate": "high" } }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        var errors = GetMessages(result, "errors");
+        // only the project's schema limits the rate to 5
+        Assert.Contains(errors, e => e.Path == "schema" && e.Message.Contains("plugins[0].config.rate", StringComparison.Ordinal));
+        // both schemas report the invalid type, which is reported once
+        Assert.Single(errors, e => e.Path == "plugins[1].config" || e.Message.Contains("plugins[1].config", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AcceptsPlaceholderForNonStringValueInInlinePluginConfig()
+    {
+        var schemaUrl = $"https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v{ProxyUtils.NormalizeVersion(ProxyUtils.ProductVersion)}/rc.schema.json";
+        var result = await ValidateAsync($$"""
+            {
+              "$schema": "{{schemaUrl}}",
+              "plugins": [
+                { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": { "minMs": "${MIN_DELAY}", "maxMs": 100 } }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        Assert.DoesNotContain(GetMessages(result, "errors"), e => e.Path == "schema" || e.Path.StartsWith("plugins", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task SkipsInlinePluginConfigChecksOfConfigSchemaWhenSchemaValidationIsDisabled()
+    {
+        var schemaUrl = $"https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v{ProxyUtils.NormalizeVersion(ProxyUtils.ProductVersion)}/rc.schema.json";
+        var result = await ValidateAsync($$"""
+            {
+              "$schema": "{{schemaUrl}}",
+              "validateSchemas": false,
+              "plugins": [
+                { "name": "GenericRandomErrorPlugin", "config": { "errorsFile": "errors.json", "rate": "high" } }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        Assert.DoesNotContain(GetMessages(result, "errors"), e => e.Message.Contains("plugins[0].config", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("\"high\"", "String")]
+    [InlineData("[]", "Array")]
+    [InlineData("null", "Null")]
+    public async Task ReportsInlinePluginConfigThatIsNotAnObject(string config, string kind)
+    {
+        var schemaUrl = $"https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v{ProxyUtils.NormalizeVersion(ProxyUtils.ProductVersion)}/rc.schema.json";
+        var result = await ValidateAsync($$"""
+            {
+              "$schema": "{{schemaUrl}}",
+              "plugins": [
+                { "name": "Plugin", "pluginPath": "plugin.dll", "enabled": false, "config": {{config}} }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        // reported once, not also by the config schema
+        var error = Assert.Single(GetMessages(result, "errors"), e => e.Path == "plugins[0].config" || e.Message.Contains("plugins[0].config", StringComparison.Ordinal));
+        Assert.Equal("plugins[0].config", error.Path);
+        Assert.Equal($"Expected an object but got {kind}", error.Message);
+    }
+
+    [Theory]
+    [InlineData(false, "{}", "Object")]
+    [InlineData(true, "{}", "Object")]
+    [InlineData(false, "null", "Null")]
+    [InlineData(true, "null", "Null")]
+    public async Task ReportsPluginPathThatIsNotAString(bool withSchema, string pluginPath, string kind)
+    {
+        var schemaUrl = $"https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v{ProxyUtils.NormalizeVersion(ProxyUtils.ProductVersion)}/rc.schema.json";
+        var result = await ValidateAsync($$"""
+            {
+              {{(withSchema ? $"\"$schema\": \"{schemaUrl}\"," : "")}}
+              "plugins": [
+                { "name": "LatencyPlugin", "pluginPath": {{pluginPath}} }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        // reported once, not also by the config schema
+        var error = Assert.Single(GetMessages(result, "errors"), e => e.Path == "plugins[0].pluginPath" || e.Message.Contains("pluginPath", StringComparison.Ordinal));
+        Assert.Equal("plugins[0].pluginPath", error.Path);
+        Assert.Equal($"Expected a string but got {kind}", error.Message);
+    }
+
+    [Fact]
+    public async Task ReportsInvalidInlinePluginConfig()
+    {
+        var result = await ValidateAsync($$"""
+            {
+              "plugins": [
+                { "name": "Plugin", "pluginPath": "plugin.dll", "config": { "$schema": "{{SectionSchemaUrl}}", "rate": "high" } }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        Assert.Contains("plugins[0].config", GetPaths(result, "errors"));
+    }
+
+    [Theory]
+    [InlineData("\"mySection\"", true, false)]
+    [InlineData("\"\"", true, false)]
+    [InlineData("null", true, false)]
+    [InlineData("\"mySection\"", false, false)]
+    [InlineData("\"\"", true, true)]
+    [InlineData("\"mySection\"", false, true)]
+    public async Task ReportsPluginWithBothConfigAndConfigSection(string configSection, bool enabled, bool withConfigSchema)
+    {
+        var schema = withConfigSchema
+            ? $"\"$schema\": \"https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v{ProxyUtils.NormalizeVersion(ProxyUtils.ProductVersion)}/rc.schema.json\","
+            : string.Empty;
+        var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
+            {
+              {{schema}}
+              "plugins": [
+                { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "enabled": {{(enabled ? "true" : "false")}}, "config": {}, "configSection": {{configSection}} }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"],
+              "mySection": {}
+            }
+            """);
+
+        Assert.Equal(2, exitCode);
+        var error = Assert.Single(GetMessages(result, "errors"));
+        Assert.Equal("plugins[0]", error.Path);
+        Assert.Contains("'config' and 'configSection'", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task UsesBuiltInPluginsAssemblyWhenPluginPathIsOmitted()
+    {
+        var result = await ValidateAsync("""
+            {
+              "plugins": [ { "name": "LatencyPlugin" } ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        // the tests don't ship the built-in plugins assembly
+        var error = Assert.Single(GetMessages(result, "errors"));
+        Assert.Equal("plugins[0].pluginPath", error.Path);
+        Assert.EndsWith($"plugins{Path.DirectorySeparatorChar}DevProxy.Plugins.dll' not found", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ResolvesConfigSectionWithColonInPropertyName()
     {
         var result = await ValidateAsync($$"""
@@ -182,24 +410,6 @@ public sealed class ConfigValidateTests : IDisposable
             }
             """);
 
-        Assert.Contains("mySection", GetPaths(result, "errors"));
-    }
-
-    [Fact]
-    public async Task ReportsNonObjectConfigSectionRejectedBySchema()
-    {
-        var result = await ValidateAsync($$"""
-            {
-              "plugins": [
-                { "name": "Plugin", "enabled": true, "pluginPath": "plugin.dll", "configSection": "mySection" }
-              ],
-              "urlsToWatch": ["https://api.example.com/*"],
-              "mySection": [],
-              "mySection:$schema": "{{SectionSchemaUrl}}"
-            }
-            """);
-
-        Assert.False(result.GetProperty("valid").GetBoolean());
         Assert.Contains("mySection", GetPaths(result, "errors"));
     }
 
@@ -426,8 +636,27 @@ public sealed class ConfigValidateTests : IDisposable
         Assert.DoesNotContain("configFile", GetPaths(result, "errors"));
     }
 
+    [Fact]
+    public async Task MergesInlinePluginConfigFromYamlMergeKeysLikeStartup()
+    {
+        var result = await ValidateAsync($$"""
+            x-base: &base
+              name: GenericRandomErrorPlugin
+              pluginPath: {{RealPluginPath}}
+              config:
+                errorsFile: errors.json
+            plugins:
+              - <<: *base
+                config:
+                  rate: 50
+            urlsToWatch:
+              - https://api.example.com/*
+            """, "devproxyrc.yaml");
+
+        Assert.DoesNotContain(GetMessages(result, "errors"), e => e.Path.StartsWith("plugins", StringComparison.Ordinal) || e.Message.Contains("errorsFile", StringComparison.Ordinal));
+    }
+
     [Theory]
-    [InlineData(new[] { "validate" }, true)]
     [InlineData(new[] { "config", "validate" }, true)]
     [InlineData(new[] { "validate", "--output", "json" }, true)]
     [InlineData(new[] { "config", "validate", "--output=json" }, true)]
@@ -492,6 +721,29 @@ public sealed class ConfigValidateTests : IDisposable
         Assert.Equal(0, exitCode);
         Assert.Empty(GetPaths(result, "errors"));
         Assert.DoesNotContain(GetPaths(result, "warnings"), p => !p.EndsWith("$schema", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ValidatesInlineConfigOfIncludedPlugins()
+    {
+        var includedConfig = WriteIncludedConfig("api/devproxyrc.json", $$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": { "$schema": "{{SectionSchemaUrl}}", "rate": "fast" } },
+                { "name": "LatencyPlugin", "pluginPath": {{RealPluginPath}}, "config": {}, "configSection": "latency" }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        var (exitCode, result) = await ValidateWithExitCodeAsync("""{ "include": ["api/devproxyrc.json"] }""");
+
+        Assert.Equal(2, exitCode);
+        var errors = result.GetProperty("errors").EnumerateArray()
+            .Select(e => (Path: e.GetProperty("path").GetString()!, Source: e.GetProperty("source").GetString()))
+            .ToList();
+        Assert.Contains(errors, e => e.Path == "plugins[0].config" && e.Source == includedConfig);
+        Assert.Contains(errors, e => e.Path == "plugins[1]" && e.Source == includedConfig);
     }
 
     [Fact]
@@ -946,6 +1198,20 @@ public sealed class ConfigValidateTests : IDisposable
 
         Assert.Equal(2, exitCode);
         Assert.Equal([expectedPath], GetPaths(result, "errors"));
+    }
+
+    [Fact]
+    public async Task ReportsMissingDefaultInputFileOfInlinePluginConfig()
+    {
+        var (exitCode, result) = await ValidateWithExitCodeAsync($$"""
+            {
+              "plugins": [{ "name": "MockResponsePlugin", "pluginPath": {{RealPluginPath}}, "config": {} }],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """, portable: true);
+
+        Assert.Equal(2, exitCode);
+        Assert.Contains("plugins[0].config.mocksFile", GetPaths(result, "errors"));
     }
 
     [Theory]
@@ -1574,6 +1840,22 @@ public sealed class ConfigValidateTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("https://contoso.com/devproxy/rc.schema.json")]
+    [InlineData("https://contoso.com/schemas/latest/rc.schema.json")]
+    [InlineData("https://contoso.com/rc.schema.json")]
+    public void SkipsVersionCheckForUnversionedSchema(string schemaUrl)
+    {
+        Assert.False(ProxyUtils.IsVersionedSchemaUrl(schemaUrl));
+        Assert.Null(ProxyUtils.GetSchemaVersionMismatchWarning(schemaUrl, "4.2.0"));
+    }
+
+    [Fact]
+    public void StillWarnsAboutInvalidSchemaUrl() =>
+        Assert.Equal(
+            "The $schema value 'not a url' is not a valid URL. Schema version could not be validated.",
+            ProxyUtils.GetSchemaVersionMismatchWarning("not a url", "4.2.0"));
+
     [Fact]
     public async Task IgnoresLegacyRequiredVersionSetting()
     {
@@ -1630,6 +1912,78 @@ public sealed class ConfigValidateTests : IDisposable
             var error = Assert.Single(GetMessages(result, "errors"), m => m.Path == "package.json");
             Assert.Contains("npx devproxy config validate -c \"devproxyrc.json\"", error.Message, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public async Task AcceptsInlineConfigThatOverridesOneSettingWithoutRestatingDefaultFiles()
+    {
+        var result = await ValidateAsync($$"""
+            {
+              "plugins": [
+                { "name": "MockResponsePlugin", "pluginPath": {{RealPluginPath}}, "config": { "blockUnmockedRequests": true } },
+                { "name": "GenericRandomErrorPlugin", "pluginPath": {{RealPluginPath}}, "config": { "rate": 50 } }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        Assert.DoesNotContain(GetMessages(result, "errors"), e => e.Message.Contains("Required properties", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ReportsInvalidLocalSchemaPathAsNotValidated()
+    {
+        var result = await ValidateAsync("""
+            {
+              "$schema": "schemas/\u0000.json",
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """);
+
+        Assert.Contains(GetPaths(result, "warnings"), p => p == "$schema");
+    }
+
+    [Fact]
+    public async Task DoesNotWarnAboutRelativeSchemaPathOfPluginSection()
+    {
+        var schemasFolder = Directory.CreateDirectory(Path.Combine(_tempDir, "schemas")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(schemasFolder, "latency.schema.json"), """{ "type": "object" }""");
+        var config = $$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "latency" }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"],
+              "latency": { "$schema": "schemas/latency.schema.json", "minMs": 10 }
+            }
+            """;
+
+        var result = await ValidateAsync(config);
+
+        Assert.DoesNotContain(GetMessages(result, "warnings"), w => w.Message.Contains("not a valid URL", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ValidatesAgainstLocalSchemaRelativeToConfigFile()
+    {
+        var schemasFolder = Directory.CreateDirectory(Path.Combine(_tempDir, "schemas")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(schemasFolder, "base.schema.json"), """{ "type": "object", "required": ["urlsToWatch"] }""");
+        var projectSchema = Path.Combine(schemasFolder, "project.schema.json");
+        await File.WriteAllTextAsync(projectSchema, """{ "allOf": [{ "$ref": "base.schema.json" }], "required": ["customSetting"] }""");
+        const string config = """
+            {
+              "$schema": "schemas/project.schema.json",
+              "urlsToWatch": ["https://api.example.com/*"]
+            }
+            """;
+
+        var result = await ValidateAsync(config);
+        // a local schema isn't cached, so a change applies right away
+        await File.WriteAllTextAsync(projectSchema, """{ "allOf": [{ "$ref": "base.schema.json" }] }""");
+        var resultAfterChange = await ValidateAsync(config);
+
+        Assert.Contains(GetMessages(result, "errors"), e => e.Message.Contains("customSetting", StringComparison.Ordinal));
+        Assert.DoesNotContain(GetMessages(resultAfterChange, "errors"), e => e.Message.Contains("customSetting", StringComparison.Ordinal));
     }
 
     private async Task<JsonElement> ValidateAsync(string config, string fileName = "devproxyrc.json") =>
@@ -1744,9 +2098,12 @@ public sealed class ConfigValidateTests : IDisposable
     private sealed class SchemaHandler : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(request.RequestUri?.ToString() == SectionSchemaUrl
-                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(SectionSchema, Encoding.UTF8, "application/json") }
-                : new HttpResponseMessage(HttpStatusCode.NotFound));
+            Task.FromResult(request.RequestUri?.ToString() switch
+            {
+                SectionSchemaUrl => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(SectionSchema, Encoding.UTF8, "application/json") },
+                RootSchemaUrl => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(RootSchema, Encoding.UTF8, "application/json") },
+                _ => new HttpResponseMessage(HttpStatusCode.NotFound)
+            });
     }
 
     private sealed class CapturingLogger : ILogger
