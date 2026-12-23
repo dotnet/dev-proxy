@@ -107,7 +107,10 @@ Create a concise test matrix before execution:
 | Adjacent regression | Existing behavior affected by the change | Previous behavior preserved | None, or each required exception | OS and private paths | Section 4 controls | Record verified cleanup |
 
 Adapt the cases to the PR; do not add irrelevant tests just to fill the table.
-Translate each acceptance criterion into a measurable assertion, including
+Derive expected results from the original issue or user request and explicit
+maintainer decisions, not from review suggestions. Include boundary cases
+that exercise a requirement or a plausible regression caused by the diff.
+Translate each acceptance criterion in this PR's scope into a measurable assertion, including
 status codes, headers, bodies, generated files, exit codes, or timing thresholds
 as appropriate. For a bug fix, include the reported reproduction.
 
@@ -278,9 +281,10 @@ for confirmation. Choose the review event based only on evidence:
 - **Approve:** All necessary functional scenarios and required validation pass
   on the current head, with cleanup verified. Scope the approval to functional testing; it does not
   replace code review.
-- **Request changes:** A reproducible functional defect attributable to the PR
-  prevents the expected behavior. Include reproduction steps, expected versus
-  actual results, and relevant evidence.
+- **Request changes:** A reproducible failure of the agreed outcome or a
+  regression introduced by the PR. Include reproduction steps, expected
+  versus actual results, and relevant evidence. Unrelated bugs and requests
+  for additional functionality don't block approval.
 - **Comment only:** Essential tests are blocked or inconclusive, the PR is a
   draft, or available evidence cannot justify approval or a change request.
   Environmental failures alone are not grounds for requesting changes.

@@ -4,6 +4,12 @@
 
 Dev Proxy is a cross-platform .NET API simulator and proxy for testing how applications handle API failures, rate limits, latency, and more.
 
+## Scope
+
+Start from the original issue or, if there is none, the user's request. Identify the observable outcome, acceptance criteria and exclusions. Apply explicit maintainer decisions. A review comment or a test written for a new scenario doesn't add a requirement.
+
+Implement the smallest change that delivers that outcome without regressing existing behavior. For each change beyond that, ask: **What requirement would fail or what working behavior would break without this change?** If neither, leave it out, even if the finding is real. Ask before expanding scope. Apply the same rule to tests and docs.
+
 ## Critical (Non-Obvious)
 
 - **Proxy engine:** Built on [ASP.NET Core Kestrel](https://learn.microsoft.com/aspnet/core/fundamentals/servers/kestrel) (a custom forward-proxy + MITM engine; see `DevProxy.Proxy.Kestrel`)
