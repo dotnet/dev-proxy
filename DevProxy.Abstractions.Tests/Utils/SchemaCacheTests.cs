@@ -796,6 +796,56 @@ public sealed class SchemaCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task DoesNotCommitUpdateThatFinishedAfterAnotherInstanceUpdatedTheWorkingCopy()
+    {
+        using var handler = new Handler(_ => Ok(RequireNameSchema, "\"v1\""));
+        using var client = new HttpClient(handler);
+        var cache = CreateCache();
+        cache.Commit(_schemaUri, await LoadAsync(cache, client, checkForUpdates: false), NullLogger.Instance);
+        _now += TimeSpan.FromDays(2);
+        var slowResponseReceived = new TaskCompletionSource();
+        var releaseSlowResponse = new TaskCompletionSource();
+        handler.RespondAsync = async (_, _) =>
+        {
+            slowResponseReceived.SetResult();
+            await releaseSlowResponse.Task;
+            return Ok("""{ "type": "object", "description": "older" }""", "\"v2\"");
+        };
+        var slowCheck = LoadAsync(cache, client, checkForUpdates: true);
+        await slowResponseReceived.Task;
+        // another instance checks and commits a newer copy in the meantime
+        handler.RespondAsync = null;
+        handler.Respond = _ => Ok(AllowAnythingSchema, "\"v3\"");
+        _now += TimeSpan.FromMinutes(1);
+        var otherCache = CreateCache();
+        otherCache.Commit(_schemaUri, await LoadAsync(otherCache, client, checkForUpdates: true), NullLogger.Instance);
+        _now += TimeSpan.FromMinutes(1);
+        releaseSlowResponse.SetResult();
+
+        cache.Commit(_schemaUri, await slowCheck, NullLogger.Instance);
+
+        Assert.Equal(AllowAnythingSchema, (await LoadWorkingCopyAsync(cache, client)).Contents);
+        Assert.Empty(cache.GetPendingPaths(_schemaUri));
+    }
+
+    [Fact]
+    public async Task DoesNotReuseSchemaParsedForDifferentTrustedDomains()
+    {
+        using var handler = new Handler(_ => Ok(RequireNameSchema, "\"v1\""));
+        using var client = new HttpClient(handler);
+        var cache = CreateCache();
+        var trusted = await ProxyUtils.ValidateJsonAgainstSchemaAsync("{}", _schemaUri.AbsoluteUri, client, NullLogger.Instance,
+            null, "0.0.0", TimeSpan.FromSeconds(5), CancellationToken.None, schemaCache: cache, trustedDomains: ["example.com", "contoso.com"]);
+
+        // one entry that doesn't match either domain
+        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync("{}", _schemaUri.AbsoluteUri, client, NullLogger.Instance,
+            null, "0.0.0", TimeSpan.FromSeconds(5), CancellationToken.None, schemaCache: cache, trustedDomains: ["example.com\ncontoso.com"]);
+
+        Assert.Equal(SchemaValidationStatus.Invalid, trusted.Status);
+        Assert.Equal(SchemaValidationStatus.SchemaNotTrusted, result.Status);
+    }
+
+    [Fact]
     public async Task ReadsSchemaInDeclaredCharset()
     {
         using var handler = new Handler(_ =>

@@ -742,7 +742,8 @@ public static class ProxyUtils
         cancellationToken.ThrowIfCancellationRequested();
 
         var schemaUri = new Uri(schemaUrl);
-        var cacheKey = $"{schemaUrl}\n{loadOptions.UseInstalledReferences}\n{string.Join('\n', loadOptions.TrustedDomains)}";
+        // serialized, so that different lists of trusted domains get different keys
+        var cacheKey = JsonSerializer.Serialize(new object[] { schemaUrl, loadOptions.UseInstalledReferences, loadOptions.TrustedDomains });
         // parsed schemas are reused until they're due for an update check, so
         // that the cache checks the schema and its references for updates
         // a schema parsed before the cached schemas were updated isn't used,

@@ -173,10 +173,16 @@ internal sealed class SchemaCache(string folder)
                 return;
             }
             var workingCopy = ReadEntry(uri, GetEntryPath(uri));
-            if (workingCopy is null || workingCopy.DownloadedAt <= pending.DownloadedAt)
+            // a response that finishes last isn't necessarily the newest, so an
+            // update only replaces the working copy that it was checked against
+            if (workingCopy is not null &&
+                (GetVersion(workingCopy) != pending.BasedOn || workingCopy.DownloadedAt > pending.DownloadedAt))
             {
-                File.Move(pendingPath, GetEntryPath(uri), overwrite: true);
+                logger.LogDebug("Cached schema {SchemaUrl} was updated by another Dev Proxy instance. Keeping its copy", uri);
+                TryDelete(pendingPath);
+                return;
             }
+            File.Move(pendingPath, GetEntryPath(uri), overwrite: true);
             foreach (var path in GetPendingPaths(uri))
             {
                 if (path == pendingPath || ReadEntry(uri, path) is not { } other || other.DownloadedAt <= pending.DownloadedAt)
@@ -322,6 +328,8 @@ internal sealed class SchemaCache(string folder)
     private async Task<SchemaDocument> CheckForUpdateAsync(Uri uri, CacheEntry entry, string? pendingPath, HttpClient httpClient, int maxLength, ILogger logger, CancellationToken cancellationToken)
     {
         logger.LogDebug("Checking schema {SchemaUrl} for updates", uri);
+        // the update replaces this working copy only if it's still the working copy
+        var basedOn = GetVersion(ReadEntry(uri, GetEntryPath(uri)));
         var retrievedFrom = entry.RedirectedTo is [.., var lastRedirect] ? lastRedirect : entry.Url;
         var response = await DownloadAsync(httpClient, uri, entry.ETag, maxLength, cancellationToken);
         if (response.Contents is null && response.Uri.AbsoluteUri != retrievedFrom)
@@ -347,7 +355,7 @@ internal sealed class SchemaCache(string folder)
         logger.LogDebug("Downloaded updated schema {SchemaUrl}", uri);
         // new contents without an ETag mustn't be revalidated with the ETag of the old contents
         var etag = response.Contents is null ? response.ETag ?? entry.ETag : response.ETag;
-        var updated = new CacheEntry(uri.AbsoluteUri, etag, response.Contents ?? entry.Contents, now, now) { RedirectedTo = redirects };
+        var updated = new CacheEntry(uri.AbsoluteUri, etag, response.Contents ?? entry.Contents, now, now) { RedirectedTo = redirects, BasedOn = basedOn };
         return CreateDocument(uri, updated, SchemaSource.Downloaded, now, maxLength, await WriteAsync(updated, isPending: true, logger));
     }
 
@@ -416,6 +424,9 @@ internal sealed class SchemaCache(string folder)
         }
         return Encoding.UTF8;
     }
+
+    private static string? GetVersion(CacheEntry? entry) =>
+        entry is null ? null : $"{entry.DownloadedAt.UtcTicks}:{GetHash(entry.Contents)}";
 
     private static string GetHash(string value) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
@@ -542,5 +553,8 @@ internal sealed class SchemaCache(string folder)
     {
         // the URLs that the request was redirected to, in order
         public List<string>? RedirectedTo { get; init; }
+
+        // the version of the working copy that an update was checked against
+        public string? BasedOn { get; init; }
     }
 }
