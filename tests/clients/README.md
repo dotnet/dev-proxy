@@ -72,13 +72,14 @@ DEVPROXY=$PWD/DevProxy/bin/Release/net11.0/devproxy tests/clients/run-command.sh
 DEVPROXY=$PWD/DevProxy/bin/Release/net11.0/devproxy tests/clients/run-command.sh curl node-fetch  # a subset
 ```
 
-Requirements: curl, Node.js 24+, Python 3.11+ with `python/requirements.txt` installed, and Go. The tests run on Linux, macOS and Windows (Git Bash). CI runs every client on Linux. On macOS and Windows it runs only the clients that need no extra setup there: Go validates certificates with the OS on macOS and Windows, and curl on Windows uses Schannel, which ignores `CURL_CA_BUNDLE` ([#2324](https://github.com/dotnet/dev-proxy/issues/2324)).
+Requirements: curl, Node.js 24+, Python 3.11+ with `python/requirements.txt` installed, and Go. The tests run on Linux, macOS and Windows (Git Bash). CI runs every client on Linux. On macOS and Windows it runs only the clients that need no extra setup there, because Go validates certificates with the OS on macOS and Windows. On Windows, it also runs `curl-system32`, Windows' own curl, next to Git Bash's curl.
 
 On macOS and Windows, CI also records the OS trust stores and system proxy settings with `system-state.ps1` before and after the tests, and fails if they changed.
 
 | Check | What it checks |
 |---|---|
-| `curl`, `node-fetch`, `python-requests`, `python-httpx`, `go-net-http` | The client gets its mocked response, and `devproxy run` exits with `0` |
+| `curl`, `curl-system32` (Windows only), `node-fetch`, `python-requests`, `python-httpx`, `go-net-http` | The client gets its mocked response, and `devproxy run` exits with `0` |
+| `curl-curlrc`, `curl-system32-curlrc` | curl gets its mocked response from a URL in its own curl config file (`CURL_HOME`), so `devproxy run` keeps the user's curl config |
 | `no-traffic` | A command that sends no requests exits with `4`, and the summary names the likely causes |
 | `command-exit-code` | The command's non-zero exit code wins over the run verdict |
 
