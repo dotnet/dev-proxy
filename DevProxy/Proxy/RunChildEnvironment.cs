@@ -72,7 +72,11 @@ internal sealed class RunChildEnvironment : IDisposable
         Variables = variables;
     }
 
-    public static RunChildEnvironment Create(string proxyUrl, X509Certificate2 rootCertificate, ILogger logger)
+    /// <param name="commandPath">
+    /// On Windows, the resolved path of the command, or <see langword="null"/> when it wasn't resolved.
+    /// When the command is curl, the curl config file next to it is kept.
+    /// </param>
+    public static RunChildEnvironment Create(string proxyUrl, X509Certificate2 rootCertificate, ILogger logger, string? commandPath = null)
     {
         ArgumentNullException.ThrowIfNull(rootCertificate);
         ArgumentNullException.ThrowIfNull(logger);
@@ -125,7 +129,7 @@ internal sealed class RunChildEnvironment : IDisposable
             var variables = GetVariables(proxyUrl, rootCertificatePath, bundlePath, toolCaBundlePaths, javaTrustStorePath, Environment.GetEnvironmentVariable);
             if (OperatingSystem.IsWindows())
             {
-                WriteCurlConfig(directory, bundlePath, logger);
+                WriteCurlConfig(directory, bundlePath, commandPath, logger);
                 variables[CurlHomeVariable] = directory;
             }
             return new(directory, variables);
@@ -344,14 +348,14 @@ internal sealed class RunChildEnvironment : IDisposable
 
     // Writes the curl config files that CURL_HOME points to. They start with the user's
     // curl config file, because curl reads only the first one it finds.
-    private static void WriteCurlConfig(string directory, string caBundlePath, ILogger logger)
+    private static void WriteCurlConfig(string directory, string caBundlePath, string? commandPath, ILogger logger)
     {
-        var curlPath = Commands.RunCommand.FindWindowsCommand(
+        var curlPath = GetCurlPath(commandPath, () => Commands.RunCommand.FindWindowsCommand(
             "curl",
             Environment.CurrentDirectory,
             Environment.GetEnvironmentVariable("PATH"),
             Environment.GetEnvironmentVariable("PATHEXT"),
-            File.Exists);
+            File.Exists));
         var userCurlrcPath = FindWindowsCurlrc(Environment.GetEnvironmentVariable, File.Exists, Path.GetDirectoryName(curlPath));
 
         byte[] userCurlrc = [];
@@ -373,6 +377,13 @@ internal sealed class RunChildEnvironment : IDisposable
             File.WriteAllBytes(Path.Combine(directory, name), curlrc);
         }
     }
+
+    // curl falls back to the config file next to its executable: the command when it's curl,
+    // otherwise the curl on PATH, which commands such as shells and scripts most likely run.
+    internal static string? GetCurlPath(string? commandPath, Func<string?> findCurlOnPath) =>
+        commandPath is not null && Path.GetFileNameWithoutExtension(commandPath).Equals("curl", StringComparison.OrdinalIgnoreCase)
+            ? commandPath
+            : findCurlOnPath();
 
     /// <summary>
     /// Finds the config file that curl on Windows reads by default, in curl's order: <c>.curlrc</c>, then

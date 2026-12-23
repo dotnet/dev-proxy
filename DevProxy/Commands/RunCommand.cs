@@ -229,7 +229,6 @@ sealed class RunCommand : Command
         try
         {
             var proxyUrl = SystemProxyAddress.ToHttpAuthority(proxyConfiguration.IPAddress, proxyConfiguration.Port);
-            using var environment = RunChildEnvironment.Create(proxyUrl, app.Services.GetRequiredService<X509Certificate2>(), _logger);
             string? resolvedCommand = null;
             if (OperatingSystem.IsWindows())
             {
@@ -248,6 +247,7 @@ sealed class RunCommand : Command
                     return InvalidUsageExitCode;
                 }
             }
+            using var environment = RunChildEnvironment.Create(proxyUrl, app.Services.GetRequiredService<X509Certificate2>(), _logger, resolvedCommand);
             var startInfo = CreateStartInfo(ChildArgs, environment.Variables, resolvedCommand);
             // Record from the command's first request rather than when the
             // console service gets to it.

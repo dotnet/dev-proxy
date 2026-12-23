@@ -188,6 +188,13 @@ public class RunChildEnvironmentTests
         Assert.Equal(@"C:\home/.config\curlrc", RunChildEnvironment.FindWindowsCurlrc(environment.GetValueOrDefault, files[1..].Contains, null));
     }
 
+    [Theory]
+    [InlineData("C:/tools/CURL.EXE", "C:/tools/CURL.EXE")]
+    [InlineData("C:/Program Files/Git/usr/bin/bash.exe", @"C:\Windows\System32\curl.exe")]
+    [InlineData(null, @"C:\Windows\System32\curl.exe")]
+    public void GetCurlPath_PrefersTheCommandWhenItsCurl(string? commandPath, string expected) =>
+        Assert.Equal(expected, RunChildEnvironment.GetCurlPath(commandPath, () => @"C:\Windows\System32\curl.exe"));
+
     [Fact]
     public void FindWindowsCurlrc_SkipsEmptyVariables()
     {
