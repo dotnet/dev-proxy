@@ -135,8 +135,10 @@ internal sealed class SchemaCache(string folder)
             {
                 return await CheckForUpdateAsync(uri, entry, pendingPath, httpClient, maxLength, logger, timeoutCts.Token);
             }
-            catch (Exception ex) when (ex is not SchemaNotTrustedException && !cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
+                // including an update that redirects to a domain that isn't
+                // trusted. The redirects of the cached copy are checked when it's used
                 logger.LogDebug("Couldn't check schema {SchemaUrl} for updates ({ErrorMessage}). Using the copy cached on {CachedDate:u}", uri, ex.Message, entry.CheckedAt);
                 return CreateDocument(uri, entry, SchemaSource.Cached, entry.CheckedAt, maxLength, pendingPath);
             }

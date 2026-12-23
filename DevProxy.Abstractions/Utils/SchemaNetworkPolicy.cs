@@ -201,6 +201,7 @@ internal static class SchemaNetworkPolicy
             path = pathStart < 0 ? "/" : rest[pathStart..];
         }
 
+        var isUrlPrefix = pattern.Contains("://", StringComparison.Ordinal);
         var port = -1;
         var portStart = hostPattern.AsSpan().LastIndexOf(':');
         if (portStart > 0 && int.TryParse(hostPattern[(portStart + 1)..], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var parsedPort))
@@ -209,6 +210,11 @@ internal static class SchemaNetworkPolicy
             hostPattern = hostPattern[..portStart];
         }
         if (port >= 0 && port != uri.Port)
+        {
+            return false;
+        }
+        // like an origin, a URL prefix without a port only matches the scheme's default port
+        if (port < 0 && isUrlPrefix && !uri.IsDefaultPort)
         {
             return false;
         }

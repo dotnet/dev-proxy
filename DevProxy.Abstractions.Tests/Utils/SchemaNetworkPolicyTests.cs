@@ -42,6 +42,7 @@ public sealed class SchemaNetworkPolicyTests
     [InlineData("https://contoso.com/schemas/rc.schema.json", "https://contoso.com/schemas/")]
     [InlineData("https://schemas.contoso.com/rc.schema.json", "https://*.contoso.com")]
     [InlineData("https://contoso.com:8443/rc.schema.json", "contoso.com:8443")]
+    [InlineData("https://contoso.com:8443/schemas/rc.schema.json", "https://contoso.com:8443/schemas/")]
     [InlineData("https://fabrikam.com/rc.schema.json", "*")]
     public void TrustsDevProxySchemasAndTrustedDomains(string url, params string[] trustedDomains) =>
         Assert.Null(SchemaNetworkPolicy.GetBlockedReason(new(url), trustedDomains));
@@ -53,6 +54,7 @@ public sealed class SchemaNetworkPolicyTests
     [InlineData("https://contoso.com.fabrikam.com/rc.schema.json", "contoso.com")]
     [InlineData("https://contoso.com/other/rc.schema.json", "https://contoso.com/schemas/")]
     [InlineData("https://contoso.com:8443/rc.schema.json", "contoso.com:443")]
+    [InlineData("https://contoso.com:8443/schemas/rc.schema.json", "https://contoso.com/schemas/")]
     public void DoesNotTrustOtherDomains(string url, params string[] trustedDomains)
     {
         var reason = SchemaNetworkPolicy.GetBlockedReason(new(url), trustedDomains);

@@ -684,6 +684,47 @@ public sealed class SchemaCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task UsesCachedCopyWhenUpdateRedirectsToUntrustedDomain()
+    {
+        var untrustedUri = new Uri($"https://untrusted.example/{Guid.NewGuid():N}/schema.json");
+        using var handler = new Handler(_ => Ok(RequireNameSchema, "\"v1\""));
+        using var client = new HttpClient(SchemaNetworkPolicy.CreatePolicyHandler(handler, ["example.com"]));
+        var cache = CreateCache();
+        Assert.Equal(SchemaValidationStatus.Invalid, (await ValidateTrustingExampleComAsync(cache, client, checkForUpdates: false)).Status);
+        handler.Respond = request =>
+        {
+            if (request.RequestUri == untrustedUri)
+            {
+                return Ok(AllowAnythingSchema, "\"v2\"");
+            }
+            var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+            redirect.Headers.Location = untrustedUri;
+            return redirect;
+        };
+
+        var result = await ValidateTrustingExampleComAsync(cache, client, checkForUpdates: true);
+
+        Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
+        Assert.Equal(SchemaSource.Cached, result.Origin!.Source);
+        Assert.DoesNotContain(handler.Requests, r => r.RequestUri == untrustedUri);
+    }
+
+    [Fact]
+    public async Task SkipsOptionalReferencesBeyondTheLimits()
+    {
+        var references = Enumerable.Range(0, ProxyUtils.MaxReferencedSchemas).Select(i => new Uri(_schemaUri, $"r{i}.json")).ToList();
+        var docsUri = new Uri(_schemaUri, "docs.json");
+        var rootSchema = $$"""{ "required": ["name"], "x-docs": { "$ref": "{{docsUri}}" }, "allOf": [{{string.Join(", ", references.Select(r => $"{{ \"$ref\": \"{r}\" }}"))}}] }""";
+        using var handler = new Handler(request => Ok(request.RequestUri == _schemaUri ? rootSchema : AllowAnythingSchema, "\"v1\""));
+        using var client = new HttpClient(handler);
+
+        var result = await ValidateAsync(CreateCache(), client);
+
+        Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
+        Assert.DoesNotContain(handler.Requests, r => r.RequestUri == docsUri);
+    }
+
+    [Fact]
     public async Task ReadsSchemaInDeclaredCharset()
     {
         using var handler = new Handler(_ =>

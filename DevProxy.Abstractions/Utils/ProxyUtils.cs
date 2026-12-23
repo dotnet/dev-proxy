@@ -733,7 +733,7 @@ public static class ProxyUtils
         public bool UseInstalledReferences { get; init; } = true;
     }
 
-    private sealed record ParsedSchema(JSchema Schema, SchemaOrigin Origin, DateTimeOffset ParsedAt, bool CheckedForUpdates);
+    private sealed record ParsedSchema(JSchema Schema, SchemaOrigin Origin, DateTimeOffset ParsedAt, bool CheckedForUpdates, int Generation);
 
     /// <exception cref="SchemaNotTrustedException">The policy doesn't allow downloading the schema or a schema that it references.</exception>
     private static async Task<(JSchema Schema, SchemaOrigin Origin)> GetSchemaAsync(string schemaUrl, HttpClient httpClient, ILogger logger, string? localSchemasFolder, string currentVersion, SchemaLoadOptions loadOptions, CancellationToken cancellationToken)
@@ -745,7 +745,10 @@ public static class ProxyUtils
         var cacheKey = $"{schemaUrl}\n{loadOptions.UseInstalledReferences}\n{string.Join('\n', loadOptions.TrustedDomains)}";
         // parsed schemas are reused until they're due for an update check, so
         // that the cache checks the schema and its references for updates
+        // a schema parsed before the cached schemas were updated isn't used,
+        // even if it was stored after they were updated
         if (_schemaCache.TryGetValue(cacheKey, out var cachedSchema) &&
+            cachedSchema.Generation == Volatile.Read(ref _schemaGeneration) &&
             (cachedSchema.CheckedForUpdates || !loadOptions.CheckForUpdates) &&
             DateTimeOffset.UtcNow - cachedSchema.ParsedAt < SchemaCache.MinimumCheckInterval)
         {
@@ -811,7 +814,7 @@ public static class ProxyUtils
             }
             if (!usesLocalFiles && generation == Volatile.Read(ref _schemaGeneration))
             {
-                _schemaCache[cacheKey] = new(result.Schema, result.Origin, DateTimeOffset.UtcNow, loadOptions.CheckForUpdates);
+                _schemaCache[cacheKey] = new(result.Schema, result.Origin, DateTimeOffset.UtcNow, loadOptions.CheckForUpdates, generation);
             }
             return result;
         }
@@ -985,6 +988,12 @@ public static class ProxyUtils
                 throw new SchemaNotTrustedException($"Schema '{referencingSchemaUri}' references the local file '{referenceUri}'. Only local schemas can reference local files");
             }
 
+            // optional references that don't fit the limits are skipped, so
+            // that they don't make the schema unusable
+            if (isOptional && referencedSchemasCount >= MaxReferencedSchemas)
+            {
+                return;
+            }
             if (++referencedSchemasCount > MaxReferencedSchemas)
             {
                 throw new InvalidDataException($"Schema {schemaUrl} references more than {MaxReferencedSchemas} schemas");
@@ -1013,6 +1022,10 @@ public static class ProxyUtils
             catch (Exception) when (isOptional && !cancellationToken.IsCancellationRequested)
             {
                 // the validator resolves it only if another reference points into it
+                return;
+            }
+            if (isOptional && totalLength + contents.Length > MaxSchemasLength)
+            {
                 return;
             }
             totalLength += contents.Length;

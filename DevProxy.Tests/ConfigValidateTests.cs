@@ -2080,6 +2080,26 @@ public sealed class ConfigValidateTests : IDisposable
     }
 
     [Fact]
+    public async Task DoesNotWarnAboutRelativeSchemaPathOfPluginSection()
+    {
+        var schemasFolder = Directory.CreateDirectory(Path.Combine(_tempDir, "schemas")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(schemasFolder, "latency.schema.json"), """{ "type": "object" }""");
+        var config = $$"""
+            {
+              "plugins": [
+                { "name": "LatencyPlugin", "enabled": true, "pluginPath": {{RealPluginPath}}, "configSection": "latency" }
+              ],
+              "urlsToWatch": ["https://api.example.com/*"],
+              "latency": { "$schema": "schemas/latency.schema.json", "minMs": 10 }
+            }
+            """;
+
+        var result = await ValidateAsync(config);
+
+        Assert.DoesNotContain(GetMessages(result, "warnings"), w => w.Message.Contains("not a valid URL", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task ValidatesAgainstLocalSchemaRelativeToConfigFile()
     {
         var schemasFolder = Directory.CreateDirectory(Path.Combine(_tempDir, "schemas")).FullName;

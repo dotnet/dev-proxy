@@ -1753,7 +1753,7 @@ sealed partial class ConfigCommand : Command
                 warnings.Add(new($"{messagePath}.$schema", $"Could not validate schema: {ex.Message}"));
             }
 
-            var versionWarning = hasOwnSchema ? ProxyUtils.GetSchemaVersionMismatchWarning(sectionSchemaUrl) : null;
+            var versionWarning = hasOwnSchema ? ProxyUtils.GetSchemaVersionMismatchWarning(ProxyUtils.ResolveSchemaUrl(sectionSchemaUrl, configFile)) : null;
             if (versionWarning is not null)
             {
                 warnings.Add(new($"{messagePath}.$schema", versionWarning));
