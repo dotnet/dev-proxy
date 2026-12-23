@@ -8,6 +8,7 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Proxy.Kestrel;
@@ -57,6 +58,96 @@ public sealed class OutboundProxyIntegrationTests
         finally
         {
             paths.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Connect_AuthenticatesHttpsProxyByItsOwnHostname()
+    {
+        var upstream = TcpListener.Create(0);
+        upstream.Start();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        var paths = Directory.CreateTempSubdirectory("devproxy-upstream-tls-");
+        try
+        {
+            using var ca = new CertificateAuthority(Path.Combine(paths.FullName, "root.pfx"), Path.Combine(paths.FullName, "leaves"));
+            var port = ((IPEndPoint)upstream.LocalEndpoint).Port;
+            // Trusts only the test CA, keeping the default hostname and chain checks.
+            using var connection = new UpstreamConnection(new WebProxy($"https://localhost:{port}"), () => null,
+                (_, certificate, _, errors) =>
+                {
+                    if ((errors & ~SslPolicyErrors.RemoteCertificateChainErrors) != SslPolicyErrors.None || certificate is null)
+                    {
+                        return false;
+                    }
+                    using var chain = new X509Chain();
+                    chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+                    chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+                    _ = chain.ChainPolicy.CustomTrustStore.Add(ca.RootCertificate);
+                    using var leaf = X509CertificateLoader.LoadCertificate(certificate.GetRawCertData());
+                    return chain.Build(leaf);
+                });
+            var connect = connection.ConnectAsync(new Uri("https://dest.devproxy.invalid"), ct);
+
+            using var upstreamClient = await upstream.AcceptTcpClientAsync(ct);
+            await using var ssl = new SslStream(upstreamClient.GetStream());
+            string? serverName = null;
+            await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+            {
+                ServerCertificateSelectionCallback = (_, name) =>
+                {
+                    serverName = name;
+                    return ca.GetCertificateForHost("localhost");
+                },
+            }, ct);
+            var request = await new Http1ConnectionReader(ssl).ReadHeadAsync(ct);
+            Assert.Equal("localhost", serverName);
+            Assert.Equal("CONNECT", request?.Method);
+            Assert.Equal("dest.devproxy.invalid:443", request?.Target);
+            await ssl.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\nready"u8.ToArray(), ct);
+
+            await using var tunnel = await connect;
+            var buffer = new byte[5];
+            await tunnel.ReadExactlyAsync(buffer, ct);
+            Assert.Equal("ready", Encoding.ASCII.GetString(buffer));
+        }
+        finally
+        {
+            upstream.Stop();
+            paths.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("::1", true)]
+    [InlineData("127.0.0.1", false)]
+    public async Task Connect_RejectsOnlyUpstreamsThatReachTheIPv4WildcardListener(string upstreamAddress, bool allowed)
+    {
+        using var upstream = new TcpListener(IPAddress.Parse(upstreamAddress), 0);
+        upstream.Start();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        var endpoint = (IPEndPoint)upstream.LocalEndpoint;
+        // Dev Proxy listens on 0.0.0.0 at the upstream's port.
+        using var connection = new UpstreamConnection(new WebProxy($"http://{endpoint}"), () => new IPEndPoint(IPAddress.Any, endpoint.Port));
+        var connect = connection.ConnectAsync(new Uri("https://dest.devproxy.invalid"), ct);
+        using var upstreamClient = await upstream.AcceptTcpClientAsync(ct);
+        await using var upstreamStream = upstreamClient.GetStream();
+
+        if (allowed)
+        {
+            Assert.Equal("CONNECT", (await new Http1ConnectionReader(upstreamStream).ReadHeadAsync(ct))?.Method);
+            await upstreamStream.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(), ct);
+            await using var tunnel = await connect;
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<HttpRequestException>(async () =>
+            {
+                await using var tunnel = await connect;
+            });
+            Assert.Contains("own listener", error.ToString(), StringComparison.Ordinal);
         }
     }
 

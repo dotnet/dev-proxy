@@ -5,19 +5,42 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Runtime.ExceptionServices;
 using System.Text;
 
 namespace DevProxy.Proxy.Kestrel.Internal;
 
-internal sealed class UpstreamConnection(IWebProxy proxy, Func<IPEndPoint?> listener) : IDisposable
+/// <param name="validateProxyCertificate">
+/// Replaces the default certificate validation of HTTPS proxies. Only tests set it.
+/// </param>
+internal sealed class UpstreamConnection(IWebProxy proxy, Func<IPEndPoint?> listener,
+    RemoteCertificateValidationCallback? validateProxyCertificate = null) : IDisposable
 {
-    private readonly HttpClient _tunnelClient = new(new SocketsHttpHandler
+    private readonly HttpClient _tunnelClient = CreateTunnelClient((context, ct) => ConnectSocketAsync(context.DnsEndPoint, listener(), ct));
+
+    // CONNECT requests to an HTTPS proxy are sent as plain HTTP over a TLS connection to the
+    // proxy, so TLS authenticates the proxy's hostname instead of the CONNECT authority, which
+    // SocketsHttpHandler would otherwise take from the Host header.
+    private readonly HttpClient _tlsTunnelClient = CreateTunnelClient(async (context, ct) =>
     {
-        UseProxy = false,
-        UseCookies = false,
-        AllowAutoRedirect = false,
-        ConnectCallback = (context, ct) => ConnectSocketAsync(context.DnsEndPoint, listener(), ct),
+        var network = await ConnectSocketAsync(context.DnsEndPoint, listener(), ct).ConfigureAwait(false);
+        var tls = new SslStream(network, leaveInnerStreamOpen: false, validateProxyCertificate);
+        try
+        {
+            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+            {
+                TargetHost = context.DnsEndPoint.Host,
+                ApplicationProtocols = [SslApplicationProtocol.Http11],
+            }, ct).ConfigureAwait(false);
+            return tls;
+        }
+        catch (Exception ex)
+        {
+            await tls.DisposeAsync().ConfigureAwait(false);
+            throw new HttpRequestException(HttpRequestError.SecureConnectionError, "The TLS connection to the upstream proxy failed.", ex);
+        }
     });
 
     public ValueTask<Stream> ConnectHttpAsync(SocketsHttpConnectionContext context, CancellationToken ct) =>
@@ -31,8 +54,9 @@ internal sealed class UpstreamConnection(IWebProxy proxy, Func<IPEndPoint?> list
             return await ConnectDirectAsync(destination, ct).ConfigureAwait(false);
         }
 
-        // The request URI selects the socket and its TLS identity; Host supplies the CONNECT authority.
-        var proxyAddress = new UriBuilder(upstream) { UserName = "", Password = "" }.Uri;
+        // The request URI selects the proxy connection; Host supplies the CONNECT authority.
+        var tls = upstream.Scheme == Uri.UriSchemeHttps;
+        var proxyAddress = new UriBuilder(upstream) { Scheme = Uri.UriSchemeHttp, Port = upstream.Port, UserName = "", Password = "" }.Uri;
         using var request = new HttpRequestMessage(HttpMethod.Connect, proxyAddress);
         var host = destination.IdnHost;
         if (destination.HostNameType == UriHostNameType.IPv6)
@@ -46,7 +70,17 @@ internal sealed class UpstreamConnection(IWebProxy proxy, Func<IPEndPoint?> list
                 Convert.ToBase64String(Encoding.UTF8.GetBytes($"{credential.UserName}:{credential.Password}")));
         }
 
-        var response = await _tunnelClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        HttpResponseMessage response;
+        try
+        {
+            response = await (tls ? _tlsTunnelClient : _tunnelClient).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        }
+        catch (HttpRequestException ex) when (ex.InnerException is HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } tlsError)
+        {
+            // SocketsHttpHandler reports any ConnectCallback failure as a connection error.
+            ExceptionDispatchInfo.Throw(tlsError);
+            throw;
+        }
         try
         {
             _ = response.EnsureSuccessStatusCode();
@@ -76,7 +110,9 @@ internal sealed class UpstreamConnection(IWebProxy proxy, Func<IPEndPoint?> list
             {
                 var address = Normalize(peer.Address);
                 var listenAddress = Normalize(listener.Address);
-                var wildcard = listenAddress.Equals(IPAddress.Any) || listenAddress.Equals(IPAddress.IPv6Any);
+                // 0.0.0.0 accepts only IPv4 connections; :: accepts both address families.
+                var wildcard = listenAddress.Equals(IPAddress.IPv6Any) ||
+                    (listenAddress.Equals(IPAddress.Any) && address.AddressFamily == AddressFamily.InterNetwork);
                 if (listenAddress.Equals(address) ||
                     (wildcard && (IPAddress.IsLoopback(address) ||
                      (socket.LocalEndPoint is IPEndPoint local && Normalize(local.Address).Equals(address)))))
@@ -96,5 +132,20 @@ internal sealed class UpstreamConnection(IWebProxy proxy, Func<IPEndPoint?> list
 
     private static IPAddress Normalize(IPAddress address) => address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
 
-    public void Dispose() => _tunnelClient.Dispose();
+#pragma warning disable CA2000 // The HttpClient owns and disposes the handler.
+    private static HttpClient CreateTunnelClient(Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>> connect) =>
+        new(new SocketsHttpHandler
+        {
+            UseProxy = false,
+            UseCookies = false,
+            AllowAutoRedirect = false,
+            ConnectCallback = connect,
+        });
+#pragma warning restore CA2000
+
+    public void Dispose()
+    {
+        _tunnelClient.Dispose();
+        _tlsTunnelClient.Dispose();
+    }
 }
