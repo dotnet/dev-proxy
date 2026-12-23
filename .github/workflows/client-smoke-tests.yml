@@ -105,13 +105,14 @@ jobs:
       id: before
       shell: pwsh
       run: tests/clients/system-state.ps1 > "$env:RUNNER_TEMP/system-state-before.txt"
-    # Go and .NET validate certificates with the OS on macOS and Windows, so they
-    # need the Dev Proxy certificate trusted and aren't tested here.
+    # Clients that need the Dev Proxy certificate trusted in the OS aren't tested here:
+    # Go and .NET on macOS and Windows, and curl on Windows (Schannel, see #2324).
     - name: Run devproxy run client tests
       env:
         DEVPROXY: ${{ github.workspace }}/DevProxy/bin/Release/net11.0/${{ runner.os == 'Windows' && 'devproxy.exe' || 'devproxy' }}
         PYTHON: python
-      run: tests/clients/run-command.sh curl node-fetch python-requests python-httpx
+        CLIENTS: ${{ runner.os == 'Windows' && 'node-fetch python-requests python-httpx' || 'curl node-fetch python-requests python-httpx' }}
+      run: tests/clients/run-command.sh $CLIENTS
     - name: Record trust stores and system proxy again
       if: ${{ !cancelled() && steps.before.outcome == 'success' }}
       shell: pwsh
