@@ -14,6 +14,22 @@ description: >
 Establish that the change is correct, not that Copilot gives it a clean review.
 Treat every finding as a claim to verify, not an instruction to implement.
 
+## Check scope before every push
+
+Read the original issue or user request, including exclusions and explicit
+maintainer decisions. Summarize the intended outcome in the PR description.
+On resume, check it against the original source, not just the latest PR text.
+
+Compare the **whole diff** against the base, not just the last review batch.
+For each change, identify the requirement it serves or the regression it
+prevents. Remove your own unnecessary changes; flag others' for the maintainer.
+If a fix needs another fix, first check whether dropping or simplifying the
+original change solves both. Don't wait three rounds to flag expanding scope.
+
+For example, keeping existing plugins working means fixing a constructor that
+loaded on the base but now fails. It doesn't by itself require supporting new
+constructor patterns for a new plugin API.
+
 ## Guardrails
 
 These stay with a human. Never:
@@ -62,7 +78,7 @@ BRANCH=$(git branch --show-current)
 
 ### Step 1: Verify Locally
 
-Restore in locked mode (like CI, so stale lock files fail instead of being updated), then build and run the tests. Fix any failures before you continue.
+Restore in locked mode (like CI, so stale lock files fail instead of being updated), then build and run the tests. Fix failures caused by this PR before you continue. If an unrelated failure blocks verification, report it instead of expanding the PR to fix it.
 
 ```bash
 dotnet restore DevProxy.sln --locked-mode
@@ -198,7 +214,8 @@ For each distinct claim, establish:
 
 1. **Trigger:** Which realistic input, configuration, or sequence reaches it?
 2. **Consequence:** What observable incorrect behavior results?
-3. **Contract:** Which requirement or established behavior does that violate?
+3. **Scope:** Which original requirement fails, or what worked on the base
+   and now breaks because of this PR? A previous review fix isn't a requirement.
 4. **Evidence:** Can you reproduce it, show a failing test, or trace a conclusive
    code path on this revision? For a regression, compare with the base.
 
@@ -207,10 +224,10 @@ An **Advisory** label does not excuse a demonstrated defect.
 
 | Finding | Action |
 |---|---|
-| Verified in-scope defect or regression | Fix it and verify the affected behavior. |
-| Meaningful coverage gap | Identify a realistic regression the existing tests miss. Add a focused test that catches it. |
+| Verified requirement failure or PR regression | Make the smallest correction and verify it. |
+| Coverage gap for either | Add a focused test for the specific failure the existing tests miss. |
 | Plausible but unproven | Investigate once. Reclassify using the evidence. Explain remaining uncertainty rather than guessing. |
-| Valid improvement outside this PR | Defer it and explain why it belongs elsewhere. |
+| Real but unrelated bug, or support for a new scenario | Defer with a reason, even if labeled Blocking. Don't implement it or add tests for it. |
 | Speculative requirement or equivalent implementation | Decline with the reason. |
 | Behavior, design, or scope decision | Stop and ask the maintainer before changing anything. |
 
@@ -241,7 +258,8 @@ gh pr comment "$PR" --repo "$UPSTREAM" --body "<finding>: fixed in <sha> / not c
 
 ### Step 6: Push and Repeat
 
-1. Apply the stop conditions. Batch all verified fixes for the round. Repeat
+1. Apply the stop conditions. Batch only verified in-scope fixes for the round.
+   Recheck the whole diff against the original scope before pushing. Repeat
    Step 1 before publishing the batch.
 2. Confirm the remote PR head is still the SHA you reviewed. Commit the fixes
    and push **once**: `git push origin "$BRANCH"`. Skip this step for no changes.
@@ -269,7 +287,7 @@ The report contains:
 
 - Pull request URL
 - Number of rounds and which stop condition ended the loop
-- Verified fixes, declined or deferred claims with reasons, and open decisions or threads
+- Verified fixes and the requirement or regression each addressed, declined or deferred claims with reasons, and open decisions or threads
 - Evaluated SHA and final CI status
 
 Report the same to the user, with a link to the artifact (`https://github.com/$UPSTREAM/pull/$PR/artifacts/<number>`).
