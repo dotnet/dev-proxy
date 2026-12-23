@@ -40,6 +40,8 @@ devproxy stop --pid "$pid"
 
 Use `--record` to start recording automatically when Dev Proxy starts.
 
+If the configuration reloads while recording is active, Dev Proxy writes the current reports using the old configuration and starts a fresh recording under the new configuration. This applies to `--record`, the hotkey, and the API. Stopping Dev Proxy writes the final reports without starting another recording.
+
 These API examples require Dev Proxy 3.3.1 or later. Dev Proxy never prints the token in its output or logs; retrieve it explicitly with `api token`. Disable shell tracing around credentials. For an instance you didn't start, use `api token --pid <PID>` and the API URL reported by `devproxy status --output json`.
 
 For the full scripted sequence (start in the background, wait for startup, record, wait for reports, shut down), see [General CI/CD Pattern](ci-cd-integration.md#general-cicd-pattern). For all endpoints, see [Dev Proxy API Reference](ci-cd-integration.md#dev-proxy-api-reference).

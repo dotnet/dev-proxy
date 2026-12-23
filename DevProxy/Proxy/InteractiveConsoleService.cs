@@ -59,6 +59,18 @@ internal sealed class InteractiveConsoleService(
 
     internal void CompleteStartupMessages() => _startupMessagesCompleted.TrySetResult();
 
+    internal bool? ResumeRecording { get; set; }
+    internal bool WasRecordingAtShutdown { get; private set; }
+
+    public override Task StartAsync(CancellationToken cancellationToken)
+    {
+        if (ResumeRecording is { } resume)
+        {
+            configuration.Record = resume;
+        }
+        return base.StartAsync(cancellationToken);
+    }
+
     /// <summary>
     /// Hotkeys are only usable from a real terminal driven by a human. Skip the
     /// loop under devproxy run, when stdin is redirected (piped/tests), when running as the internal
@@ -160,7 +172,8 @@ internal sealed class InteractiveConsoleService(
         // Stop the hotkey loop first so a concurrent 'S' press can't race this flush.
         await base.StopAsync(cancellationToken);
 
-        if (controller.ProxyState.IsRecording)
+        WasRecordingAtShutdown = controller.ProxyState.IsRecording;
+        if (WasRecordingAtShutdown)
         {
             await controller.StopRecordingAsync(cancellationToken);
         }

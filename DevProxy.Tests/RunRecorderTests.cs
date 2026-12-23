@@ -250,6 +250,33 @@ public sealed class RunRecorderTests
     }
 
     [Fact]
+    public async Task ReloadedRateLimitRegistration_UsesOriginalDeadlineWhenResetTimeChanges()
+    {
+        const string url = "https://api.contoso.com/items";
+        using var httpClient = new HttpClient();
+        using var plugin = new RateLimitingPlugin(
+            httpClient,
+            NullLogger<RateLimitingPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            new FakeProxyConfiguration(),
+            new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["rate:rateLimit"] = "1",
+                ["rate:resetTimeWindowSeconds"] = "60"
+            }).Build().GetSection("rate"));
+        var session = CreateSession(url);
+        var args = new ProxyRequestArgs(session, new ResponseState()) { GlobalData = [], SessionData = [] };
+        await plugin.BeforeRequestAsync(args, CancellationToken.None);
+        var throttler = Assert.Single(Assert.IsType<List<ThrottlerInfo>>(args.GlobalData[RetryAfterPlugin.ThrottledRequestsKey]));
+
+        throttler.DetachFromPlugin();
+        // Early retries can rewrite ResetTime; the rate-limit window stays fixed.
+        throttler.ResetTime = DateTime.Now.AddSeconds(5);
+
+        Assert.InRange(throttler.ShouldThrottle(session.Request, throttler.ThrottlingKey).ThrottleForSeconds, 50, 60);
+    }
+
+    [Fact]
     public async Task RetryAfterPlugin_EarlyRetryAnsweredByEarlierPlugin_RecordsViolation()
     {
         var recorder = new RunRecorder();
