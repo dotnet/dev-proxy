@@ -1026,13 +1026,15 @@ public sealed class OAuthProviderMockPlugin(
     private void SendPreflightResponse(IProxySession session)
     {
         var requestedHeaders = session.Request.Headers.GetFirst("Access-Control-Request-Headers")?.Value ?? "authorization, content-type";
-        session.Respond(string.Empty, HttpStatusCode.NoContent,
-        [
-            new HttpHeader("access-control-allow-origin", "*"),
+        var headers = new List<IHttpHeader>
+        {
             new HttpHeader("access-control-allow-methods", "GET, POST, OPTIONS"),
             new HttpHeader("access-control-allow-headers", requestedHeaders),
             new HttpHeader("access-control-max-age", "3600"),
-        ]);
+        };
+        ProxyUtils.AddCorsHeaders(session.Request.Headers, headers);
+        session.Respond(string.Empty, HttpStatusCode.NoContent,
+            headers);
         Logger.LogRequest("204 CORS preflight", MessageType.Mocked, new LoggingContext(session));
     }
 
@@ -1098,10 +1100,7 @@ public sealed class OAuthProviderMockPlugin(
 
     private static void AddCorsHeaders(IHttpRequest request, List<IHttpHeader> headers)
     {
-        if (request.Headers.Contains("Origin"))
-        {
-            headers.Add(new HttpHeader("access-control-allow-origin", "*"));
-        }
+        ProxyUtils.AddCorsHeaders(request.Headers, headers);
     }
 
     private static bool IsHttpUrl(string url) =>

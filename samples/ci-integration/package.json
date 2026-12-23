@@ -1,0 +1,14 @@
+{
+  "name": "devproxy-ci-integration",
+  "private": true,
+  "scripts": {
+    "test": "node --test profile.test.mjs",
+    "test:ci": "devproxy run -c .devproxy/devproxyrc.json -- npm test"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "devDependencies": {
+    "@devproxy/cli": "4.2.0-beta.2"
+  }
+}

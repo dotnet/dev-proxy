@@ -1,434 +1,183 @@
 # CI/CD Integration
 
-Dev Proxy runs headlessly in CI/CD pipelines to automate API testing — catching shadow APIs, verifying permissions, ensuring production-ready API versions, and validating resilience.
-
-With Dev Proxy 3.3.1 or later, every management API request requires a bearer token. Dev Proxy never prints the token in its output or logs; retrieve it explicitly with `devproxy api token`. Keep shell tracing disabled around credentials. For multiple instances, add `--pid <PID>` and use the actual API URL from `devproxy status`.
-
-When `CI` is set, or Dev Proxy is started without a terminal (stdin redirected), Dev Proxy doesn't register itself as the system proxy or install its root certificate, unless you set `asSystemProxy` or `installCert` in the config file or pass `--as-system-proxy` or `--install-cert`. Point your app at Dev Proxy with `HTTPS_PROXY`/`HTTP_PROXY` and trust the root certificate as shown below.
-
-Use action versions that support the authenticated API. For integrations that have not yet added bearer authentication, use the CLI and authenticated HTTP examples below.
+Use `devproxy run` to run a test suite through Dev Proxy in one CI step. It waits for the proxy to listen on OS-assigned ports, routes the child process through it, and shuts it down when the child exits. Use the same command locally and in CI.
 
 ## Run a Command Through Dev Proxy (`devproxy run`)
 
-The simplest way to test a command, such as a test suite, is `devproxy run`. It starts its own Dev Proxy instance on free ports, runs the command with its traffic routed through Dev Proxy, stops Dev Proxy when the command exits, and prints the run summary:
+Pin an exact version of `@devproxy/cli` that includes `run` (the [sample](../../../samples/ci-integration/) pins `4.2.0-beta.2`), and commit `package-lock.json`. Add the following to the project's `package.json` scripts:
 
-```bash
-devproxy run -c .devproxy/devproxyrc.json -- npm test
+```json
+{
+  "scripts": {
+    "test:ci": "devproxy run -c .devproxy/devproxyrc.json -- npm test"
+  }
+}
 ```
 
-- Put the command after `--`. Dev Proxy passes everything after `--` to the command unchanged
-- Dev Proxy doesn't register itself as the system proxy or install its root certificate, and doesn't restart when the config file changes. `--port` and `--api-port` aren't available; Dev Proxy picks free ports
-- Dev Proxy logs and the run summary go to stderr. stdout belongs to the command. For compact output, add `--summary` (and optionally `--log-file <path>`); see [Summary Mode](configuration.md#summary-mode)
-- When Dev Proxy stops first, for example after Ctrl+C, a configured `timeoutSeconds` or `devproxy stop`, it kills the command and its child processes
+With Node.js 24 or later, run from the project directory:
 
-Environment variables set for the command:
-
-| Variable | Value |
-|----------|-------|
-| `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy` | The Dev Proxy URL. Existing values are replaced |
-| `NO_PROXY`, `no_proxy` | The entries of both existing values with `localhost,127.0.0.1,::1` added |
-| `NODE_EXTRA_CA_CERTS` | The Dev Proxy root certificate |
-| `NODE_USE_ENV_PROXY` | `1`, so Node.js v24+ `fetch` uses the proxy variables |
-| `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` | A bundle with the trusted roots and the Dev Proxy root certificate. It starts from the file in an existing `SSL_CERT_FILE`, or from the system root store |
-
-Exit codes: when the command exits with a non-zero exit code, `devproxy run` exits with it. Otherwise it applies the run verdict. `devproxy run` uses `--fail-on violations,no-traffic` by default, so a run without traffic to `urlsToWatch` fails with `4`. Pass `--fail-on` to replace the default. When the command can't start, `devproxy run` exits with `127`.
-
-On Windows, `devproxy run` resolves the command through `PATH` and `PATHEXT`, so `devproxy run -- npm test` runs `npm.cmd`. Batch files (`.cmd`, `.bat`) run through `cmd.exe`. Their arguments can't contain `^ & | < > % !` or `"`, because `cmd.exe` would interpret them; `devproxy run` exits with `2` instead. To use `cmd.exe` syntax, run it explicitly: `devproxy run -- cmd /d /c "npm test > out.txt"`.
-
-Clients that ignore proxy environment variables, or that don't read these certificate variables, need their own configuration. For example, Java uses its own trust store, and .NET on macOS and Windows validates certificates against the native certificate store, so `HttpClient` fails TLS validation unless you trust the Dev Proxy certificate there or configure the client to trust it.
-
-## GitHub Actions (Recommended)
-
-Use the official [Dev Proxy Actions](https://github.com/marketplace/actions/dev-proxy-actions) for the simplest integration.
-
-### Basic Setup
-
-```yaml
-steps:
-  - uses: dev-proxy-tools/actions/setup@v1
-
-  - uses: dev-proxy-tools/actions/start@v1
-    with:
-      auto-record: true
-      config-file: .devproxy/devproxyrc.json
-
-  # Run your tests here
-  - run: npm test
-
-  - uses: dev-proxy-tools/actions/stop@v1
-
-  - uses: actions/upload-artifact@v4
-    with:
-      name: dev-proxy-reports
-      path: ./*Reporter*
+```sh
+npm ci && npm run test:ci
 ```
 
-### Action Reference
+`npm ci` installs the locked version and the native package for the runner. Don't omit optional dependencies: they include the binary. If Dev Proxy is already installed, run `devproxy run -c .devproxy/devproxyrc.json -- <command>` directly. Put the command and its arguments after `--`.
 
-| Action | Purpose |
-|--------|---------|
-| `dev-proxy-tools/actions/setup@v1` | Install and optionally start Dev Proxy |
-| `dev-proxy-tools/actions/start@v1` | Start Dev Proxy (after setup with `auto-start: false`) |
-| `dev-proxy-tools/actions/stop@v1` | Stop Dev Proxy and trigger report generation |
-| `dev-proxy-tools/actions/record-start@v1` | Start recording manually |
-| `dev-proxy-tools/actions/record-stop@v1` | Stop recording manually |
+- `run` never registers a system proxy or installs a root certificate. It chooses the proxy and API ports for you and doesn't reload when configuration files change.
+- Dev Proxy writes diagnostics and the verdict to stderr; stdout belongs to your command. If the proxy stops first, it stops the command and its descendants.
+- A nonzero child exit code takes precedence. Otherwise `run` fails on violations (`3`) or no watched traffic (`4`) by default. Use `--fail-on` to replace the defaults. A command that can't start returns `127`.
+- Windows resolves commands such as `npm` through `PATH` and `PATHEXT`. Batch files run through `cmd.exe`; their arguments can't contain `^ & | < > % !` or `"`. For shell syntax, explicitly choose a shell after `--`.
 
-### Setup Action Inputs
+The `no-traffic` verdict means no request matching `urlsToWatch` reached Dev Proxy. The summary in versions that include the updated diagnostics lists likely causes: the URLs don't match, the HTTP client ignores the proxy environment variables, `NO_PROXY` excludes the hosts, or the tests mock HTTP in-process and don't send a network request. Some watched traffic proves that at least one request reached Dev Proxy, not that every client honored the proxy. To verify each client, assert that it gets a distinctive response only Dev Proxy serves.
 
-| Input | Default | Description |
-|-------|---------|-------------|
-| `version` | latest | Specific Dev Proxy version to install |
-| `auto-start` | `true` | Start Dev Proxy after installation |
-| `auto-stop` | `true` | Stop Dev Proxy when job completes |
-| `auto-record` | `false` | Start recording immediately |
-| `config-file` | `devproxyrc.json` | Path to configuration file |
-| `log-file` | `devproxy.log` | Path to log file |
+### Proxy routing and certificate trust
 
-### Outputs
+| Environment variable for the child | Value |
+|---|---|
+| `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy` | Dev Proxy URL, replacing inherited values |
+| `NO_PROXY`, `no_proxy` | Inherited exclusions plus `localhost,127.0.0.1,::1` |
+| `NODE_EXTRA_CA_CERTS` | Public Dev Proxy root certificate |
+| `NODE_USE_ENV_PROXY` | `1`, so Node.js 24+ `fetch` uses the proxy |
+| `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` | Trusted roots plus the Dev Proxy root. Uses an existing `SSL_CERT_FILE` if available, otherwise the system roots |
 
-| Output | Description |
-|--------|-------------|
-| `proxy-url` | URL of the running Dev Proxy instance |
-| `api-url` | URL of the Dev Proxy API |
+Node.js 24+ and OpenSSL-based Python clients can use these environment variables on Linux, macOS and Windows. Clients that don't honor them need their own configuration:
 
-Access via `${{ steps.<step-id>.outputs.proxy-url }}`.
+- **Browsers** may need an explicit proxy setting, such as `--proxy-server` for Chromium, and must trust the Dev Proxy certificate.
+- **Java** needs an explicit proxy and a JVM trust store that includes the Dev Proxy certificate.
+- **.NET** can use `SSL_CERT_FILE` on Linux. On macOS and Windows, `HttpClient` normally uses the native store. The [.NET smoke client](../../../tests/ci-integration/smoke.cs) sets custom root trust on its own `SocketsHttpHandler`, keeping hostname and chain validation enabled without changing any trust store. This does not make an unmodified .NET client trust the proxy on those platforms.
+- **Go** reads `SSL_CERT_FILE` on Linux and other Unix systems except macOS. On macOS and Windows, the default client relies on OS trust; configure the client with its own root pool to avoid changing the native store.
 
-### Pin Version
+Don't disable TLS validation.
 
-```yaml
-- uses: dev-proxy-tools/actions/setup@v1
-  with:
-    version: 4.0.0
-```
+### Collect reports on failure
 
-### Multiple Recording Sessions
+Enable `record` and add a reporting plugin (for example `ExecutionSummaryPlugin`) followed by a reporter (for example `JsonReporter`). With `"reportsFolder": "reports"` in `.devproxy/devproxyrc.json`, reports are written under `.devproxy/reports/` when recording stops. Upload that directory even when the test step fails. A run that stops before recording any traffic might not produce a report. Commit only sanitized fixtures, and review report contents before uploading reports from real traffic.
+
+## GitHub Actions: fork pull requests without secrets
+
+Use the [sample](../../../samples/ci-integration/) to run the same assertions against committed mocks on `pull_request` and a real test service on a trusted push to `main`. Don't use `pull_request_target` to run fork code, and don't pass the live service credentials to the mock job.
 
 ```yaml
-- uses: dev-proxy-tools/actions/start@v1
-  with:
-    auto-record: false
+name: Integration tests
+on:
+  pull_request:
+  push:
+    branches: [main]
 
-- uses: dev-proxy-tools/actions/record-start@v1
-- run: npm run test:api-calls
-- uses: dev-proxy-tools/actions/record-stop@v1
-
-- uses: dev-proxy-tools/actions/record-start@v1
-- run: npm run test:graph-calls
-- uses: dev-proxy-tools/actions/record-stop@v1
-
-- uses: dev-proxy-tools/actions/stop@v1
-```
-
-### Shadow API Detection Workflow
-
-```yaml
-name: Check Shadow APIs
-on: [pull_request]
+permissions:
+  contents: read
 
 jobs:
-  shadow-api-check:
+  mocked:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Azure Login
-        uses: azure/login@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          creds: ${{ secrets.AZURE_CREDENTIALS }}
-
-      - uses: dev-proxy-tools/actions/setup@v1
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          version: 4.0.0
-
-      - id: start-proxy
-        uses: dev-proxy-tools/actions/start@v1
+          node-version: 24.x
+      - run: npm ci && npm run test:ci
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
         with:
-          auto-record: true
-          config-file: .devproxy/shadow-apis.json
+          name: devproxy-reports
+          path: .devproxy/reports/
 
+  live:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.x
+      - run: npm ci
       - run: npm test
         env:
-          http_proxy: ${{ steps.start-proxy.outputs.proxy-url }}
-          https_proxy: ${{ steps.start-proxy.outputs.proxy-url }}
-
-      - uses: dev-proxy-tools/actions/stop@v1
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: shadow-api-report
-          path: ./*Reporter*
+          INTEGRATION_MODE: live
+          INTEGRATION_API_URL: ${{ vars.INTEGRATION_API_URL }}
+          INTEGRATION_API_TOKEN: ${{ secrets.INTEGRATION_API_TOKEN }}
 ```
 
-### Graph Permissions Check Workflow
+This workflow assumes your project files are at the repository root. To use it in this repository, set the steps' working directory to `samples/ci-integration` and prefix the artifact path accordingly. The live job needs an HTTPS staging service whose `/v1/profile` returns the test user's ID and role; configure those values to match your test account. The mock job uses a reserved `.invalid` hostname and needs no account or upstream service. For application tests with more routes, commit mocks, an OpenAPI spec or other fixtures covering the requests the suite makes.
 
-```yaml
-name: Check Graph Permissions
-on: [pull_request]
+The same Dev Proxy step works with `macos-latest` and `windows-latest`. The [repository workflow](../../../.github/workflows/one-step-ci-tests.yml) exercises Linux, macOS and Windows and asserts that a deliberately early retry returns exit code `3` even though its child succeeds.
 
-jobs:
-  permissions-check:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dev-proxy-tools/actions/setup@v1
-      - uses: dev-proxy-tools/actions/start@v1
-        with:
-          auto-record: true
-          config-file: .devproxy/graph-permissions.json
-      - run: npm test
-      - uses: dev-proxy-tools/actions/stop@v1
-      - uses: actions/upload-artifact@v4
-        with:
-          name: graph-permissions-report
-          path: ./*Reporter*
-```
+### Legacy Dev Proxy Actions
 
-### LLM Usage Cost Tracking Workflow
-
-```yaml
-name: Track LLM Costs
-on: [push]
-
-jobs:
-  llm-cost-tracking:
-    runs-on: ubuntu-latest
-    services:
-      aspire-dashboard:
-        image: mcr.microsoft.com/dotnet/aspire-dashboard:latest
-        ports:
-          - 18888:18888
-          - 4318:18889
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dev-proxy-tools/actions/setup@v1
-      - uses: dev-proxy-tools/actions/start@v1
-        with:
-          config-file: .devproxy/llm-telemetry.json
-      - run: npm test
-      - uses: dev-proxy-tools/actions/stop@v1
-```
+Use the one-step CLI for new workflows and migrate existing single-suite workflows to it. Treat [dev-proxy-tools/actions](https://github.com/dev-proxy-tools/actions) as legacy: the Linux-only actions aren't needed for this recipe. This recommendation does not remove or archive the separate Actions repository. Workflows that need to orchestrate multiple independent processes can use the manual pattern below.
 
 ## Azure Pipelines
 
-No dedicated actions — use script tasks with the Dev Proxy API.
-
-### Install and Cache
+Use the same script. `PublishPipelineArtifact@1` is for Azure DevOps Services; for Azure DevOps Server, use its build artifact task instead.
 
 ```yaml
-variables:
-  - name: DEV_PROXY_VERSION
-    value: v4.0.0
-
-steps:
-  - task: Cache@2
-    inputs:
-      key: '"dev-proxy-$(DEV_PROXY_VERSION)"'
-      path: ./devproxy
-      cacheHitVar: DEV_PROXY_CACHE_RESTORED
-    displayName: Cache Dev Proxy
-
-  - script: bash -c "$(curl -sL https://aka.ms/devproxy/setup.sh)" $DEV_PROXY_VERSION
-    displayName: Install Dev Proxy
-    condition: ne(variables.DEV_PROXY_CACHE_RESTORED, 'true')
-```
-
-### Start, Test, Stop
-
-```yaml
-  - script: bash ./start.sh
-    displayName: Start Dev Proxy
-
-  - script: npm test
-    displayName: Run tests
-
-  - script: ./devproxy/devproxy stop
-    displayName: Stop Dev Proxy
-
-  - script: |
-      while true; do
-        if grep -q -e "DONE" -e "No requests to process" devproxy.log; then break; fi
-        sleep 1
-      done
-    displayName: Wait for reports
-
-  - task: PublishPipelineArtifact@1
-    inputs:
-      targetPath: ./*Reporter*
-      artifact: Reports
-```
-
-### Full Azure Pipelines Example
-
-```yaml
-trigger:
-  - main
-
 pool:
   vmImage: ubuntu-latest
 
-variables:
-  - name: DEV_PROXY_VERSION
-    value: v4.0.0
-  - name: LOG_FILE
-    value: devproxy.log
-
 steps:
-  - task: Cache@2
+  - task: UseNode@1
     inputs:
-      key: '"dev-proxy-$(DEV_PROXY_VERSION)"'
-      path: ./devproxy
-      cacheHitVar: DEV_PROXY_CACHE_RESTORED
-    displayName: Cache Dev Proxy
-
-  - script: bash -c "$(curl -sL https://aka.ms/devproxy/setup.sh)" $(DEV_PROXY_VERSION)
-    displayName: Install Dev Proxy
-    condition: ne(variables.DEV_PROXY_CACHE_RESTORED, 'true')
-
-  - script: |
-      mkdir -p ~/.config/dev-proxy
-      CI=true ./devproxy/devproxy --config-file .devproxy/config.json --as-system-proxy false --install-cert false > $(LOG_FILE) 2>&1 &
-      echo "Waiting for Dev Proxy to start..."
-      while true; do
-        if grep -q "Dev Proxy listening on" $(LOG_FILE); then break; fi
-        sleep 1
-      done
-      echo "Exporting root certificate"
-      openssl pkcs12 -in ~/.config/dev-proxy/rootCert.pfx -clcerts -nokeys -out dev-proxy-ca.crt -passin pass:""
-      sudo cp dev-proxy-ca.crt /usr/local/share/ca-certificates/
-      sudo update-ca-certificates
-    displayName: Start Dev Proxy
-
-  - script: |
-      TOKEN=$(./devproxy/devproxy api token)
-      curl --noproxy '*' --fail -X POST http://127.0.0.1:8897/proxy -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"recording": true}'
-    displayName: Start recording
-
-  - script: npm test
-    displayName: Run tests
-    env:
-      http_proxy: http://127.0.0.1:8000
-      https_proxy: http://127.0.0.1:8000
-
-  - script: |
-      TOKEN=$(./devproxy/devproxy api token)
-      curl --noproxy '*' --fail -X POST http://127.0.0.1:8897/proxy -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"recording": false}'
-    displayName: Stop recording
-
-  - script: ./devproxy/devproxy stop
-    displayName: Stop Dev Proxy
-
-  - script: |
-      while true; do
-        if grep -q -e "DONE" -e "No requests to process" -e "An error occurred in a plugin" $(LOG_FILE); then break; fi
-        sleep 1
-      done
-    displayName: Wait for completion
-
+      version: '24.x'
+  - script: npm ci && npm run test:ci
+    displayName: Run integration tests through Dev Proxy
   - task: PublishPipelineArtifact@1
-    displayName: Upload reports
+    condition: succeededOrFailed()
     inputs:
-      targetPath: ./*Reporter*
-      artifact: Reports
-    condition: always()
+      targetPath: .devproxy/reports
+      artifact: devproxy-reports
 ```
 
-## General CI/CD Pattern
+## GitLab CI
 
-For any CI system, follow these steps:
-
-### 1. Install with Pinned Version
-
-```bash
-bash -c "$(curl -sL https://aka.ms/devproxy/setup.sh)" -- v4.0.0
+```yaml
+integration:
+  image: node:24
+  script:
+    - npm ci && npm run test:ci
+  artifacts:
+    when: always
+    paths:
+      - .devproxy/reports/
 ```
 
-### 2. Start in Background with Logging
+On a GitLab shell runner, omit `image` and install Node.js 24 or later on the runner. Use a shell that supports `&&`.
 
-```bash
-mkdir -p ~/.config/dev-proxy
-CI=true ./devproxy/devproxy --as-system-proxy false --install-cert false > devproxy.log 2>&1 &
+## Appendix: manual setup for multiple processes
+
+### General CI/CD Pattern
+
+If a single child command doesn't fit, [install a pinned CLI version](installation.md) and start a detached instance with recording enabled. `--detach` reports the PID and bound URLs when the instance is ready, so there's no need to poll its log.
+
+```sh
+devproxy --detach --as-system-proxy false --install-cert false --port 0 --api-port 0 \
+  --record --config-file .devproxy/devproxyrc.json
 ```
 
-### 3. Wait for Startup
-
-```bash
-while true; do
-  if grep -q "Dev Proxy listening on" devproxy.log; then break; fi
-  sleep 1
-done
-```
-
-### 4. Trust the Root Certificate
-
-Dev Proxy versions later than v4.0.0 can write the public root certificate to a file without a running instance, an API token, or OpenSSL. `devproxy cert export` creates the root certificate if needed and prints the path of the written file (`--format pem|crt|der`, `--file <path>`):
-
-```bash
-./devproxy/devproxy cert export --format crt --file dev-proxy-ca.crt
-```
-
-`cert export` writes only the result to stdout and logs to stderr. Don't pass plugin options (such as `--mocks-file` or `--failure-rate`) with `cert export`. They don't affect the export, and when placed before the command, plugin startup logs can appear on stdout before the result.
-
-With v4.0.0 and earlier, extract the certificate with OpenSSL:
-
-```bash
-openssl pkcs12 -in ~/.config/dev-proxy/rootCert.pfx -clcerts -nokeys -out dev-proxy-ca.crt -passin pass:""
-```
-
-Pass the certificate only to the processes that call the API, for example `NODE_EXTRA_CA_CERTS=dev-proxy-ca.crt`, `SSL_CERT_FILE` (a bundle with the system roots and the Dev Proxy certificate) or `CURL_CA_BUNDLE`. Only for clients that don't read these variables, add the certificate to the trust store of the ephemeral runner:
-
-```bash
-sudo cp dev-proxy-ca.crt /usr/local/share/ca-certificates/
-sudo update-ca-certificates
-```
-
-### 5. Set Proxy Environment Variables
-
-```bash
-export http_proxy=http://127.0.0.1:8000
-export https_proxy=http://127.0.0.1:8000
-```
-
-### 6. Control via API
-
-```bash
-TOKEN=$(./devproxy/devproxy api token)
-# Start recording
-curl --noproxy '*' --fail -X POST http://127.0.0.1:8897/proxy -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"recording": true}'
-# Run tests
-npm test
-# Stop recording; responds after reports are written, e.g.
-# {"recording":false,"reports":["/abs/path/ExecutionSummaryPlugin_JsonReporter.json"]}
-curl --noproxy '*' --fail -X POST http://127.0.0.1:8897/proxy -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"recording": false}'
-# Stop proxy
-./devproxy/devproxy stop
-```
-
-### 7. Wait for Completion
-
-```bash
-while true; do
-  if grep -q -e "DONE" -e "No requests to process" -e "An error occurred in a plugin" devproxy.log; then break; fi
-  sleep 1
-done
-```
+1. Capture the PID, proxy URL and API URL from startup (`--output json` is available for scripts). Scope `HTTP_PROXY`/`HTTPS_PROXY` and the appropriate certificate variable to each client process. Export the public root with `devproxy cert export --format pem --file devproxy-ca.pem` from the same Dev Proxy environment. Don't install it machine-wide.
+2. Run your tests. If you need to stop recording before shutdown, `POST /proxy` with `{"recording":false}` waits for reporters and returns their file paths. Use the actual API URL and the bearer token from `devproxy api token --pid <PID>`. Disable shell tracing when retrieving or using the token.
+3. Use `devproxy stop --pid <PID>` even when tests fail. Upload the reports and preserve the original test exit code. Use a finite job timeout to bound failures.
 
 ## Dev Proxy API Reference
 
 | Endpoint | Method | Description |
-|----------|--------|-------------|
+|---|---|---|
 | `/proxy` | GET | Get proxy status (`recording`, `configFile`) |
-| `/proxy` | POST | Start/stop recording: `{"recording": true/false}`. Stopping responds after plugins and reporters finish and returns the absolute paths of the written report files in `reports` |
-| `/proxy/stopProxy` | POST | Graceful shutdown. Returns the run summary |
+| `/proxy` | POST | Start/stop recording: `{"recording":true/false}`. Stopping returns the report file paths in `reports` |
+| `/proxy/stopProxy` | POST | Request graceful shutdown and return the current run summary |
 | `/proxy/summary` | GET | Get the run summary: `verdict`, `watchedRequests`, `faults`, `checks`, `violations`, per-plugin counts and `exitCode` |
-| `/proxy/jwtToken` | POST | Generate JWT for testing |
-| `/proxy/mockRequest` | POST | Trigger mock request (equivalent of pressing `w`) |
-| `/proxy/rootCertificate` | GET | Download root cert in PEM format (optional `format`: `crt` (default) or `pem`) |
+| `/proxy/jwtToken` | POST | Generate a JWT for testing |
+| `/proxy/mockRequest` | POST | Trigger a mock request (equivalent to pressing `w`) |
+| `/proxy/rootCertificate` | GET | Download the public root certificate (optional `format`: `crt` or `pem`) |
 
-Run `devproxy api show` for endpoint information, or `devproxy api show --output json` for query parameters, request body schemas, and response codes per endpoint. All endpoints require `Authorization: Bearer <token>`; browser origins must also be explicitly allowed with `apiAllowedOrigins`. For token retrieval, `DEV_PROXY_API_TOKEN` and API binding, see [API Authentication and Binding](configuration.md#api-authentication-and-binding). For the recording workflow and the reporting plugins it triggers, see [Recording Workflow](analyze-api-usage.md#recording-workflow).
+Run `devproxy api show` (or `devproxy api show --output json`) for endpoint details. Since Dev Proxy 3.3.1, all management requests require `Authorization: Bearer <token>`; browser origins must also be allowed via `apiAllowedOrigins`. See [API Authentication and Binding](configuration.md#api-authentication-and-binding) and [Recording Workflow](analyze-api-usage.md#recording-workflow).
 
 ## Environment Variables for Azure API Center
 
-Reference environment variables in config files with `${ENV_VAR}` (the older `@ENV_VAR` syntax is deprecated):
+Reference environment variables in configuration files with `${ENV_VAR}`:
 
 ```json
 {
@@ -438,47 +187,4 @@ Reference environment variables in config files with `${ENV_VAR}` (the older `@E
     "serviceName": "${AZURE_APIC_INSTANCE_NAME}"
   }
 }
-```
-
-## Start Script Template (start.sh)
-
-```bash
-#!/bin/bash
-set -e
-
-LOG_FILE=${LOG_FILE:-devproxy.log}
-CONFIG_FILE=${CONFIG_FILE:-.devproxy/devproxyrc.json}
-
-mkdir -p ~/.config/dev-proxy
-CI=true ./devproxy/devproxy --config-file "$CONFIG_FILE" --as-system-proxy false --install-cert false > "$LOG_FILE" 2>&1 &
-
-while true; do
-  if grep -q "Dev Proxy listening on" "$LOG_FILE"; then break; fi
-  sleep 1
-done
-
-openssl pkcs12 -in ~/.config/dev-proxy/rootCert.pfx -clcerts -nokeys -out dev-proxy-ca.crt -passin pass:""
-sudo cp dev-proxy-ca.crt /usr/local/share/ca-certificates/
-sudo update-ca-certificates
-
-export http_proxy=http://127.0.0.1:8000
-export https_proxy=http://127.0.0.1:8000
-echo "Dev Proxy is ready"
-```
-
-## Stop and Wait Script Template (stop.sh)
-
-```bash
-#!/bin/bash
-set -e
-
-LOG_FILE=${LOG_FILE:-devproxy.log}
-
-./devproxy/devproxy stop
-
-while true; do
-  if grep -q -e "DONE" -e "No requests to process" -e "An error occurred in a plugin" "$LOG_FILE"; then break; fi
-  sleep 1
-done
-echo "Dev Proxy stopped"
 ```

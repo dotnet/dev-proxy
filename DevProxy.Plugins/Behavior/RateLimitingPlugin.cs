@@ -52,8 +52,7 @@ public sealed class RateLimitingPlugin(
     ILogger<RateLimitingPlugin> logger,
     ISet<UrlToWatch> urlsToWatch,
     IProxyConfiguration proxyConfiguration,
-    IConfigurationSection pluginConfigurationSection,
-    IRunRecorder? runRecorder = null) :
+    IConfigurationSection pluginConfigurationSection) :
     BasePlugin<RateLimitConfiguration>(
         httpClient,
         logger,
@@ -125,7 +124,10 @@ public sealed class RateLimitingPlugin(
             _resourcesRemaining = 0;
             var request = e.ProxySession.Request;
 
-            Logger.LogRequest($"Exceeded resource limit when calling {request.Url}. Request will be throttled", MessageType.Chaos, new LoggingContext(e.ProxySession));
+            // Without a custom response, the request passes through, so it isn't a fault
+            var respondsToRequest = Configuration.WhenLimitExceeded == RateLimitResponseWhenLimitExceeded.Throttle ||
+                Configuration.CustomResponse is not null;
+            Logger.LogRequest($"Exceeded resource limit when calling {request.Url}. Request will be throttled", MessageType.Chaos, new LoggingContext(e.ProxySession), respondsToRequest ? RequestLogEvent.CreateFault("rate limit exceeded") : RequestLogEvent.CreateInfo());
             if (Configuration.WhenLimitExceeded == RateLimitResponseWhenLimitExceeded.Throttle)
             {
                 if (!e.GlobalData.TryGetValue(RetryAfterPlugin.ThrottledRequestsKey, out var value))
@@ -145,7 +147,6 @@ public sealed class RateLimitingPlugin(
                 });
                 ThrottleResponse(e);
                 state.HasBeenSet = true;
-                runRecorder?.RecordFault(Name, "rate limit exceeded", request.OriginalUrl);
             }
             else
             {
@@ -195,7 +196,6 @@ public sealed class RateLimitingPlugin(
                     string body = ProxyUtils.SerializeBody(Configuration.CustomResponse.Body);
                     e.ProxySession.Respond(body, responseCode, headers);
                     state.HasBeenSet = true;
-                    runRecorder?.RecordFault(Name, "rate limit exceeded", request.OriginalUrl);
                 }
                 else
                 {
@@ -284,7 +284,7 @@ public sealed class RateLimitingPlugin(
             headers.Add(new(Configuration.HeaderRetryAfter, ((int)(_resetTime - DateTime.Now).TotalSeconds).ToString(CultureInfo.InvariantCulture)));
             if (request.Headers.Any(h => h.Name.Equals("Origin", StringComparison.OrdinalIgnoreCase)))
             {
-                headers.Add(new("Access-Control-Allow-Origin", "*"));
+                ProxyUtils.AddCorsHeaders(request.Headers, headers);
                 headers.Add(new("Access-Control-Expose-Headers", Configuration.HeaderRetryAfter));
             }
 
@@ -324,7 +324,18 @@ public sealed class RateLimitingPlugin(
 
         ExposeRateLimitingForCors(headers, e);
 
-        e.SessionData.Add(Name, headers);
+        // Mock plugins and this plugin's instances read the headers of all
+        // instances that matched the request from one shared key. For headers
+        // that several instances set, the instance that runs last wins.
+        if (e.SessionData.TryGetValue(Name, out var pluginData) &&
+            pluginData is List<MockResponseHeader> rateLimitingHeaders)
+        {
+            ProxyUtils.MergeHeaders(rateLimitingHeaders, headers);
+        }
+        else
+        {
+            e.SessionData[Name] = headers;
+        }
     }
 
     private void ExposeRateLimitingForCors(List<MockResponseHeader> headers, ProxyRequestArgs e)
@@ -335,7 +346,6 @@ public sealed class RateLimitingPlugin(
             return;
         }
 
-        headers.Add(new("Access-Control-Allow-Origin", "*"));
         headers.Add(new("Access-Control-Expose-Headers", $"{Configuration.HeaderLimit}, {Configuration.HeaderRemaining}, {Configuration.HeaderReset}, {Configuration.HeaderRetryAfter}"));
     }
 

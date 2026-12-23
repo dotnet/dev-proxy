@@ -70,17 +70,18 @@ static class ProxyHost
         HttpProxyEnvironment proxyEnvironment,
         SystemProxySession systemProxySession,
         Action<IServiceCollection>? configureServices = null,
-        RunRecorder? runRecorder = null)
+        RunRecorder? runRecorder = null,
+        HotReloadPorts? hotReloadPorts = null)
     {
         // Don't pass command-line args to WebApplication.CreateBuilder because:
         // 1. Dev Proxy uses System.CommandLine for CLI parsing, not ASP.NET Core's CommandLineConfigurationProvider
         // 2. ConfigureDevProxyConfig clears all configuration sources anyway and only uses JSON config files
         var builder = WebApplication.CreateBuilder();
 
-        _ = builder.Configuration.ConfigureDevProxyConfig(options);
         try
         {
-            return BuildApplicationCore(builder, options, environment, proxyEnvironment, systemProxySession, configureServices, runRecorder);
+            _ = builder.Configuration.ConfigureDevProxyConfig(options);
+            return BuildApplicationCore(builder, options, environment, proxyEnvironment, systemProxySession, configureServices, runRecorder, hotReloadPorts);
         }
         catch
         {
@@ -98,7 +99,8 @@ static class ProxyHost
         HttpProxyEnvironment proxyEnvironment,
         SystemProxySession systemProxySession,
         Action<IServiceCollection>? configureServices = null,
-        RunRecorder? runRecorder = null)
+        RunRecorder? runRecorder = null,
+        HotReloadPorts? hotReloadPorts = null)
     {
         environment.Apply(builder.Configuration, options.Env);
         var changedProxyVariables = proxyEnvironment.GetChangedVariables();
@@ -106,6 +108,8 @@ static class ProxyHost
         _ = builder.Logging.ConfigureDevProxyLogging(builder.Configuration, options);
         var allowedOrigins = ApiSecurity.GetAllowedOrigins(builder.Configuration);
         _ = builder.Services.AddSingleton(systemProxySession);
+        hotReloadPorts ??= new();
+        _ = builder.Services.AddSingleton(hotReloadPorts);
         // Process-wide so that the run summary covers hot reloads
         runRecorder ??= new();
         _ = builder.Services.AddSingleton(runRecorder);
@@ -113,9 +117,12 @@ static class ProxyHost
         _ = builder.Services.ConfigureDevProxyServices(builder.Configuration, options, allowedOrigins);
         configureServices?.Invoke(builder.Services);
 
-        var defaultApiPort = 8897;
         var apiPort = options.ApiPort ??
-            builder.Configuration.GetValue("apiPort", defaultApiPort);
+            builder.Configuration.GetValue("apiPort", ProxyConfiguration.DefaultApiPort);
+        if (apiPort == 0 && hotReloadPorts.ApiPort is int previousApiPort)
+        {
+            apiPort = previousApiPort;
+        }
         var apiAddressText = options.ApiIpAddress ?? builder.Configuration.GetValue("apiIpAddress", "127.0.0.1");
         if (!IPAddress.TryParse(apiAddressText, out var apiAddress))
         {

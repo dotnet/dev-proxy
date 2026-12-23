@@ -378,11 +378,11 @@ static async Task<string?> ReadDaemonLogAsync(int pid)
     }
 }
 
-static async Task<int> RunProxyAsync(string[] args, DevProxyConfigOptions options, HttpProxyEnvironment proxyEnvironment, SystemProxySession systemProxySession, RunRecorder runRecorder)
+static async Task<int> RunProxyAsync(string[] args, DevProxyConfigOptions options, HttpProxyEnvironment proxyEnvironment, SystemProxySession systemProxySession, RunRecorder runRecorder, HotReloadPorts hotReloadPorts)
 {
     // Keep overrides through host shutdown, but restore inherited values before a hot reload.
     using var environment = new ProcessEnvironment();
-    var app = BuildApplication(options, environment, proxyEnvironment, systemProxySession, runRecorder: runRecorder);
+    var app = BuildApplication(options, environment, proxyEnvironment, systemProxySession, runRecorder: runRecorder, hotReloadPorts: hotReloadPorts);
     // Dev Proxy doesn't accept new requests once the host starts stopping,
     // so it can't verify expectations after that
     using var stopMonitoring = app.Lifetime.ApplicationStopping.Register(runRecorder.StopMonitoring);
@@ -432,6 +432,7 @@ int exitCode;
 bool shouldRestart;
 var proxyEnvironment = new HttpProxyEnvironment();
 var systemProxySession = new SystemProxySession();
+var hotReloadPorts = new HotReloadPorts();
 // Created once so that the run summary covers hot reloads
 var runRecorder = new RunRecorder();
 if (DevProxyCommand.IsProxyCommand)
@@ -451,7 +452,7 @@ do
         // RunProxyAsync only returns after the host has fully stopped, so it's safe
         // to start a new instance. On a restart, the system proxy stays registered
         // and the next run only updates it if the endpoint changed.
-        exitCode = await RunProxyAsync(args, options, proxyEnvironment, systemProxySession, runRecorder);
+        exitCode = await RunProxyAsync(args, options, proxyEnvironment, systemProxySession, runRecorder, hotReloadPorts);
 
         shouldRestart = ConfigFileWatcher.IsRestarting;
     }
@@ -477,7 +478,7 @@ if (DevProxyCommand.IsProxyCommand && runRecorder.Started)
     var summaryWriter = DevProxyCommand.IsRunCommand ? Console.Error : Console.Out;
     var summaryText = runRecorder.Output == OutputFormat.Json
         ? FormatJsonEntry("summary", summary)
-        : RunSummaryFormatter.FormatText(summary);
+        : RunSummaryFormatter.FormatText(summary, DevProxyCommand.IsRunCommand);
     var summaryOutput = SummaryOutput.Shared;
     if (summaryOutput.Enabled)
     {

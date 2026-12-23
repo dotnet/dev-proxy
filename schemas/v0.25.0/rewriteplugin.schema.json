@@ -7,11 +7,9 @@
       "type": "string"
     },
     "rewritesFile": {
-      "type": "string"
+      "type": "string",
+      "default": "rewrites.json"
     }
   },
-  "required": [
-    "rewritesFile"
-  ],
   "additionalProperties": false
 }

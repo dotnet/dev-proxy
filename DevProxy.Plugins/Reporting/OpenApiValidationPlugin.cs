@@ -149,12 +149,13 @@ public sealed class OpenApiValidationPlugin(
 
         var loggingContext = new LoggingContext(e.ProxySession);
         var operation = DescribeOperation(e.ProxySession.Request, outcome.Match);
+        // a request counts as one violation, regardless of how many issues
+        // it has, because the run summary counts each finding once per request
+        var violation = RequestLogEvent.CreateViolation(DescribeFinding(e.ProxySession.Request, outcome.Match));
         foreach (var issue in outcome.Issues)
         {
-            Logger.LogRequest($"OpenAPI request violation{operation}: {DescribeRequestIssue(issue)}", MessageType.Violation, loggingContext);
+            Logger.LogRequest($"OpenAPI request violation{operation}: {DescribeRequestIssue(issue)}", MessageType.Violation, loggingContext, violation);
         }
-        // a request counts as one violation, regardless of how many issues it has
-        runRecorder?.RecordViolation(Name, DescribeFinding(e.ProxySession.Request, outcome.Match), e.ProxySession.Request.OriginalUrl);
 
         if (Configuration.OnInvalidRequest == OpenApiInvalidRequestAction.Reject)
         {
@@ -265,7 +266,7 @@ public sealed class OpenApiValidationPlugin(
         if (sessions.Length == 0 && pending.Length == 0)
         {
             // don't leave the report from a previous recording behind
-            _ = ((Dictionary<string, object>)e.GlobalData[ProxyUtils.ReportsKey]).Remove(Name);
+            _ = ((Dictionary<string, object>)e.GlobalData[ProxyUtils.ReportsKey]).Remove(ReportKey);
             Logger.LogRequest("No requests to process", MessageType.Skipped);
             return Task.CompletedTask;
         }
@@ -448,7 +449,7 @@ public sealed class OpenApiValidationPlugin(
 
         if (request.Headers.Any(h => h.Name.Equals("Origin", StringComparison.OrdinalIgnoreCase)))
         {
-            headers.Add(new("Access-Control-Allow-Origin", "*"));
+            ProxyUtils.AddCorsHeaders(request.Headers, headers);
         }
 
         e.ProxySession.Respond(body, statusCode, headers);

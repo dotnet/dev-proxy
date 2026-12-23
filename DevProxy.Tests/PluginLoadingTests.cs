@@ -4,10 +4,12 @@
 
 using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
+using DevProxy.Abstractions.Utils;
 using DevProxy.Commands;
 using DevProxy.Plugins;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using System.CommandLine;
 using System.Text.Json;
 using Xunit;
@@ -135,6 +137,87 @@ namespace DevProxy.Tests
             Assert.Contains(services, d => d.ServiceType == typeof(IPlugin));
         }
 
+        [Fact]
+        public async Task PluginInitializer_InitializesEachPluginOnce()
+        {
+            var plugins = new[] { new InitCountingPlugin(), new InitCountingPlugin() };
+            using var provider = new ServiceCollection().AddLogging().BuildServiceProvider();
+            var initializer = new PluginInitializer(plugins, provider, provider.GetRequiredService<ILoggerFactory>());
+
+            await initializer.InitializeAsync(CancellationToken.None);
+            await initializer.InitializeAsync(CancellationToken.None);
+
+            Assert.All(plugins, p => Assert.Equal(1, p.InitializeCount));
+            Assert.All(plugins, p => Assert.Same(provider, p.InitArgs?.ServiceProvider));
+        }
+
+        [Fact]
+        public async Task AddPlugins_SameReportingPluginTwice_KeepsReportOfEachInstance()
+        {
+            var services = AddPlugins($$"""
+                {
+                  "plugins": [
+                    { "name": "UrlDiscoveryPlugin", "pluginPath": {{RealPluginPath}} },
+                    { "name": "UrlDiscoveryPlugin", "pluginPath": {{RealPluginPath}} }
+                  ],
+                  "urlsToWatch": ["https://api.example.com/*"]
+                }
+                """);
+            using var provider = services.BuildServiceProvider();
+            var reports = new Dictionary<string, object>();
+            var args = new RecordingArgs([new RequestLog("GET https://api.example.com/", MessageType.InterceptedRequest, "GET", "https://api.example.com/")])
+            {
+                GlobalData = { [ProxyUtils.ReportsKey] = reports }
+            };
+
+            foreach (var plugin in provider.GetServices<IPlugin>())
+            {
+                await plugin.AfterRecordingStopAsync(args, CancellationToken.None);
+            }
+
+            Assert.Equal(["UrlDiscoveryPlugin-1", "UrlDiscoveryPlugin-2"], reports.Keys.Order());
+        }
+
+        [Fact]
+        public void GetReportKeys_PluginUsedOnce_UsesPluginName()
+        {
+            var keys = PluginServiceExtensions.GetReportKeys([
+                new() { Name = "OpenApiValidationPlugin", ConfigSection = "petstore" },
+                new() { Name = "OpenApiValidationPlugin", ConfigSection = "orders", Enabled = false },
+                new() { Name = "JsonReporter" }
+            ]);
+
+            Assert.All(keys, Assert.Null);
+        }
+
+        [Fact]
+        public void GetReportKeys_PluginUsedTwiceWithDistinctConfigSections_UsesConfigSections()
+        {
+            var keys = PluginServiceExtensions.GetReportKeys([
+                new() { Name = "OpenApiValidationPlugin", ConfigSection = "petstore" },
+                new() { Name = "JsonReporter" },
+                new() { Name = "OpenApiValidationPlugin", ConfigSection = "orders" }
+            ]);
+
+            Assert.Equal<IEnumerable<string?>>(["OpenApiValidationPlugin-petstore", null, "OpenApiValidationPlugin-orders"], keys);
+        }
+
+        [Theory]
+        [InlineData("petstore", null)]
+        [InlineData("petstore", "petstore")]
+        [InlineData("petstore", "PetStore")]
+        [InlineData("petstore", "pet_store")]
+        [InlineData("petstore", "pet/store")]
+        public void GetReportKeys_PluginUsedTwiceWithoutDistinctFileSafeConfigSections_NumbersInstances(string? firstSection, string? secondSection)
+        {
+            var keys = PluginServiceExtensions.GetReportKeys([
+                new() { Name = "OpenApiValidationPlugin", ConfigSection = firstSection },
+                new() { Name = "OpenApiValidationPlugin", ConfigSection = secondSection }
+            ]);
+
+            Assert.Equal<IEnumerable<string?>>(["OpenApiValidationPlugin-1", "OpenApiValidationPlugin-2"], keys);
+        }
+
         // Copied without its deps.json so that, like in Dev Proxy, shared
         // assemblies resolve from the default context.
         private static readonly string RealPluginPath = JsonSerializer.Serialize(CopyPluginAssembly());
@@ -231,6 +314,22 @@ namespace DevProxy.Tests
     }
 
     public sealed class LookupPlugin : LookupPluginBase;
+
+    public sealed class InitCountingPlugin : BasePlugin
+    {
+        public InitCountingPlugin() : base(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, new HashSet<UrlToWatch>()) { }
+
+        public override string Name => nameof(InitCountingPlugin);
+        public int InitializeCount { get; private set; }
+        public InitArgs? InitArgs { get; private set; }
+
+        public override Task InitializeAsync(InitArgs e, CancellationToken cancellationToken)
+        {
+            InitializeCount++;
+            InitArgs = e;
+            return Task.CompletedTask;
+        }
+    }
 
     public static class Outer
     {

@@ -60,7 +60,8 @@ internal sealed class KestrelProxyHarness : IAsyncDisposable
     public static async Task<KestrelProxyHarness> StartAsync(
         string watchedHost,
         IEnumerable<IPlugin>? plugins = null,
-        ILoggerFactory? loggerFactory = null)
+        ILoggerFactory? loggerFactory = null,
+        IRunRecorder? runRecorder = null)
     {
         var port = NetUtil.GetFreePort();
         var configuration = new TestProxyConfiguration
@@ -79,7 +80,8 @@ internal sealed class KestrelProxyHarness : IAsyncDisposable
             urlsToWatch,
             configuration,
             [],
-            loggerFactory ?? NullLoggerFactory.Instance);
+            loggerFactory ?? NullLoggerFactory.Instance,
+            runRecorder: runRecorder);
 
         var harness = new KestrelProxyHarness(engine, port);
         await engine.StartAsync(harness._cts.Token).ConfigureAwait(false);

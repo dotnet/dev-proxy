@@ -18,7 +18,7 @@ Key points:
 - Store Dev Proxy files in `.devproxy` folder in the workspace
 - Schema version in `$schema` must match installed Dev Proxy version
 - In config files: `plugins` first, then `urlsToWatch`, then plugin configs
-- Plugin order matters: latency plugins first, response simulators before reporters, reporters last
+- Plugin order matters: `RetryAfterPlugin` first, then latency plugins, then response simulators, then reporting plugins, reporters last. `devproxy config validate` and startup warn about orders that keep plugins from working (`DevProxy/Plugins/PluginOrderLint.cs`)
 - URL matching is order-dependent: most specific URLs first, use `!` prefix to exclude
 - File paths are relative to the config file where they're defined
 - Hot reload (v2.1.0+): config changes are detected and the proxy restarts automatically to apply them

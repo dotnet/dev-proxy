@@ -39,8 +39,7 @@ public sealed class LanguageModelRateLimitingPlugin(
     ILogger<LanguageModelRateLimitingPlugin> logger,
     ISet<UrlToWatch> urlsToWatch,
     IProxyConfiguration proxyConfiguration,
-    IConfigurationSection pluginConfigurationSection,
-    IRunRecorder? runRecorder = null) :
+    IConfigurationSection pluginConfigurationSection) :
     BasePlugin<LanguageModelRateLimitConfiguration>(
         httpClient,
         logger,
@@ -112,8 +111,7 @@ public sealed class LanguageModelRateLimitingPlugin(
         // check if we have tokens available
         if (window.PromptTokensRemaining <= 0 || window.CompletionTokensRemaining <= 0)
         {
-            Logger.LogRequest($"Exceeded token limit when calling {request.Url}. Request will be throttled", MessageType.Chaos, new LoggingContext(e.ProxySession));
-            runRecorder?.RecordFault(Name, "token limit exceeded", request.OriginalUrl);
+            Logger.LogRequest($"Exceeded token limit when calling {request.Url}. Request will be throttled", MessageType.Chaos, new LoggingContext(e.ProxySession), RequestLogEvent.CreateFault("token limit exceeded"));
 
             if (Configuration.WhenLimitExceeded == TokenLimitResponseWhenExceeded.Throttle)
             {
@@ -349,7 +347,7 @@ public sealed class LanguageModelRateLimitingPlugin(
         headers.Add(new(Configuration.HeaderRetryAfter, retryAfterSeconds.ToString(CultureInfo.InvariantCulture)));
         if (request.Headers.Any(h => h.Name.Equals("Origin", StringComparison.OrdinalIgnoreCase)))
         {
-            headers.Add(new("Access-Control-Allow-Origin", "*"));
+            ProxyUtils.AddCorsHeaders(request.Headers, headers);
             headers.Add(new("Access-Control-Expose-Headers", Configuration.HeaderRetryAfter));
         }
 

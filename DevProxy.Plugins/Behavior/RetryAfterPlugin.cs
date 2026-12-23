@@ -23,12 +23,15 @@ public sealed class RetryAfterPlugin(
     IRunRecorder? runRecorder = null) : BasePlugin(logger, urlsToWatch)
 {
     public static readonly string ThrottledRequestsKey = "ThrottledRequests";
+    private const string EarlyRetryFinding = "retried before the Retry-After period";
     // URL of the request when this plugin saw it, before later plugins could rewrite it
-    private const string _requestUrlKey = $"{nameof(RetryAfterPlugin)}.RequestUrl";
+    private readonly string _requestUrlKey = SessionDataKey.ForInstance(nameof(RetryAfterPlugin), "RequestUrl");
     // Throttlers that existed when this plugin saw the request
-    private const string _knownThrottlersKey = $"{nameof(RetryAfterPlugin)}.KnownThrottlers";
+    private readonly string _knownThrottlersKey = SessionDataKey.ForInstance(nameof(RetryAfterPlugin), "KnownThrottlers");
     // Throttler whose window this plugin extended when it throttled the request
-    private const string _extendedThrottlerKey = $"{nameof(RetryAfterPlugin)}.ExtendedThrottler";
+    private readonly string _extendedThrottlerKey = SessionDataKey.ForInstance(nameof(RetryAfterPlugin), "ExtendedThrottler");
+    // Requests in a Microsoft Graph batch request by their ID
+    private readonly string _batchRequestsKey = SessionDataKey.ForInstance(nameof(RetryAfterPlugin), "BatchRequests");
     // How long to keep a Retry-After period after it ended, so that requests
     // that arrived during it, but that a plugin delayed, are still checked
     private static readonly TimeSpan _expiredRetryAfterRetention = TimeSpan.FromMinutes(5);
@@ -63,11 +66,17 @@ public sealed class RetryAfterPlugin(
         // doesn't register them again
         e.SessionData[_knownThrottlersKey] = new HashSet<ThrottlerInfo>(
             GetThrottlers(e.GlobalData).Concat(GetRemovedThrottlers()), ReferenceEqualityComparer.Instance);
+        var batchRequests = GetGraphBatchRequests(e.ProxySession.Request);
+        if (batchRequests.Count > 0)
+        {
+            e.SessionData[_batchRequestsKey] = batchRequests;
+        }
 
         // Whether the client sent the request during a Retry-After period it
         // was told about. Decided by when the request arrived, because a
         // plugin earlier in the pipeline might have delayed it.
-        var violatedPeriod = FindViolatedPeriod(e);
+        PruneExpiredPeriods();
+        var violatedPeriod = FindViolatedPeriod(e.ProxySession.Request, e.RequestReceivedAt);
         if (e.ResponseState.HasBeenSet)
         {
             // A plugin earlier in the pipeline already answered the request
@@ -75,6 +84,7 @@ public sealed class RetryAfterPlugin(
             {
                 RecordEarlyRetry(e, violatedPeriod, "");
             }
+            RecordEarlyBatchedRetries(e, batchRequests.Values, violatedPeriod);
             Logger.LogRequest("Response already set", MessageType.Skipped, new LoggingContext(e.ProxySession));
             return Task.CompletedTask;
         }
@@ -84,6 +94,7 @@ public sealed class RetryAfterPlugin(
             // The Retry-After period ended while the request was delayed
             RecordEarlyRetry(e, violatedPeriod, "");
         }
+        RecordEarlyBatchedRetries(e, batchRequests.Values, violatedPeriod);
 
         Logger.LogTrace("Left {Name}", nameof(BeforeRequestAsync));
         return Task.CompletedTask;
@@ -109,14 +120,22 @@ public sealed class RetryAfterPlugin(
         // the client received it, not when the plugin throttled the request,
         // and lasts as long as the response says.
         var deliveredAt = DateTime.UtcNow;
-        var responseHeaders = e.ProxySession.Response?.Headers;
-        if (responseHeaders is null)
+        var response = e.ProxySession.Response;
+        if (response is null)
         {
             return Task.CompletedTask;
         }
         var extendedThrottler = e.SessionData.TryGetValue(_extendedThrottlerKey, out var extended)
             ? extended as ThrottlerInfo
             : null;
+        // Only throttling that this response announces. Other throttlers
+        // might have been created meanwhile by concurrent requests.
+        var announcedThrottlers = GetThrottlers(e.GlobalData)
+            .Concat(GetRemovedThrottlers())
+            .Distinct(ReferenceEqualityComparer.Instance)
+            .Cast<ThrottlerInfo>()
+            .Where(t => !knownThrottlers.Contains(t) || t == extendedThrottler)
+            .ToArray();
         // Expect the client to honor Retry-After only for throttling that
         // applies to requests as this plugin sees them. Otherwise, the
         // client's retries bypass this plugin, for example because a later
@@ -124,17 +143,39 @@ public sealed class RetryAfterPlugin(
         var request = string.Equals(originalUrl, e.ProxySession.Request.Url, StringComparison.Ordinal)
             ? e.ProxySession.Request
             : new RequestWithUrl(e.ProxySession.Request, originalUrl);
-        foreach (var throttler in GetThrottlers(e.GlobalData).Concat(GetRemovedThrottlers()).Distinct(ReferenceEqualityComparer.Instance).Cast<ThrottlerInfo>())
+        RegisterRetryAfterPeriods(request, announcedThrottlers, headerName => response.Headers.GetFirst(headerName)?.Value, deliveredAt);
+
+        // A Microsoft Graph batch response announces throttling of individual
+        // requests in the batch in their own responses in the body
+        if (e.SessionData.TryGetValue(_batchRequestsKey, out var batch) &&
+            batch is Dictionary<string, IHttpRequest> batchRequests)
         {
-            // Only throttling that this response announces. Other throttlers
-            // might have been created meanwhile by concurrent requests.
-            if ((knownThrottlers.Contains(throttler) && throttler != extendedThrottler) ||
-                !Matches(throttler, request))
+            foreach (var batchResponse in GetGraphBatchResponses(response))
+            {
+                if (batchResponse.Id is null ||
+                    batchResponse.Headers is null ||
+                    !batchRequests.TryGetValue(batchResponse.Id, out var batchRequest))
+                {
+                    continue;
+                }
+                RegisterRetryAfterPeriods(batchRequest, announcedThrottlers, headerName => batchResponse.Headers
+                    .FirstOrDefault(h => string.Equals(h.Key, headerName, StringComparison.OrdinalIgnoreCase)).Value, deliveredAt);
+            }
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private void RegisterRetryAfterPeriods(IHttpRequest request, IEnumerable<ThrottlerInfo> announcedThrottlers, Func<string, string?> getResponseHeader, DateTime deliveredAt)
+    {
+        foreach (var throttler in announcedThrottlers)
+        {
+            if (!Matches(throttler, request))
             {
                 continue;
             }
             var headerName = throttler.ShouldThrottle(request, throttler.ThrottlingKey).RetryAfterHeaderName;
-            var deadline = GetRetryAfterDeadline(responseHeaders.GetFirst(headerName)?.Value, deliveredAt);
+            var deadline = GetRetryAfterDeadline(getResponseHeader(headerName), deliveredAt);
             if (deadline is null || deadline <= deliveredAt)
             {
                 continue;
@@ -143,8 +184,58 @@ public sealed class RetryAfterPlugin(
             var period = AddRetryAfterPeriod(throttler, deliveredAt, deadline.Value);
             runRecorder?.ExpectCheck(Name, period, period.DeliveredAt, () => period.Deadline);
         }
+    }
 
-        return Task.CompletedTask;
+    // Requests in a Microsoft Graph batch request by their ID
+    private static Dictionary<string, IHttpRequest> GetGraphBatchRequests(IHttpRequest request)
+    {
+        var batchRequests = new Dictionary<string, IHttpRequest>(StringComparer.Ordinal);
+        if (!Uri.TryCreate(request.OriginalUrl, UriKind.Absolute, out var batchUri) ||
+            !ProxyUtils.IsGraphBatchUrl(batchUri) ||
+            batchUri.Segments.Length < 2)
+        {
+            return batchRequests;
+        }
+
+        GraphBatchRequestPayload? batch;
+        try
+        {
+            batch = JsonSerializer.Deserialize<GraphBatchRequestPayload>(request.BodyString, ProxyUtils.JsonSerializerOptions);
+        }
+        catch (JsonException)
+        {
+            return batchRequests;
+        }
+
+        foreach (var batchRequest in batch?.Requests ?? [])
+        {
+            if (batchRequest?.Id is null || string.IsNullOrEmpty(batchRequest.Url))
+            {
+                continue;
+            }
+            try
+            {
+                var url = ProxyUtils.GetAbsoluteRequestUrlFromBatch(batchUri, batchRequest.Url);
+                _ = batchRequests.TryAdd(batchRequest.Id, new BatchedRequest(request, url, batchRequest.Method));
+            }
+            catch (UriFormatException)
+            {
+            }
+        }
+        return batchRequests;
+    }
+
+    private static IEnumerable<GraphBatchResponsePayloadResponse> GetGraphBatchResponses(IHttpResponse response)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<GraphBatchResponsePayload>(response.BodyString, ProxyUtils.JsonSerializerOptions)?.Responses?
+                .Where(r => r is not null) ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
     }
 
     private static ThrottlerInfo[] GetThrottlers(Dictionary<string, object> globalData) =>
@@ -217,11 +308,8 @@ public sealed class RetryAfterPlugin(
         }
     }
 
-    private RetryAfterPeriod? FindViolatedPeriod(ProxyRequestArgs e)
+    private RetryAfterPeriod? FindViolatedPeriod(IHttpRequest request, DateTime receivedAt)
     {
-        PruneExpiredPeriods();
-        var receivedAt = e.RequestReceivedAt;
-        var request = e.ProxySession.Request;
         RetryAfterPeriod[] periods;
         lock (_retryAfterPeriodsLock)
         {
@@ -237,16 +325,37 @@ public sealed class RetryAfterPlugin(
             .FirstOrDefault();
     }
 
-    private void RecordEarlyRetry(ProxyRequestArgs e, RetryAfterPeriod period, string action)
+    private void RecordEarlyRetry(ProxyRequestArgs e, RetryAfterPeriod period, string action) =>
+        RecordEarlyRetry(e, period, e.ProxySession.Request.Url, e.ProxySession.Request.OriginalUrl, action);
+
+    private void RecordEarlyRetry(ProxyRequestArgs e, RetryAfterPeriod period, string url, string originalUrl, string action)
     {
         Logger.LogRequest(
-            $"Calling {e.ProxySession.Request.Url} before waiting for the Retry-After period.{action} Throttling on {period.Throttler.ThrottlingKey}.",
+            $"Calling {url} before waiting for the Retry-After period.{action} Throttling on {period.Throttler.ThrottlingKey}.",
             MessageType.Violation,
-            new LoggingContext(e.ProxySession));
-        runRecorder?.RecordViolation(Name, "retried before the Retry-After period", e.ProxySession.Request.OriginalUrl, period);
+            new LoggingContext(e.ProxySession),
+            RequestLogEvent.CreateViolation(EarlyRetryFinding));
+        // Recorded explicitly, because the violation resolves the period's
+        // expectation. It replaces the violation derived from the log.
+        runRecorder?.RecordViolation(Name, EarlyRetryFinding, originalUrl, period);
         // Keep the period, so that other retries sent during it count as
         // violations too
         period.Violated = true;
+    }
+
+    // Requests in a Microsoft Graph batch that the client sent during a
+    // Retry-After period. A period that the batch request itself violated
+    // is already recorded.
+    private void RecordEarlyBatchedRetries(ProxyRequestArgs e, IEnumerable<IHttpRequest> batchRequests, RetryAfterPeriod? batchViolatedPeriod)
+    {
+        foreach (var batchRequest in batchRequests)
+        {
+            var period = FindViolatedPeriod(batchRequest, e.RequestReceivedAt);
+            if (period is not null && period != batchViolatedPeriod)
+            {
+                RecordEarlyRetry(e, period, batchRequest.Url, batchRequest.Url, " Request is part of a batch.");
+            }
+        }
     }
 
     private bool ThrottleIfNecessary(ProxyRequestArgs e, RetryAfterPeriod? violatedPeriod)
@@ -301,8 +410,7 @@ public sealed class RetryAfterPlugin(
                     // throttling response, so it's throttled, but it isn't
                     // a violation
                     message = $"Request to {request.Url} was sent before the client received the Retry-After period. Request will be throttled. Throttling on {throttler.ThrottlingKey}.";
-                    Logger.LogRequest(message, MessageType.Chaos, new LoggingContext(e.ProxySession));
-                    runRecorder?.RecordFault(Name, "throttled request sent before Retry-After was delivered", request.OriginalUrl);
+                    Logger.LogRequest(message, MessageType.Chaos, new LoggingContext(e.ProxySession), RequestLogEvent.CreateFault("throttled request sent before Retry-After was delivered"));
                 }
 
                 throttler.ResetTime = DateTime.Now.AddSeconds(throttleInfo.ThrottleForSeconds);
@@ -350,7 +458,7 @@ public sealed class RetryAfterPlugin(
             // ProxyUtils.BuildGraphResponseHeaders already includes CORS headers
             if (request.Headers.Any(h => h.Name.Equals("Origin", StringComparison.OrdinalIgnoreCase)))
             {
-                headers.Add(new("Access-Control-Allow-Origin", "*"));
+                ProxyUtils.AddCorsHeaders(request.Headers, headers);
                 headers.Add(new("Access-Control-Expose-Headers", throttlingInfo.RetryAfterHeaderName));
             }
         }
@@ -405,6 +513,28 @@ public sealed class RetryAfterPlugin(
         public bool IsBodyCaptured => request.IsBodyCaptured;
         public ReadOnlyMemory<byte> Body => request.Body;
         public string BodyString => request.BodyString;
+        public void SetBody(ReadOnlyMemory<byte> body, string? contentType = null) => throw new NotSupportedException();
+        public void SetBodyString(string body, string? contentType = null) => throw new NotSupportedException();
+    }
+
+    // Request in a Microsoft Graph batch request
+    private sealed class BatchedRequest(IHttpRequest batchRequest, Uri url, string method) : IHttpRequest
+    {
+        public Uri RequestUri { get; private set; } = url;
+        public string Url
+        {
+            get => RequestUri.AbsoluteUri;
+            set => RequestUri = new(value);
+        }
+        public string Method => method;
+        public Version HttpVersion => batchRequest.HttpVersion;
+        public bool IsWebSocketRequest => false;
+        public IHeaderCollection Headers => batchRequest.Headers;
+        public string? ContentType => null;
+        public bool HasBody => false;
+        public bool IsBodyCaptured => true;
+        public ReadOnlyMemory<byte> Body => ReadOnlyMemory<byte>.Empty;
+        public string BodyString => string.Empty;
         public void SetBody(ReadOnlyMemory<byte> body, string? contentType = null) => throw new NotSupportedException();
         public void SetBodyString(string body, string? contentType = null) => throw new NotSupportedException();
     }

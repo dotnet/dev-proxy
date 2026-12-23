@@ -101,9 +101,9 @@ STOP — Read [references/analyze-api-usage.md](references/analyze-api-usage.md)
 
 ### CI/CD Integration
 
-Automate API testing in GitHub Actions, Azure Pipelines, or any CI system. To test a single command, such as a test suite, use `devproxy run -- <command>`.
+Automate API testing in GitHub Actions, Azure Pipelines, GitLab CI, or other CI systems. To test a single command, such as a test suite, use `devproxy run -- <command>`.
 
-STOP — Read [references/ci-cd-integration.md](references/ci-cd-integration.md) for `devproxy run`, GitHub Actions setup, Azure Pipelines config, general CI patterns, and pipeline templates.
+STOP — Read [references/ci-cd-integration.md](references/ci-cd-integration.md) for the one-step command, a fork-PR recipe without secrets, provider examples, and manual setup for multiple processes.
 
 ### Portable Setups
 
@@ -158,7 +158,7 @@ A quick reference. All configuration details are in [references/configuration.md
 ### Plugin Ordering
 
 1. `RetryAfterPlugin` first (when simulating throttling)
-2. `LatencyPlugin` before mock/error plugins
+2. `LatencyPlugin` before other plugins
 3. `OAuthProviderMockPlugin` before `AuthPlugin`, `AuthPlugin` before mock plugins
 4. Response-simulating plugins (mocks, errors)
 5. Reporting plugins

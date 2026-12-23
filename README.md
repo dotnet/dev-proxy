@@ -34,7 +34,7 @@ With Dev Proxy you:
 - **See how your app handles slow APIs**, so that you can implement the necessary affordances, and **make your app more user-friendly**.
 - **Quickly stand-up mock APIs** without writing a line of code, so that you can **focus on building your app instead of writing code you won't be shipping**.
 - **Test your AI apps** by routing OpenAI-compatible requests to a local language model and simulating LLM failures, so that you can **build reliable AI experiences without burning tokens**.
-- **Automate resilience testing in your CI/CD pipeline** with [GitHub Actions](https://github.com/dev-proxy-tools/actions), so that you can **catch issues before your customers do**.
+- **Automate resilience testing in your CI/CD pipeline** with [`devproxy run`](skills/dev-proxy/references/ci-cd-integration.md), so that you can **catch issues before your customers do**.
 - **Configure Dev Proxy in plain English** using the [Dev Proxy MCP server](https://www.npmjs.com/package/@devproxy/mcp) with your AI coding agent, so that you can **get started in seconds**.
 - Improve your app with contextual guidance on how you use APIs, to **make your app even better**.
 
