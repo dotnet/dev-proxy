@@ -91,7 +91,9 @@ public sealed class SchemaDownloadPolicyTests : IDisposable
     [InlineData("1", "1")]
     [InlineData("\"http://fabrikam.com/\"", "http://fabrikam.com/")]
     [InlineData("\"fabrikam.com\"", "fabrikam.com")]
-    [InlineData("\"https://user:s3cret@fabrikam.com/\"", "https://fabrikam.com/")]
+    [InlineData("\"https://user:s3cret@fabrikam.com/\"", "entry 2")]
+    [InlineData("\"http://user:s3cret@fabrikam.com/\"", "entry 2")]
+    [InlineData("\"user:s3cret@fabrikam.com\"", "entry 2")]
     public void Load_InvalidEntry_WarnsAndKeepsValidEntries(string entry, string reported)
     {
         var logger = new CapturingLogger();
@@ -109,12 +111,22 @@ public sealed class SchemaDownloadPolicyTests : IDisposable
     public void Load_RelativePath_IgnoresFile()
     {
         var logger = new CapturingLogger();
-        CreateSettingsFile("""{ "trustedSchemaDomains": ["https://contoso.com/"] }""");
-        var relativePath = Path.GetRelativePath(Environment.CurrentDirectory, SettingsPath);
+        // relative to the current folder, because a relative path to another drive isn't possible on Windows
+        var folder = $"devproxy-settings-{Guid.NewGuid()}";
+        var relativePath = Path.Combine(folder, UserSettings.FileName);
+        _ = Directory.CreateDirectory(folder);
+        try
+        {
+            File.WriteAllText(relativePath, """{ "trustedSchemaDomains": ["https://contoso.com/"] }""");
 
-        var settings = UserSettings.Load(relativePath, logger);
+            var settings = UserSettings.Load(relativePath, logger);
 
-        Assert.Empty(settings.TrustedSchemaDomains);
+            Assert.Empty(settings.TrustedSchemaDomains);
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
     }
 
     [Fact]

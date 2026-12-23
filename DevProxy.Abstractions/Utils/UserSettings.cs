@@ -3,6 +3,7 @@
 // See the LICENSE file in the project root for more information.
 
 using Microsoft.Extensions.Logging;
+using System.Globalization;
 using System.Text.Json;
 
 namespace DevProxy.Abstractions.Utils;
@@ -102,12 +103,14 @@ internal sealed class UserSettings
                 {
                     return Invalid(path, $"{SchemaDomainsSettingName} must be an array of URL prefixes", logger);
                 }
+                var position = 0;
                 foreach (var item in property.Value.EnumerateArray())
                 {
+                    position++;
                     if (item.ValueKind != JsonValueKind.String || !IsValidUrlPrefix(item.GetString()))
                     {
                         // the other entries still apply, so that one mistake doesn't untrust all of them
-                        logger.LogWarning("Ignoring entry {Entry} of {SettingName} in {SettingsFile}. Use an absolute https:// URL prefix without credentials, query or fragment, like https://contoso.com/schemas/", DescribeInvalidEntry(item), SchemaDomainsSettingName, path);
+                        logger.LogWarning("Ignoring {Entry} of {SettingName} in {SettingsFile}. Use an absolute https:// URL prefix without credentials, query or fragment, like https://contoso.com/schemas/", DescribeInvalidEntry(item, position), SchemaDomainsSettingName, path);
                         continue;
                     }
                     trustedSchemaDomains.Add(item.GetString()!);
@@ -129,11 +132,11 @@ internal sealed class UserSettings
         string.IsNullOrEmpty(uri.Query) &&
         string.IsNullOrEmpty(uri.Fragment);
 
-    // credentials in an entry aren't echoed
-    private static string DescribeInvalidEntry(JsonElement item) =>
-        item.ValueKind == JsonValueKind.String && Uri.TryCreate(item.GetString(), UriKind.Absolute, out var uri) && !string.IsNullOrEmpty(uri.UserInfo)
-            ? new UriBuilder(uri) { UserName = string.Empty, Password = string.Empty }.Uri.ToString()
-            : item.GetRawText();
+    // entries that might contain credentials are identified only by their position
+    private static string DescribeInvalidEntry(JsonElement item, int position) =>
+        item.ValueKind == JsonValueKind.String && item.GetString()!.Contains('@', StringComparison.Ordinal)
+            ? string.Create(CultureInfo.InvariantCulture, $"entry {position}, which might contain credentials,")
+            : string.Create(CultureInfo.InvariantCulture, $"entry {position} ({item.GetRawText()})");
 
     private static UserSettings Invalid(string path, string reason, ILogger logger)
     {
