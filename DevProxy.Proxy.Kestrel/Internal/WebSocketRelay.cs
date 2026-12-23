@@ -57,6 +57,8 @@ internal sealed class WebSocketRelay(ILogger logger, UpstreamConnection? upstrea
     /// When <paramref name="messageInterceptor"/> is provided, each client→origin message
     /// is offered to the interceptor first; if it returns <c>true</c>, the message is not
     /// forwarded to the origin (per-message mocking).
+    /// When the origin can't be resolved or reached, <paramref name="onConnectFailed"/>
+    /// receives the socket error so the caller can explain it.
     /// </summary>
     /// <returns>
     /// <c>true</c> if the origin was reachable and the relay ran (or completed);
@@ -70,7 +72,8 @@ internal sealed class WebSocketRelay(ILogger logger, UpstreamConnection? upstrea
         Action<WebSocketMessageRecord>? onMessage,
         Func<WebSocketMessage, IWebSocketConnection, CancellationToken, Task<bool>>? messageInterceptor,
         Func<IWebSocketConnection, CancellationToken, Task>? onConnected,
-        CancellationToken ct)
+        CancellationToken ct,
+        Action<SocketException>? onConnectFailed = null)
     {
         ArgumentNullException.ThrowIfNull(clientStream);
         ArgumentNullException.ThrowIfNull(request);
@@ -90,6 +93,10 @@ internal sealed class WebSocketRelay(ILogger logger, UpstreamConnection? upstrea
         catch (Exception ex) when (ex is SocketException or HttpRequestException)
         {
             logger.LogDebug(redactor?.Redact(ex) ?? ex, "WebSocket connect to {Host}:{Port} failed", origin.Host, origin.Port);
+            if ((ex as SocketException ?? ex.InnerException as SocketException) is { } socketError)
+            {
+                onConnectFailed?.Invoke(socketError);
+            }
             return false;
         }
 

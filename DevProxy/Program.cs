@@ -280,25 +280,7 @@ static async Task<int> StartDetachedProcessAsync(string[] args)
 /// Formats a result entry matching the JSONL envelope produced by JsonConsoleFormatter:
 /// {"type":"result","data":{...},"timestamp":"..."}
 /// </summary>
-static string FormatJsonResultEntry(object data) => FormatJsonEntry("result", data);
-
-static string FormatJsonEntry(string type, object data)
-{
-#pragma warning disable CA1869 // Called at most once per process lifetime
-    var jsonlOptions = new JsonSerializerOptions
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-    };
-#pragma warning restore CA1869
-    var entry = new
-    {
-        type,
-        data = JsonSerializer.SerializeToElement(data, jsonlOptions),
-        timestamp = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture)
-    };
-    return JsonSerializer.Serialize(entry, jsonlOptions);
-}
+static string FormatJsonResultEntry(object data) => JsonOutputRecord.Format("result", data);
 
 // The daemon logs JSONL, but output it doesn't control (like unhandled
 // exception stack traces) can end up in its log too. Keep JSON entries as-is
@@ -493,7 +475,7 @@ if (DevProxyCommand.IsProxyCommand && runRecorder.Started)
     // devproxy run leaves stdout to the command it runs
     var summaryWriter = DevProxyCommand.IsRunCommand ? Console.Error : Console.Out;
     var summaryText = runRecorder.Output == OutputFormat.Json
-        ? FormatJsonEntry("summary", summary)
+        ? JsonOutputRecord.Format("summary", summary)
         : RunSummaryFormatter.FormatText(summary, DevProxyCommand.IsRunCommand);
     var summaryOutput = SummaryOutput.Shared;
     if (summaryOutput.Enabled)
