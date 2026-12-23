@@ -12,6 +12,7 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Net;
 using System.Reflection;
 using System.Text.Encodings.Web;
 using System.Runtime.InteropServices;
@@ -410,10 +411,13 @@ public static class ProxyUtils
     /// Schemas for the current Dev Proxy version are loaded from the schemas shipped with
     /// Dev Proxy, and only downloaded when the document doesn't match the local schema.
     /// Schemas that the schema references with <c>$ref</c> are loaded the same way.
+    /// Schemas, the schemas they reference, and redirects are only downloaded from
+    /// trusted URLs: Dev Proxy's own schemas, and the URL prefixes that the user lists
+    /// in <c>trustedSchemaDomains</c> in <c>settings.json</c> in the Dev Proxy data folder.
     /// </summary>
     /// <returns>
     /// The validation result. If the schema can't be loaded, downloaded or parsed, for example when
-    /// there's no network connection, the status is <see cref="SchemaValidationStatus.SchemaUnavailable"/>
+    /// there's no network connection or the schema isn't on a trusted URL, the status is <see cref="SchemaValidationStatus.SchemaUnavailable"/>
     /// so that callers can skip validation instead of treating the document as invalid.
     /// </returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
@@ -626,7 +630,7 @@ public static class ProxyUtils
     /// </summary>
     /// <returns>
     /// The validation result. If the schema can't be loaded, downloaded or parsed, for example when
-    /// there's no network connection, the status is <see cref="SchemaValidationStatus.SchemaUnavailable"/>
+    /// there's no network connection or the schema isn't on a trusted URL, the status is <see cref="SchemaValidationStatus.SchemaUnavailable"/>
     /// so that callers can skip validation instead of treating the document as invalid.
     /// </returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
@@ -678,14 +682,25 @@ public static class ProxyUtils
         cancellationToken.ThrowIfCancellationRequested();
 
         var schemaUri = new Uri(schemaUrl);
-        var cacheKey = $"{useInstalledReferences}|{schemaUrl}";
+        var trustedUrlPrefixes = SchemaDownloadPolicy.GetTrustedUrlPrefixes(logger);
+        if (!schemaUri.IsFile)
+        {
+            SchemaDownloadPolicy.EnsureTrusted(schemaUri, trustedUrlPrefixes);
+        }
+        if (!SchemaDownloadPolicy.UseCallerHttpClient)
+        {
+            httpClient = SchemaDownloadPolicy.HttpClient;
+        }
+
+        // schemas loaded while other URLs were trusted might reference URLs that aren't trusted anymore
+        var cacheKey = $"{useInstalledReferences}|{string.Join(' ', trustedUrlPrefixes)}|{schemaUrl}";
         if (!schemaUri.IsFile && _schemaCache.TryGetValue(cacheKey, out var cachedSchema))
         {
             logger.LogDebug("Using cached schema {SchemaUrl}", schemaUrl);
             return cachedSchema;
         }
 
-        var schemaContents = await LoadSchemaAsync(schemaUri, httpClient, logger, cancellationToken);
+        var schemaContents = await LoadSchemaAsync(schemaUri, httpClient, trustedUrlPrefixes, logger, cancellationToken);
         logger.LogDebug("Parsing schema");
         var schema = await ParseSchemaAsync(schemaUri, schemaContents, (uri, referencingSchemaUri, ct) =>
         {
@@ -699,12 +714,12 @@ public static class ProxyUtils
             // a downloaded schema can't read files on the user's machine
             return uri.IsFile && !referencingSchemaUri.IsFile
                 ? throw new InvalidDataException($"Schema {referencingSchemaUri} references the local file {uri}. Only local schemas can reference local files")
-                : LoadSchemaAsync(uri, httpClient, logger, ct);
+                : LoadSchemaAsync(uri, httpClient, trustedUrlPrefixes, logger, ct);
         }, cancellationToken);
         return schemaUri.IsFile ? schema : _schemaCache.GetOrAdd(cacheKey, schema);
     }
 
-    private static async Task<string> LoadSchemaAsync(Uri schemaUri, HttpClient httpClient, ILogger logger, CancellationToken cancellationToken)
+    private static async Task<string> LoadSchemaAsync(Uri schemaUri, HttpClient httpClient, IReadOnlyCollection<string> trustedUrlPrefixes, ILogger logger, CancellationToken cancellationToken)
     {
         if (schemaUri.IsFile)
         {
@@ -712,8 +727,43 @@ public static class ProxyUtils
             return await File.ReadAllTextAsync(schemaUri.LocalPath, cancellationToken);
         }
 
-        logger.LogDebug("Downloading schema from {SchemaUrl}", schemaUri);
-        return await httpClient.GetStringAsync(schemaUri, cancellationToken);
+        // like the client's timeout for a single request, one timeout covers all redirects
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(httpClient.Timeout);
+        try
+        {
+            return await DownloadSchemaAsync(schemaUri, httpClient, trustedUrlPrefixes, logger, timeoutCts.Token);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Downloading schema {schemaUri} didn't finish within {httpClient.Timeout.TotalSeconds} seconds", ex);
+        }
+    }
+
+    private static async Task<string> DownloadSchemaAsync(Uri schemaUri, HttpClient httpClient, IReadOnlyCollection<string> trustedUrlPrefixes, ILogger logger, CancellationToken cancellationToken)
+    {
+        // follow redirects here rather than in the HTTP client, so that each one is checked
+        var uri = schemaUri;
+        for (var redirects = 0; ; redirects++)
+        {
+            SchemaDownloadPolicy.EnsureTrusted(uri, trustedUrlPrefixes);
+            logger.LogDebug("Downloading schema from {SchemaUrl}", uri);
+            // reads the body too, so that the timeout covers the whole download
+            using var response = await httpClient.GetAsync(uri, cancellationToken);
+            if (response.StatusCode is (HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect) &&
+                response.Headers.Location is { } location)
+            {
+                if (redirects >= SchemaDownloadPolicy.MaxRedirects)
+                {
+                    throw new HttpRequestException($"Schema URL {schemaUri} redirected more than {SchemaDownloadPolicy.MaxRedirects} times");
+                }
+                uri = location.IsAbsoluteUri ? location : new Uri(uri, location);
+                continue;
+            }
+
+            _ = response.EnsureSuccessStatusCode();
+            return await response.Content.ReadAsStringAsync(cancellationToken);
+        }
     }
 
     // Loads the schemas that the schema references with $ref, like the plugin

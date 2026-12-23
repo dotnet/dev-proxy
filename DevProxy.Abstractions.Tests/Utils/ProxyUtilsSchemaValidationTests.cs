@@ -218,6 +218,114 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
         Assert.Contains(result.Errors, e => e.Contains("Only local schemas can reference local files", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task ValidateJsonAgainstSchemaAsync_RemoteSchemaNotTrusted_SkipsValidationWithoutDownloadingIt()
+    {
+        var schemaUrl = $"https://untrusted.example.test/{_schemaFile}";
+        using var handler = new FakeHandler(_ => Ok(RequireNameSchema));
+
+        var result = await ValidateResultAsync(JsonWithoutName, schemaUrl, handler);
+
+        Assert.Equal(SchemaValidationStatus.SchemaUnavailable, result.Status);
+        Assert.Equal(0, handler.CallCount);
+        Assert.Contains(result.Errors, e => e.Contains(schemaUrl, StringComparison.Ordinal) && e.Contains(UserSettings.SchemaDomainsSettingName, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ValidateJsonAgainstSchemaAsync_RemoteSchemaTrustedInUserSettings_DownloadsIt()
+    {
+        var settingsPath = Path.Combine(_schemasFolder, UserSettings.FileName);
+        File.WriteAllText(settingsPath, """{ "trustedSchemaDomains": ["https://trusted-by-user.example.test/schemas/"] }""");
+        var originalSettingsPath = SchemaDownloadPolicy.SettingsFilePath;
+        SchemaDownloadPolicy.SettingsFilePath = settingsPath;
+        try
+        {
+            using var handler = new FakeHandler(_ => Ok(RequireNameSchema));
+
+            var result = await ValidateResultAsync(JsonWithoutName, $"https://trusted-by-user.example.test/schemas/{_schemaFile}", handler);
+
+            Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
+            Assert.Equal(1, handler.CallCount);
+        }
+        finally
+        {
+            SchemaDownloadPolicy.SettingsFilePath = originalSettingsPath;
+        }
+    }
+
+    [Fact]
+    public async Task ValidateJsonAgainstSchemaAsync_ReferenceNotTrusted_SkipsValidationWithoutDownloadingIt()
+    {
+        const string referenceUrl = "http://localhost:8080/internal.schema.json";
+        using var handler = new FakeHandler(_ => Ok($$"""{ "allOf": [{ "$ref": "{{referenceUrl}}" }] }"""));
+
+        var result = await ValidateResultAsync(JsonWithoutName, UniqueSchemaUrl("4.0.0"), handler);
+
+        Assert.Equal(SchemaValidationStatus.SchemaUnavailable, result.Status);
+        Assert.DoesNotContain(handler.RequestUris, uri => uri!.Host == "localhost");
+        Assert.Contains(result.Errors, e => e.Contains(referenceUrl, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("https://untrusted.example.test/schema.json", false)]
+    [InlineData("http://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/redirected.schema.json", false)]
+    [InlineData("/dotnet/dev-proxy/main/schemas/v4.0.0/redirected.schema.json", true)]
+    public async Task ValidateJsonAgainstSchemaAsync_Redirect_FollowsOnlyTrustedRedirects(string location, bool expectFollowed)
+    {
+        var schemaUrl = UniqueSchemaUrl("4.0.0");
+        using var handler = new FakeHandler((request, _) => request.RequestUri!.AbsoluteUri == schemaUrl
+            ? Task.FromResult(new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = new Uri(location, UriKind.RelativeOrAbsolute) } })
+            : Ok(RequireNameSchema));
+
+        var result = await ValidateResultAsync(JsonWithoutName, schemaUrl, handler);
+
+        Assert.Equal(expectFollowed ? SchemaValidationStatus.Invalid : SchemaValidationStatus.SchemaUnavailable, result.Status);
+        Assert.Equal(expectFollowed ? 2 : 1, handler.CallCount);
+    }
+
+    [Fact]
+    public async Task ValidateJsonAgainstSchemaAsync_ResponseBodyStalls_TimesOut()
+    {
+        using var handler = new FakeHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new StalledStream()) }));
+        using var httpClient = new HttpClient(handler, false) { Timeout = TimeSpan.FromMilliseconds(200) };
+
+        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync(JsonWithoutName, UniqueSchemaUrl("4.0.0"), httpClient, NullLogger.Instance, _schemasFolder, CurrentVersion, TimeSpan.FromSeconds(5), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(SchemaValidationStatus.SchemaUnavailable, result.Status);
+    }
+
+    [Fact]
+    public async Task ValidateJsonAgainstSchemaAsync_RedirectsTakeLongerThanTimeout_TimesOut()
+    {
+        var schemaUrl = UniqueSchemaUrl("4.0.0");
+        using var handler = new FakeHandler(async (request, cancellationToken) =>
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken);
+            return request.RequestUri!.AbsoluteUri.Length < schemaUrl.Length + 10
+                ? new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = new Uri(request.RequestUri.AbsoluteUri + "?r") } }
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(RequireNameSchema) };
+        });
+        using var httpClient = new HttpClient(handler, false) { Timeout = TimeSpan.FromMilliseconds(300) };
+
+        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync(JsonWithoutName, schemaUrl, httpClient, NullLogger.Instance, _schemasFolder, CurrentVersion, TimeSpan.FromSeconds(5), CancellationToken.None);
+
+        Assert.Equal(SchemaValidationStatus.SchemaUnavailable, result.Status);
+        Assert.True(handler.CallCount < 6);
+    }
+
+    [Fact]
+    public async Task ValidateJsonAgainstSchemaAsync_SchemaUrlWithCredentials_SkipsValidationWithoutExposingThem()
+    {
+        using var handler = new FakeHandler(_ => Ok(RequireNameSchema));
+
+        var result = await ValidateResultAsync(JsonWithoutName, $"https://user:s3cret@raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/{_schemaFile}", handler);
+
+        Assert.Equal(SchemaValidationStatus.SchemaUnavailable, result.Status);
+        Assert.Equal(0, handler.CallCount);
+        Assert.Contains(result.Errors, e => e.Contains("credentials", StringComparison.Ordinal));
+        Assert.DoesNotContain(result.Errors, e => e.Contains("s3cret", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData("${MIN_DELAY}", true)]
     [InlineData("${env:MIN_DELAY}", true)]
@@ -243,13 +351,30 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
 
     private async Task<(bool IsValid, IEnumerable<string> ValidationErrors)> ValidateAsync(string json, string schemaUrl, FakeHandler handler, TimeSpan? timeout = null, bool ignorePlaceholders = false)
     {
-        using var httpClient = new HttpClient(handler, false);
-        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync(json, schemaUrl, httpClient, NullLogger.Instance, _schemasFolder, CurrentVersion, timeout ?? TimeSpan.FromSeconds(5), CancellationToken.None, ignorePlaceholders);
+        var result = await ValidateResultAsync(json, schemaUrl, handler, timeout, ignorePlaceholders);
         return (result.Status == SchemaValidationStatus.Valid, result.Errors);
+    }
+
+    private async Task<SchemaValidationResult> ValidateResultAsync(string json, string schemaUrl, FakeHandler handler, TimeSpan? timeout = null, bool ignorePlaceholders = false)
+    {
+        using var httpClient = new HttpClient(handler, false);
+        return await ProxyUtils.ValidateJsonAgainstSchemaAsync(json, schemaUrl, httpClient, NullLogger.Instance, _schemasFolder, CurrentVersion, timeout ?? TimeSpan.FromSeconds(5), CancellationToken.None, ignorePlaceholders);
     }
 
     private static Task<HttpResponseMessage> Ok(string content) =>
         Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(content) });
+
+    private sealed class StalledStream : MemoryStream
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+    }
 
     private sealed class FakeHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
     {

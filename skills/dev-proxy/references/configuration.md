@@ -96,6 +96,21 @@ Reference environment variables in config files and plugin data files (mocks, CR
 
 - Dev Proxy validates config files, inline plugin `config` and plugin config sections against the schema in their `$schema` property.
 - `$schema` can point to a local schema file, with a path relative to the file that contains it (`schemas/project.schema.json`), an absolute path or a `file:` URL.
+- Dev Proxy downloads remote schemas, the schemas they reference with `$ref`, and redirects only from trusted URL prefixes. `https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/` is always trusted. For any other URL, Dev Proxy skips validation of that file with a warning that names the URL. Local schema files aren't affected.
+- To trust more schema locations, list URL prefixes in `trustedSchemaDomains` in the user settings file `settings.json` in the Dev Proxy data folder. A config file can't trust schema locations.
+  - macOS: `~/Library/Application Support/dev-proxy/settings.json`
+  - Linux: `~/.config/dev-proxy/settings.json` (or `$XDG_CONFIG_HOME/dev-proxy/settings.json`)
+  - Windows: `%LocalAppData%\dev-proxy\settings.json`
+
+  ```json
+  {
+    "trustedSchemaDomains": [
+      "https://contoso.com/schemas/"
+    ]
+  }
+  ```
+
+  Entries add to the built-in prefix and can't remove it. Each entry is an absolute `https://` URL prefix without credentials, query or fragment. Dev Proxy ignores invalid entries with a warning and applies the others. If the file isn't valid JSON or `trustedSchemaDomains` isn't an array, Dev Proxy ignores the file with a warning and trusts only its own schemas. Dev Proxy doesn't create this file.
 
 ## Plugin Architecture
 
