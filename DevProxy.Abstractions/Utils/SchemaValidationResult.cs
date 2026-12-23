@@ -17,7 +17,8 @@ public enum SchemaValidationStatus
 
     /// <summary>
     /// The schema couldn't be downloaded or parsed (for example, when there's no network
-    /// connection), so the document wasn't validated.
+    /// connection, or the schema or a schema that it references isn't on a trusted URL),
+    /// so the document wasn't validated.
     /// </summary>
     SchemaUnavailable
 }
