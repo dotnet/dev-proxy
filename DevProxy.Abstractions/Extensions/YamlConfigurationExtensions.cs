@@ -120,7 +120,7 @@ public sealed class YamlConfigurationProvider : FileConfigurationProvider, IEnvi
 
     // Resolves the merge keys (<<) of a mapping, including nested ones, into
     // a tree of mappings with the other nodes as leaves. Explicit keys override
-    // merged keys, and of the merged mappings, later ones override earlier ones.
+    // merged keys, and earlier mappings in a merge sequence override later ones.
     // Mappings are merged recursively, while a sequence or scalar replaces
     // the value it overrides as a whole, so no items of the overridden
     // sequence remain.
@@ -138,7 +138,7 @@ public sealed class YamlConfigurationProvider : FileConfigurationProvider, IEnvi
             var mergedMappings = entry.Value switch
             {
                 YamlMappingNode mergeMapping => [mergeMapping],
-                YamlSequenceNode mergeSequence => mergeSequence.Children.OfType<YamlMappingNode>(),
+                YamlSequenceNode mergeSequence => mergeSequence.Children.OfType<YamlMappingNode>().Reverse(),
                 _ => []
             };
             foreach (var mergedMapping in mergedMappings)
