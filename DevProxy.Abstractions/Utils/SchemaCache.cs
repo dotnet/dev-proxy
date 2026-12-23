@@ -38,6 +38,12 @@ internal sealed record SchemaDocument(Uri Uri, string Contents, SchemaSource Sou
     internal string? PendingPath { get; init; }
 
     internal bool IsPending => PendingPath is not null;
+
+    /// <summary>
+    /// Whether this pending copy is an update of a working copy, which can be
+    /// used instead if the update doesn't work.
+    /// </summary>
+    internal bool ReplacesWorkingCopy { get; init; }
 }
 
 internal enum SchemaCacheMode
@@ -141,20 +147,21 @@ internal sealed class SchemaCache(string folder)
             timeoutCts.CancelAfter(updateCheckTimeout is { } timeLeft && timeLeft < UpdateCheckTimeout ? timeLeft : UpdateCheckTimeout);
             try
             {
-                return await CheckForUpdateAsync(uri, entry, pendingPath, httpClient, maxLength, logger, timeoutCts.Token);
+                var checkedDocument = await CheckForUpdateAsync(uri, entry, pendingPath, httpClient, maxLength, logger, timeoutCts.Token);
+                return checkedDocument with { ReplacesWorkingCopy = checkedDocument.IsPending && workingCopy is not null };
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 // including an update that redirects to a domain that isn't
                 // trusted. The redirects of the cached copy are checked when it's used
                 logger.LogDebug("Couldn't check schema {SchemaUrl} for updates ({ErrorMessage}). Using the copy cached on {CachedDate:u}", uri, ex.Message, entry.CheckedAt);
-                return CreateDocument(uri, entry, SchemaSource.Cached, entry.CheckedAt, maxLength, pendingPath);
+                return CreateDocument(uri, entry, SchemaSource.Cached, entry.CheckedAt, maxLength, pendingPath) with { ReplacesWorkingCopy = pendingPath is not null && workingCopy is not null };
             }
         }
 
         ScheduleBackgroundCheck(uri, entry, pendingPath, httpClient, maxLength, logger);
         logger.LogDebug("Using schema {SchemaUrl} cached on {CachedDate:u}", uri, entry.CheckedAt);
-        return CreateDocument(uri, entry, SchemaSource.Cached, entry.CheckedAt, maxLength, pendingPath);
+        return CreateDocument(uri, entry, SchemaSource.Cached, entry.CheckedAt, maxLength, pendingPath) with { ReplacesWorkingCopy = pendingPath is not null && workingCopy is not null };
     }
 
     /// <summary>

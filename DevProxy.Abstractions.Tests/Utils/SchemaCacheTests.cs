@@ -661,6 +661,28 @@ public sealed class SchemaCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task LoadsReferencesOfSchemaDownloadedForFirstTimeWithinTimeForLoadingSchemas()
+    {
+        var refUri = new Uri(_schemaUri, "ref.json");
+        using var handler = new Handler(_ => Ok(RequireNameSchema, "\"v1\""));
+        handler.RespondAsync = async (request, cancellationToken) =>
+        {
+            if (request.RequestUri != refUri)
+            {
+                return Ok($$"""{ "allOf": [{ "$ref": "{{refUri}}" }] }""", "\"v1\"");
+            }
+            // longer than the time for checking for updates
+            await Task.Delay(SchemaCache.UpdateCheckTimeout + TimeSpan.FromSeconds(1), cancellationToken);
+            return Ok(RequireNameSchema, "\"v1\"");
+        };
+        using var client = new HttpClient(handler);
+
+        var result = await ValidateAsync(CreateCache(), client, checkForUpdates: true);
+
+        Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
+    }
+
+    [Fact]
     public async Task SendsNewETagOfSchemaWhoseContentsDidNotChange()
     {
         using var handler = new Handler(_ => Ok(RequireNameSchema, "\"v1\""));
