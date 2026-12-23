@@ -181,9 +181,13 @@ internal sealed class ProxyConnectionHandler(
         }
         catch (AuthenticationException ex)
         {
-            var guidance = OperatingSystem.IsLinux()
-                ? "Run 'devproxy cert export' and manually add the Dev Proxy root certificate to the client's trust store."
-                : "Run 'devproxy cert ensure' and make sure the client trusts the Dev Proxy root certificate.";
+            // An unsaved root changes on every run, and the cert commands refuse or replace it,
+            // so trusting it can't help until Dev Proxy can save it.
+            var guidance = !ca.IsRootPersisted
+                ? "Dev Proxy couldn't save its root certificate, so it changes on every run. Set DEV_PROXY_CERT_PATH to a writable folder, restart Dev Proxy, and then trust the root certificate."
+                : OperatingSystem.IsLinux()
+                    ? "Run 'devproxy cert export' and manually add the Dev Proxy root certificate to the client's trust store."
+                    : "Run 'devproxy cert ensure' and make sure the client trusts the Dev Proxy root certificate.";
             ReportFailure(host, $"TLS handshake with the client failed. If the client doesn't trust Dev Proxy: {guidance}", ex);
             return;
         }

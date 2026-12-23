@@ -10,6 +10,7 @@ using System.Text;
 using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Proxy;
+using DevProxy.Proxy.Kestrel.Internal;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -130,6 +131,40 @@ public sealed class RequestLogCompletionIntegrationTests
         await stream.WriteAsync(new byte[] { 21, 3, 3, 0, 2, 2, 48 }, timeout.Token);
 
         await AssertCertificateRejectionReportedAsync(factory, recorder, host, timeout.Token);
+    }
+
+    [Fact]
+    public async Task ClientHandshakeAlert_UnsavedRoot_PointsToWritableCertificatePath()
+    {
+        const string host = "api.example.test";
+        var certificateFolder = Directory.CreateTempSubdirectory("devproxy-unsaved-root-");
+        try
+        {
+            // A file where the root's folder should be keeps the root from being saved.
+            var blocker = Path.Combine(certificateFolder.FullName, "blocker");
+            await File.WriteAllTextAsync(blocker, string.Empty);
+            using var ca = new CertificateAuthority(
+                Path.Combine(blocker, "rootCert.pfx"), Path.Combine(certificateFolder.FullName, "leaves"));
+            var factory = new CapturingLoggerFactory(captureDiagnostics: true);
+            await using var proxy = await KestrelProxyHarness.StartAsync(
+                host, loggerFactory: factory, runRecorder: new RunRecorder(), certificateAuthority: ca);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var stream = await ConnectTunnelAsync(proxy.Port, host, timeout.Token);
+
+            await stream.WriteAsync(new byte[] { 21, 3, 3, 0, 2, 2, 48 }, timeout.Token);
+            while (!factory.Diagnostics.Any(log => log.Exception is AuthenticationException))
+            {
+                await Task.Delay(25, timeout.Token);
+            }
+
+            var error = Assert.Single(factory.Diagnostics, log => log.Level == LogLevel.Error);
+            Assert.Contains("DEV_PROXY_CERT_PATH", error.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("devproxy cert", error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            certificateFolder.Delete(recursive: true);
+        }
     }
 
     private static async Task<NetworkStream> ConnectTunnelAsync(int proxyPort, string host, CancellationToken cancellationToken)
