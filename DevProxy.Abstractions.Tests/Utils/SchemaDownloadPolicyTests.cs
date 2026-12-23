@@ -56,7 +56,7 @@ public sealed class SchemaDownloadPolicyTests : IDisposable
     public void Load_ValidFile_ReturnsTrustedSchemaDomains()
     {
         var logger = new CapturingLogger();
-        var path = WriteSettings("""
+        var path = CreateSettingsFile("""
             {
               // other settings are ignored
               "other": true,
@@ -80,7 +80,7 @@ public sealed class SchemaDownloadPolicyTests : IDisposable
     public void Load_InvalidFile_WarnsAndTrustsNothing(string contents)
     {
         var logger = new CapturingLogger();
-        var path = WriteSettings(contents);
+        var path = CreateSettingsFile(contents);
 
         var settings = UserSettings.Load(path, logger);
 
@@ -92,7 +92,7 @@ public sealed class SchemaDownloadPolicyTests : IDisposable
     public void Load_ChangedFile_ReturnsNewSettings()
     {
         var logger = new CapturingLogger();
-        var path = WriteSettings("""{ "trustedSchemaDomains": ["https://contoso.com/"] }""");
+        var path = CreateSettingsFile("""{ "trustedSchemaDomains": ["https://contoso.com/"] }""");
         _ = UserSettings.Load(path, logger);
 
         File.WriteAllText(path, """{ "trustedSchemaDomains": ["https://contoso.com/", "https://fabrikam.com/"] }""");
@@ -101,7 +101,7 @@ public sealed class SchemaDownloadPolicyTests : IDisposable
         Assert.Equal(["https://contoso.com/", "https://fabrikam.com/"], settings.TrustedSchemaDomains);
     }
 
-    private string WriteSettings(string contents)
+    private string CreateSettingsFile(string contents)
     {
         var path = Path.Combine(_settingsFolder, UserSettings.FileName);
         File.WriteAllText(path, contents);

@@ -228,7 +228,7 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
 
         Assert.Equal(SchemaValidationStatus.SchemaUnavailable, result.Status);
         Assert.Equal(0, handler.CallCount);
-        Assert.Contains(result.Errors, e => e.Contains(schemaUrl, StringComparison.Ordinal) && e.Contains(UserSettings.TrustedSchemaDomainsSettingName, StringComparison.Ordinal));
+        Assert.Contains(result.Errors, e => e.Contains(schemaUrl, StringComparison.Ordinal) && e.Contains(UserSettings.SchemaDomainsSettingName, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -292,6 +292,38 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
         var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync(JsonWithoutName, UniqueSchemaUrl("4.0.0"), httpClient, NullLogger.Instance, _schemasFolder, CurrentVersion, TimeSpan.FromSeconds(5), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
         Assert.Equal(SchemaValidationStatus.SchemaUnavailable, result.Status);
+    }
+
+    [Fact]
+    public async Task ValidateJsonAgainstSchemaAsync_RedirectsTakeLongerThanTimeout_TimesOut()
+    {
+        var schemaUrl = UniqueSchemaUrl("4.0.0");
+        using var handler = new FakeHandler(async (request, cancellationToken) =>
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken);
+            return request.RequestUri!.AbsoluteUri.Length < schemaUrl.Length + 10
+                ? new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = new Uri(request.RequestUri.AbsoluteUri + "?r") } }
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(RequireNameSchema) };
+        });
+        using var httpClient = new HttpClient(handler, false) { Timeout = TimeSpan.FromMilliseconds(300) };
+
+        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync(JsonWithoutName, schemaUrl, httpClient, NullLogger.Instance, _schemasFolder, CurrentVersion, TimeSpan.FromSeconds(5), CancellationToken.None);
+
+        Assert.Equal(SchemaValidationStatus.SchemaUnavailable, result.Status);
+        Assert.True(handler.CallCount < 6);
+    }
+
+    [Fact]
+    public async Task ValidateJsonAgainstSchemaAsync_SchemaUrlWithCredentials_SkipsValidationWithoutExposingThem()
+    {
+        using var handler = new FakeHandler(_ => Ok(RequireNameSchema));
+
+        var result = await ValidateResultAsync(JsonWithoutName, $"https://user:s3cret@raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/{_schemaFile}", handler);
+
+        Assert.Equal(SchemaValidationStatus.SchemaUnavailable, result.Status);
+        Assert.Equal(0, handler.CallCount);
+        Assert.Contains(result.Errors, e => e.Contains("credentials", StringComparison.Ordinal));
+        Assert.DoesNotContain(result.Errors, e => e.Contains("s3cret", StringComparison.Ordinal));
     }
 
     [Theory]

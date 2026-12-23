@@ -727,13 +727,28 @@ public static class ProxyUtils
             return await File.ReadAllTextAsync(schemaUri.LocalPath, cancellationToken);
         }
 
+        // like the client's timeout for a single request, one timeout covers all redirects
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(httpClient.Timeout);
+        try
+        {
+            return await DownloadSchemaAsync(schemaUri, httpClient, trustedUrlPrefixes, logger, timeoutCts.Token);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Downloading schema {schemaUri} didn't finish within {httpClient.Timeout.TotalSeconds} seconds", ex);
+        }
+    }
+
+    private static async Task<string> DownloadSchemaAsync(Uri schemaUri, HttpClient httpClient, IReadOnlyCollection<string> trustedUrlPrefixes, ILogger logger, CancellationToken cancellationToken)
+    {
         // follow redirects here rather than in the HTTP client, so that each one is checked
         var uri = schemaUri;
         for (var redirects = 0; ; redirects++)
         {
             SchemaDownloadPolicy.EnsureTrusted(uri, trustedUrlPrefixes);
             logger.LogDebug("Downloading schema from {SchemaUrl}", uri);
-            // reads the body too, so that the client's timeout covers the whole download
+            // reads the body too, so that the timeout covers the whole download
             using var response = await httpClient.GetAsync(uri, cancellationToken);
             if (response.StatusCode is (HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect) &&
                 response.Headers.Location is { } location)

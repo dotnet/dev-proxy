@@ -105,9 +105,13 @@ internal static class SchemaDownloadPolicy
     /// <exception cref="SchemaNotTrustedException">The URL isn't trusted.</exception>
     internal static void EnsureTrusted(Uri uri, IReadOnlyCollection<string> trustedUrlPrefixes)
     {
+        if (uri.IsAbsoluteUri && !string.IsNullOrEmpty(uri.UserInfo))
+        {
+            throw new SchemaNotTrustedException($"Schema URL {RemoveUserInfo(uri)} contains credentials, so Dev Proxy didn't download it. Remove the credentials from the URL");
+        }
         if (!IsTrusted(uri, trustedUrlPrefixes))
         {
-            throw new SchemaNotTrustedException($"Schema URL {RemoveUserInfo(uri)} isn't trusted, so Dev Proxy didn't download it. To trust it, add a URL prefix that it starts with, like {GetSuggestedPrefix(uri)}, to {UserSettings.TrustedSchemaDomainsSettingName} in {SettingsFilePath}");
+            throw new SchemaNotTrustedException($"Schema URL {RemoveUserInfo(uri)} isn't trusted, so Dev Proxy didn't download it. To trust it, add a URL prefix that it starts with, like {GetSuggestedPrefix(uri)}, to {UserSettings.SchemaDomainsSettingName} in {SettingsFilePath}");
         }
     }
 
@@ -143,7 +147,7 @@ internal static class SchemaDownloadPolicy
     }
 
     private static string GetSuggestedPrefix(Uri uri) =>
-        uri.IsAbsoluteUri && uri.Scheme == Uri.UriSchemeHttps ? $"{uri.GetLeftPart(UriPartial.Authority)}/" : "https://contoso.com/schemas/";
+        uri.IsAbsoluteUri && uri.Scheme == Uri.UriSchemeHttps ? $"{uri.Scheme}://{uri.Authority}/" : "https://contoso.com/schemas/";
 
     private static string RemoveUserInfo(Uri uri) =>
         !uri.IsAbsoluteUri || string.IsNullOrEmpty(uri.UserInfo)
