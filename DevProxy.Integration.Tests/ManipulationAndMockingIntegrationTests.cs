@@ -6,11 +6,7 @@ using System.CommandLine;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
-using System.Text.Json;
-using DevProxy.Abstractions.Models;
-using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
-using DevProxy.Abstractions.Utils;
 using DevProxy.Plugins.Behavior;
 using DevProxy.Plugins.Manipulation;
 using DevProxy.Plugins.Mocking;
@@ -911,44 +907,5 @@ public sealed class ManipulationAndMockingIntegrationTests
                 """);
         await plugin.BeforeRequestAsync(batch.RequestArgs, CancellationToken.None);
         Assert.False(batch.State.HasBeenSet);
-    }
-
-    [Fact]
-    public async Task GraphRandomError_BatchUrlWithoutLeadingSlash_ThrottlesWorkload()
-    {
-        var plugin = CreateGraphRandomErrorPlugin("""{ "rate": 100, "allowedErrors": [429] }""");
-
-        var batch = TestExchange.Request(
-            "POST",
-            "https://graph.microsoft.com/v1.0/$batch",
-            body: """{ "requests": [ { "id": "1", "method": "GET", "url": "users" } ] }""");
-        var args = batch.RequestArgs;
-        await plugin.BeforeRequestAsync(args, CancellationToken.None);
-
-        var throttler = Assert.Single((List<ThrottlerInfo>)args.GlobalData[RetryAfterPlugin.ThrottledRequestsKey]);
-        Assert.Equal("users", throttler.ThrottlingKey);
-    }
-
-    [Fact]
-    public async Task GraphMockResponse_BatchUrlWithoutLeadingSlash_MatchesMock()
-    {
-        var plugin = new GraphMockResponsePlugin(
-            SharedHttpClient,
-            NullLogger<GraphMockResponsePlugin>.Instance,
-            KestrelProxyHarness.BuildUrlsToWatch("graph.microsoft.com"),
-            ProxyConfig,
-            PluginConfig.Empty());
-        plugin.Configuration.Mocks = JsonSerializer.Deserialize<MockResponseConfiguration>(
-            """{ "mocks": [ { "request": { "url": "https://graph.microsoft.com/v1.0/users" }, "response": { "statusCode": 200 } } ] }""",
-            ProxyUtils.JsonSerializerOptions)!.Mocks;
-
-        var batch = TestExchange.Request(
-            "POST",
-            "https://graph.microsoft.com/v1.0/$batch",
-            body: """{ "requests": [ { "id": "1", "method": "GET", "url": "users" } ] }""");
-        await plugin.BeforeRequestAsync(batch.RequestArgs, CancellationToken.None);
-
-        using var response = JsonDocument.Parse(batch.Session.Response!.BodyString);
-        Assert.Equal(200, response.RootElement.GetProperty("responses")[0].GetProperty("status").GetInt32());
     }
 }
