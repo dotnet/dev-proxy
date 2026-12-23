@@ -22,6 +22,21 @@ static class PluginServiceExtensions
 {
     // Load contexts can't be unloaded, so reuse them across hot reloads for as
     // long as the plugin and the files it loaded don't change. key = plugin location
+    /// <summary>
+    /// Resolves a relative <c>$schema</c> path to the local schema file it
+    /// refers to, like <c>devproxy config validate</c>. Values that don't
+    /// refer to an existing file are returned unchanged, so that the version
+    /// check still reports them.
+    /// </summary>
+    internal static string ResolveLocalSchemaUrl(string schemaUrl, string configFile)
+    {
+        var resolved = ProxyUtils.ResolveSchemaUrl(schemaUrl, configFile);
+        return resolved != schemaUrl &&
+            Uri.TryCreate(resolved, UriKind.Absolute, out var uri) && uri.IsFile && File.Exists(uri.LocalPath)
+            ? resolved
+            : schemaUrl;
+    }
+
     private static readonly Dictionary<string, PluginLoadContext> _pluginLoadContexts = [];
     private static readonly Lock _pluginLoadContextsLock = new();
 
@@ -63,16 +78,6 @@ static class PluginServiceExtensions
         List<PluginReference> pluginReferences;
         var rootUrlsToWatch = (options.UrlsToWatch ?? configuration.GetSection("urlsToWatch").Get<List<string>>() ?? []).Select(ConvertToRegex).ToList();
 
-        var schemaUrl = configuration.GetValue<string>("$schema");
-        if (string.IsNullOrWhiteSpace(schemaUrl))
-        {
-            logger.LogDebug("No schema URL found in configuration file, skipping schema version validation");
-        }
-        else
-        {
-            ProxyUtils.ValidateSchemaVersion(schemaUrl, logger);
-        }
-
         if (configuration is not IConfigurationRoot configurationRoot)
         {
             throw new InvalidOperationException("Unable to resolve config file directory.");
@@ -83,6 +88,16 @@ static class PluginServiceExtensions
         if (string.IsNullOrEmpty(configFileDirectory))
         {
             throw new InvalidOperationException("Unable to resolve config file directory.");
+        }
+
+        var schemaUrl = configuration.GetValue<string>("$schema");
+        if (string.IsNullOrWhiteSpace(schemaUrl))
+        {
+            logger.LogDebug("No schema URL found in configuration file, skipping schema version validation");
+        }
+        else
+        {
+            ProxyUtils.ValidateSchemaVersion(ResolveLocalSchemaUrl(schemaUrl, rootConfigFile), logger);
         }
 
         var pluginSources = new List<PluginSource>();

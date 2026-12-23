@@ -304,6 +304,47 @@ namespace DevProxy.Tests
             Assert.DoesNotContain(services, d => d.ServiceType == typeof(IPlugin));
         }
 
+        [Theory]
+        [InlineData("schemas/rc.schema.json", false)]
+        [InlineData("./schemas/v4.2.0/rc.schema.json", true)]
+        public void ResolveLocalSchemaUrl_RelativePathOfExistingFile_ResolvesToFileUrl(string schemaPath, bool versioned)
+        {
+            var directory = Directory.CreateTempSubdirectory("devproxy-schema-url-tests").FullName;
+            try
+            {
+                var schemaFile = Path.Combine(directory, schemaPath);
+                _ = Directory.CreateDirectory(Path.GetDirectoryName(schemaFile)!);
+                File.WriteAllText(schemaFile, "{}");
+
+                var resolved = PluginServiceExtensions.ResolveLocalSchemaUrl(schemaPath, Path.Combine(directory, "devproxyrc.json"));
+
+                Assert.Equal(new Uri(Path.GetFullPath(schemaFile)).AbsoluteUri, resolved);
+                Assert.Equal(versioned, ProxyUtils.IsVersionedSchemaUrl(resolved));
+                Assert.DoesNotContain("not a valid URL", ProxyUtils.GetSchemaVersionMismatchWarning(resolved, "4.2.0") ?? string.Empty, StringComparison.Ordinal);
+            }
+            finally
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+
+        [Theory]
+        [InlineData("not a url")]
+        [InlineData("schemas/missing.schema.json")]
+        [InlineData("https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json")]
+        public void ResolveLocalSchemaUrl_NotAnExistingLocalFile_ReturnsValueUnchanged(string schemaUrl)
+        {
+            var directory = Directory.CreateTempSubdirectory("devproxy-schema-url-tests").FullName;
+            try
+            {
+                Assert.Equal(schemaUrl, PluginServiceExtensions.ResolveLocalSchemaUrl(schemaUrl, Path.Combine(directory, "devproxyrc.json")));
+            }
+            finally
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+
         [Fact]
         public void AddPlugins_EmptyConfig_RegistersPlugin()
         {
