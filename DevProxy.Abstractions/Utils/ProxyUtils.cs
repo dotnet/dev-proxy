@@ -797,6 +797,14 @@ public static class ProxyUtils
                     throw;
                 }
             }
+            catch (TimeoutException ex) when (pendingCopies.Count > 0 && !deadlineCts.IsCancellationRequested)
+            {
+                // the update is kept, so that a later check can load the
+                // schemas it references
+                logger.LogDebug(ex, "Loading the updated copy of schema {SchemaUrl} took longer than the time for checking for updates. Using the copies that worked before", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
+                pendingCopies.Clear();
+                result = await LoadAndParseAsync(SchemaCacheMode.WorkingCopyOnly, deadlineCts.Token);
+            }
             catch (Exception ex) when (pendingCopies.Count > 0 && !deadlineCts.IsCancellationRequested)
             {
                 // for example, a maintenance page or a schema with a broken reference
@@ -890,11 +898,26 @@ public static class ProxyUtils
             }
 
             var updateCheckTimeLeft = SchemaCache.UpdateCheckTimeout - updateCheckDeadline.Elapsed;
+            // schemas that an update references, which might not be cached,
+            // are loaded within the time for checking for updates, so that
+            // there's time left to use the copies that worked before
+            using var updateCts = mode == SchemaCacheMode.CheckForUpdates && pendingCopies.Count > 0
+                ? CancellationTokenSource.CreateLinkedTokenSource(ct)
+                : null;
+            updateCts?.CancelAfter(updateCheckTimeLeft > TimeSpan.Zero ? updateCheckTimeLeft : TimeSpan.Zero);
             if (mode == SchemaCacheMode.CheckForUpdates && updateCheckTimeLeft <= TimeSpan.Zero)
             {
                 mode = SchemaCacheMode.CheckInBackground;
             }
-            var document = await loadOptions.Cache.LoadAsync(uri, client, maxLength, mode, logger, ct, updateCheckTimeLeft);
+            SchemaDocument document;
+            try
+            {
+                document = await loadOptions.Cache.LoadAsync(uri, client, maxLength, mode, logger, updateCts?.Token ?? ct, updateCheckTimeLeft);
+            }
+            catch (OperationCanceledException ex) when (updateCts is { IsCancellationRequested: true } && !ct.IsCancellationRequested)
+            {
+                throw new TimeoutException($"Loading schema {uri}, which an updated schema references, took longer than the time for checking for updates", ex);
+            }
             if (document.IsPending && !IsJson(document.Contents))
             {
                 // for example, a maintenance page, which mustn't replace the copy that worked

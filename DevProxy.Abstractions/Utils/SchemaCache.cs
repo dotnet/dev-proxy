@@ -352,7 +352,9 @@ internal sealed class SchemaCache(string folder)
         // a redirect chain through other hosts is an update, because the
         // hosts must be trusted to use the copy
         var redirectsChanged = !(entry.RedirectedTo ?? []).SequenceEqual(redirects ?? [], StringComparer.Ordinal);
-        if ((response.Contents is null || response.Contents == entry.Contents) && !redirectsChanged)
+        // the same contents with a new ETag are stored as an update, so that
+        // the next check sends the new ETag
+        if ((response.Contents is null || (response.Contents == entry.Contents && response.ETag == entry.ETag)) && !redirectsChanged)
         {
             // another Dev Proxy instance can replace the copy in the meantime,
             // so record the check separately for these contents instead of
@@ -365,7 +367,16 @@ internal sealed class SchemaCache(string folder)
         // new contents without an ETag mustn't be revalidated with the ETag of the old contents
         var etag = response.Contents is null ? response.ETag ?? entry.ETag : response.ETag;
         var updated = new CacheEntry(uri.AbsoluteUri, etag, response.Contents ?? entry.Contents, now, now) { RedirectedTo = redirects, BasedOn = basedOn };
-        return CreateDocument(uri, updated, SchemaSource.Downloaded, now, maxLength, await WriteAsync(updated, isPending: true, logger));
+        var updatedPath = await WriteAsync(updated, isPending: true, logger);
+        // the update replaces the pending copy that it was checked against,
+        // so that pending copies that are never committed, like those of
+        // optional references, don't pile up. Pending copies with the same
+        // contents share a file
+        if (pendingPath is not null && pendingPath != updatedPath)
+        {
+            TryDelete(pendingPath);
+        }
+        return CreateDocument(uri, updated, SchemaSource.Downloaded, now, maxLength, updatedPath);
     }
 
     private static List<string>? GetUrls(IReadOnlyList<Uri> uris) =>

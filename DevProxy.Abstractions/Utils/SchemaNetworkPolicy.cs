@@ -173,13 +173,14 @@ internal static class SchemaNetworkPolicy
         IsTrustedPattern(uri, DevProxySchemasUrl) ||
         trustedDomains.Any(pattern => IsTrustedPattern(uri, pattern));
 
-    private static bool IsTrustedPattern(Uri uri, string pattern)
+    private static bool IsTrustedPattern(Uri uri, string? pattern)
     {
-        pattern = pattern.Trim();
-        if (pattern.Length == 0)
+        // configuration binding can keep null items of the list
+        if (string.IsNullOrWhiteSpace(pattern))
         {
             return false;
         }
+        pattern = pattern.Trim();
         if (pattern == "*")
         {
             return true;

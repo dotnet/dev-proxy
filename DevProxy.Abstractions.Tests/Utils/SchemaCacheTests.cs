@@ -633,6 +633,70 @@ public sealed class SchemaCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task UsesWorkingCopyWhenUpdateReferencesSchemaThatStalls()
+    {
+        var newUri = new Uri(_schemaUri, "new.json");
+        using var handler = new Handler(_ => Ok(RequireNameSchema, "\"v1\""));
+        using var client = new HttpClient(handler);
+        var cache = CreateCache();
+        Assert.Equal(SchemaValidationStatus.Invalid, (await ValidateAsync(cache, client)).Status);
+        handler.RespondAsync = async (request, cancellationToken) =>
+        {
+            if (request.RequestUri != newUri)
+            {
+                return Ok($$"""{ "required": ["name"], "allOf": [{ "$ref": "{{newUri}}" }] }""", "\"v2\"");
+            }
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException();
+        };
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+
+        var result = await ValidateAsync(cache, client, checkForUpdates: true);
+
+        Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
+        Assert.Equal(SchemaSource.Cached, result.Origin!.Source);
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(15), $"Took {stopwatch.Elapsed}");
+        // kept, so that a later check can load the schema it references
+        Assert.NotEmpty(cache.GetPendingPaths(_schemaUri));
+    }
+
+    [Fact]
+    public async Task SendsNewETagOfSchemaWhoseContentsDidNotChange()
+    {
+        using var handler = new Handler(_ => Ok(RequireNameSchema, "\"v1\""));
+        using var client = new HttpClient(handler);
+        var cache = CreateCache();
+        _ = await LoadAsync(cache, client, checkForUpdates: false);
+        handler.Respond = _ => Ok(RequireNameSchema, "\"v2\"");
+        _now += TimeSpan.FromDays(2);
+        cache.Commit(_schemaUri, await LoadAsync(cache, client, checkForUpdates: true), NullLogger.Instance);
+        _now += TimeSpan.FromDays(2);
+
+        _ = await LoadAsync(cache, client, checkForUpdates: true);
+
+        Assert.Equal("\"v2\"", handler.Requests[^1].Headers.IfNoneMatch.Single().Tag);
+    }
+
+    [Fact]
+    public async Task ReplacesPendingCopyWithNewerUpdate()
+    {
+        using var handler = new Handler(_ => Ok(RequireNameSchema, "\"v1\""));
+        using var client = new HttpClient(handler);
+        var cache = CreateCache();
+        _ = await LoadAsync(cache, client, checkForUpdates: false);
+        handler.Respond = _ => Ok(AllowAnythingSchema, "\"v2\"");
+        _now += TimeSpan.FromDays(2);
+        _ = await LoadAsync(cache, client, checkForUpdates: true);
+        handler.Respond = _ => Ok("""{ "type": "object" }""", "\"v3\"");
+        _now += TimeSpan.FromDays(2);
+
+        var document = await LoadAsync(cache, client, checkForUpdates: true);
+
+        Assert.Equal("""{ "type": "object" }""", document.Contents);
+        Assert.Single(cache.GetPendingPaths(_schemaUri));
+    }
+
+    [Fact]
     public async Task DoesNotCommitUpdatedOptionalReference()
     {
         var sharedUri = new Uri(_schemaUri, "shared.json");

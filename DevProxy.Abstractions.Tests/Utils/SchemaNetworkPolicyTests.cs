@@ -14,6 +14,10 @@ namespace DevProxy.Abstractions.Tests.Utils;
 public sealed class SchemaNetworkPolicyTests
 {
     [Fact]
+    public void IgnoresNullTrustedDomain() =>
+        Assert.True(SchemaNetworkPolicy.IsTrusted(new Uri("https://contoso.com/schema.json"), [null!, "contoso.com"]));
+
+    [Fact]
     public void ChangingCaseOfTrustedPathInvalidatesValidationPasses()
     {
         var file = Path.GetTempFileName();
