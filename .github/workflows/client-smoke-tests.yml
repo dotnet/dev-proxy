@@ -60,3 +60,69 @@ jobs:
       run: |
         npm ci
         npm test
+
+  # devproxy run on macOS and Windows: the clients that need no extra setup on these
+  # OSes get their own mocked responses, and the OS trust stores and system proxy
+  # settings don't change. Hosted runners are disposable, so a regression that
+  # changes them can't affect other machines.
+  run-command:
+    name: devproxy run (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Setup .NET
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        dotnet-version: 11.0.x
+    - name: Setup Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 24.22.3
+    - name: Setup Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.13'
+    - name: Install Python client dependencies
+      run: python -m pip install -r tests/clients/python/requirements.txt
+    - name: Restore dependencies
+      run: |
+        dotnet restore DevProxy/DevProxy.csproj --locked-mode
+        dotnet restore DevProxy.Plugins/DevProxy.Plugins.csproj --locked-mode
+    - name: Build Dev Proxy
+      run: |
+        dotnet build DevProxy/DevProxy.csproj -c Release --no-restore
+        dotnet build DevProxy.Plugins/DevProxy.Plugins.csproj -c Release --no-restore
+    - name: Record trust stores and system proxy
+      id: before
+      shell: pwsh
+      run: tests/clients/system-state.ps1 > "$env:RUNNER_TEMP/system-state-before.txt"
+    # Clients that need the Dev Proxy certificate trusted in the OS aren't tested here:
+    # Go and .NET on macOS and Windows, and curl on Windows (Schannel, see #2324).
+    - name: Run devproxy run client tests
+      env:
+        DEVPROXY: ${{ github.workspace }}/DevProxy/bin/Release/net11.0/${{ runner.os == 'Windows' && 'devproxy.exe' || 'devproxy' }}
+        PYTHON: python
+        CLIENTS: ${{ runner.os == 'Windows' && 'node-fetch python-requests python-httpx' || 'curl node-fetch python-requests python-httpx' }}
+      run: tests/clients/run-command.sh $CLIENTS
+    - name: Record trust stores and system proxy again
+      if: ${{ !cancelled() && steps.before.outcome == 'success' }}
+      shell: pwsh
+      run: tests/clients/system-state.ps1 > "$env:RUNNER_TEMP/system-state-after.txt"
+    - name: Check that trust stores and system proxy didn't change
+      if: ${{ !cancelled() && steps.before.outcome == 'success' }}
+      run: |
+        if diff -u "$RUNNER_TEMP/system-state-before.txt" "$RUNNER_TEMP/system-state-after.txt"; then
+          echo "Trust stores and system proxy settings didn't change."
+        else
+          echo "::error::devproxy run changed the trust stores or system proxy settings (see the diff above)."
+          exit 1
+        fi

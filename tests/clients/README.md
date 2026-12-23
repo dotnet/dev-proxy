@@ -31,6 +31,7 @@ The suite doesn't touch your profile, the OS trust store or the system proxy, an
 | `server/server.mjs` | Zero-dependency HTTPS target server. |
 | `devproxy/` | Dev Proxy config and mocks. The target port is injected with `${SMOKE_TARGET_PORT}`. |
 | `curl/`, `node/`, `python/`, `dotnet/` | One script per client. |
+| `system-state.ps1` | Prints the macOS or Windows trust stores and system proxy settings, so CI can compare them before and after the `devproxy run` tests. |
 | `run-command.sh`, `run-command/` | [`devproxy run` tests](#devproxy-run-tests): orchestrator, Dev Proxy config and mocks, and one client per runtime. |
 
 ## Scenarios
@@ -71,7 +72,9 @@ DEVPROXY=$PWD/DevProxy/bin/Release/net11.0/devproxy tests/clients/run-command.sh
 DEVPROXY=$PWD/DevProxy/bin/Release/net11.0/devproxy tests/clients/run-command.sh curl node-fetch  # a subset
 ```
 
-Requirements: curl, Node.js 24+, Python 3.11+ with `python/requirements.txt` installed, and Go. CI runs the tests on Linux. Go reads `SSL_CERT_FILE` only on Linux and other Unix systems except macOS, so `go-net-http` fails on macOS.
+Requirements: curl, Node.js 24+, Python 3.11+ with `python/requirements.txt` installed, and Go. The tests run on Linux, macOS and Windows (Git Bash). CI runs every client on Linux. On macOS and Windows it runs only the clients that need no extra setup there: Go validates certificates with the OS on macOS and Windows, and curl on Windows uses Schannel, which ignores `CURL_CA_BUNDLE` ([#2324](https://github.com/dotnet/dev-proxy/issues/2324)).
+
+On macOS and Windows, CI also records the OS trust stores and system proxy settings with `system-state.ps1` before and after the tests, and fails if they changed.
 
 | Check | What it checks |
 |---|---|
