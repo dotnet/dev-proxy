@@ -524,10 +524,10 @@ public sealed class ConfigCompositionTests : IDisposable
     [InlineData("base: &base\n  include:\n    - a/devproxyrc.json\n    - b/devproxyrc.json\nmid: &mid\n  <<: *base\n  include:\n    - a/devproxyrc.json\n<<: *mid\n")]
     [InlineData("base: &base\n  include: []\nmid: &mid\n  <<: *base\n  include:\n    - a/devproxyrc.json\n<<: *mid\n")]
     [InlineData("base: &base\n  include:\n    - a/devproxyrc.json\n    - b/devproxyrc.json\nmid: &mid\n  include:\n    - a/devproxyrc.json\n  <<: *base\n<<: *mid\n")]
-    // merging multiple mappings, of which later ones override earlier ones
-    [InlineData("x: &x\n  include:\n    - b/devproxyrc.json\n    - b/devproxyrc.json\ny: &y\n  include:\n    - a/devproxyrc.json\n<<: [*x, *y]\n")]
-    [InlineData("x: &x\n  include: []\ny: &y\n  include:\n    - a/devproxyrc.json\nmid: &mid\n  <<: [*x, *y]\n<<: *mid\n")]
-    public void ExplicitYamlSequenceReplacesMergedSequence(string rootConfig)
+    // Earlier mappings in a merge sequence have higher precedence.
+    [InlineData("x: &x\n  include:\n    - b/devproxyrc.json\n    - b/devproxyrc.json\ny: &y\n  include:\n    - a/devproxyrc.json\n<<: [*y, *x]\n")]
+    [InlineData("x: &x\n  include: []\ny: &y\n  include:\n    - a/devproxyrc.json\nmid: &mid\n  <<: [*y, *x]\n<<: *mid\n")]
+    public void HigherPriorityYamlSequenceReplacesMergedSequence(string rootConfig)
     {
         _ = WriteFile("a/devproxyrc.json", """{ "plugins": [] }""");
         _ = WriteFile("b/devproxyrc.json", """{ "plugins": [] }""");

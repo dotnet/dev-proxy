@@ -118,13 +118,12 @@ public static class ProxyYaml
                     var mergeDict = ConvertMappingNode(mergeMapping);
                     foreach (var kvp in mergeDict)
                     {
-                        // Later merges override earlier merges
                         mergedValues[kvp.Key] = kvp.Value;
                     }
                 }
                 else if (entry.Value is YamlSequenceNode mergeSequence)
                 {
-                    // Handle merging multiple mappings
+                    // Earlier mappings in a merge sequence have higher precedence.
                     foreach (var item in mergeSequence.Children)
                     {
                         if (item is YamlMappingNode itemMapping)
@@ -132,7 +131,7 @@ public static class ProxyYaml
                             var mergeDict = ConvertMappingNode(itemMapping);
                             foreach (var kvp in mergeDict)
                             {
-                                mergedValues[kvp.Key] = kvp.Value;
+                                mergedValues.TryAdd(kvp.Key, kvp.Value);
                             }
                         }
                     }
