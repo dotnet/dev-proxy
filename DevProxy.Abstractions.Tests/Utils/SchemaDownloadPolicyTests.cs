@@ -106,6 +106,22 @@ public sealed class SchemaDownloadPolicyTests : IDisposable
     }
 
     [Fact]
+    public void Load_RelativePath_IgnoresFile()
+    {
+        var logger = new CapturingLogger();
+        CreateSettingsFile("""{ "trustedSchemaDomains": ["https://contoso.com/"] }""");
+        var relativePath = Path.GetRelativePath(Environment.CurrentDirectory, SettingsPath);
+
+        var settings = UserSettings.Load(relativePath, logger);
+
+        Assert.Empty(settings.TrustedSchemaDomains);
+    }
+
+    [Fact]
+    public void DefaultFilePath_IsAbsolute() =>
+        Assert.True(Path.IsPathFullyQualified(UserSettings.DefaultFilePath));
+
+    [Fact]
     public void Load_ChangedFile_ReturnsNewSettings()
     {
         var logger = new CapturingLogger();

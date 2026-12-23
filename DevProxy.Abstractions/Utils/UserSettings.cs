@@ -23,7 +23,15 @@ internal sealed class UserSettings
 
     internal static UserSettings Default { get; } = new();
 
-    internal static string DefaultFilePath => Path.Combine(ProxyUtils.DataFolder, FileName);
+    // Like ProxyUtils.DataFolder, but also when the folder doesn't exist yet.
+    // Otherwise the path would be relative and resolve against the current
+    // folder, where a config file's repository could put its own settings.
+    internal static string DefaultFilePath => Path.Combine(
+        Environment.GetFolderPath(
+            OperatingSystem.IsWindows() ? Environment.SpecialFolder.LocalApplicationData : Environment.SpecialFolder.ApplicationData,
+            Environment.SpecialFolderOption.DoNotVerify),
+        "dev-proxy",
+        FileName);
 
     /// <summary>
     /// URL prefixes that schemas can be downloaded from, in addition to Dev Proxy's own schemas.
@@ -42,6 +50,13 @@ internal sealed class UserSettings
     {
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(logger);
+
+        // only the user's own settings file can grant anything
+        if (!Path.IsPathFullyQualified(path))
+        {
+            logger.LogDebug("Ignoring Dev Proxy settings in {SettingsFile}, because the path isn't absolute", path);
+            return Default;
+        }
 
         var file = new FileInfo(path);
         if (!file.Exists)
