@@ -6,6 +6,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Security.Authentication;
 using System.Text;
 using DevProxy.Abstractions.Proxy;
@@ -193,6 +194,90 @@ public sealed class OutboundProxyIntegrationTests
             Assert.Equal("CONNECT", request?.Method);
             await stream.WriteAsync("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(), ct);
         }
+    }
+
+    [Fact]
+    public async Task WebSocket_RelaysThroughUpstreamProxy()
+    {
+        const string origin = "ws.devproxy.invalid";
+        using var upstream = new TcpListener(IPAddress.Loopback, 0);
+        upstream.Start();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        var paths = Directory.CreateTempSubdirectory("devproxy-upstream-ws-");
+        try
+        {
+            using var ca = new CertificateAuthority(Path.Combine(paths.FullName, "root.pfx"), Path.Combine(paths.FullName, "leaves"));
+            var config = new TestProxyConfiguration { Port = 0, IPAddress = "127.0.0.1", AsSystemProxy = false };
+            using var engine = new KestrelProxyEngine(ca, [], KestrelProxyHarness.BuildUrlsToWatch(origin), config, [], NullLoggerFactory.Instance)
+            {
+                OutboundProxy = new WebProxy($"http://{upstream.LocalEndpoint}"),
+            };
+            await engine.StartAsync(ct);
+            try
+            {
+                Assert.True(await engine.Started.WaitAsync(ct));
+                var server = ServeWebSocketThroughConnectAsync(upstream, ct);
+
+                using var client = new TcpClient();
+                await client.ConnectAsync(IPAddress.Loopback, config.Port, ct);
+                await using var stream = client.GetStream();
+                await stream.WriteAsync(Encoding.ASCII.GetBytes(
+                    $"GET http://{origin}/chat HTTP/1.1\r\nHost: {origin}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+                    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"), ct);
+                Assert.StartsWith("HTTP/1.1 101", await ReadHeadAsync(stream, ct), StringComparison.Ordinal);
+
+                using var socket = WebSocket.CreateFromStream(stream, isServer: false, subProtocol: null, keepAliveInterval: Timeout.InfiniteTimeSpan);
+                await socket.SendAsync("ping"u8.ToArray(), WebSocketMessageType.Text, endOfMessage: true, ct);
+                var buffer = new byte[16];
+                var received = await socket.ReceiveAsync(buffer, ct);
+                Assert.Equal("echo:ping", Encoding.UTF8.GetString(buffer, 0, received.Count));
+                await server;
+            }
+            finally
+            {
+                await engine.StopAsync(CancellationToken.None);
+            }
+        }
+        finally
+        {
+            paths.Delete(recursive: true);
+        }
+
+        static async Task ServeWebSocketThroughConnectAsync(TcpListener listener, CancellationToken ct)
+        {
+            using var client = await listener.AcceptTcpClientAsync(ct);
+            await using var stream = client.GetStream();
+            var connect = await ReadHeadAsync(stream, ct);
+            Assert.StartsWith($"CONNECT {origin}:80 HTTP/1.1", connect, StringComparison.Ordinal);
+            await stream.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(), ct);
+
+            var handshake = await ReadHeadAsync(stream, ct);
+            Assert.StartsWith("GET /chat HTTP/1.1", handshake, StringComparison.Ordinal);
+            await stream.WriteAsync(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"u8.ToArray(), ct);
+
+            using var socket = WebSocket.CreateFromStream(stream, isServer: true, subProtocol: null, keepAliveInterval: Timeout.InfiniteTimeSpan);
+            var buffer = new byte[16];
+            var received = await socket.ReceiveAsync(buffer, ct);
+            await socket.SendAsync(Encoding.UTF8.GetBytes($"echo:{Encoding.UTF8.GetString(buffer, 0, received.Count)}"),
+                WebSocketMessageType.Text, endOfMessage: true, ct);
+        }
+    }
+
+    private static async Task<string> ReadHeadAsync(Stream stream, CancellationToken ct)
+    {
+        var head = new List<byte>();
+        var next = new byte[1];
+        while (head.Count < 4 || head[^4] != '\r' || head[^3] != '\n' || head[^2] != '\r' || head[^1] != '\n')
+        {
+            if (await stream.ReadAsync(next, ct) == 0)
+            {
+                throw new EndOfStreamException();
+            }
+            head.Add(next[0]);
+        }
+        return Encoding.ASCII.GetString([.. head]);
     }
 
     private sealed class FixedProxy(Uri address) : IWebProxy
