@@ -4,6 +4,7 @@
 
 using System.Globalization;
 using System.Net;
+using System.Net.Security;
 using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Proxy.Kestrel.Internal;
@@ -49,6 +50,16 @@ public sealed class KestrelProxyEngine(
     /// </summary>
     public Task<bool> Started => _started.Task;
 
+    /// <summary>
+    /// Explicit upstream policy for forwarded traffic. When unset, no system proxy is used.
+    /// </summary>
+    public IWebProxy? OutboundProxy { get; init; }
+
+    /// <summary>
+    /// Replaces the default certificate validation of upstream proxies and origins. Only tests set it.
+    /// </summary>
+    internal RemoteCertificateValidationCallback? UpstreamCertificateValidation { get; init; }
+
     private static bool IsAddressInUse(Exception? ex)
     {
         for (var current = ex; current is not null; current = current.InnerException)
@@ -84,12 +95,22 @@ public sealed class KestrelProxyEngine(
         // Entra mock plugin, and the cert-download API) — do NOT dispose it here.
         var ca = certificateAuthority;
         rootCertificateTrust?.EnsureTrusted(ca.RootCertificate);
+        Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions? listenOptions = null;
+        var outboundProxy = OutboundProxy is null ? null : new ProxyErrorRedactor(OutboundProxy);
+        using var upstream = outboundProxy is null ? null : new UpstreamConnection(outboundProxy, () => listenOptions?.IPEndPoint, UpstreamCertificateValidation);
         using var httpHandler = new SocketsHttpHandler
         {
-            UseProxy = false,
+            UseProxy = outboundProxy is not null,
+            Proxy = outboundProxy,
+            ConnectCallback = upstream is null ? null : upstream.ConnectHttpAsync,
             AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.All,
         };
+        if (UpstreamCertificateValidation is not null)
+        {
+            // SocketsHttpHandler applies these options to HTTPS proxies as well as origins.
+            httpHandler.SslOptions.RemoteCertificateValidationCallback = UpstreamCertificateValidation;
+        }
         using var httpClient = new HttpClient(httpHandler, disposeHandler: false);
         var forwarder = new UpstreamForwarder(httpClient);
         var watchList = HostWatchList.FromUrls(urlsToWatch);
@@ -117,14 +138,13 @@ public sealed class KestrelProxyEngine(
             })
             : null;
         var handler = new ProxyConnectionHandler(
-            ca, forwarder, pipeline, watchList, processFilter, _logger,
+            ca, forwarder, pipeline, watchList, processFilter, _logger, upstream, outboundProxy,
             inactivityTimer is null ? null : inactivityTimer.Reset,
             runRecorder as IProxyFailureRecorder);
 
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
         _ = builder.WebHost.UseKestrelCore();
         _ = builder.Services.AddSingleton(handler);
-        Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions? listenOptions = null;
         builder.WebHost.ConfigureKestrel(options =>
             options.Listen(ipAddress, port, listen =>
             {

@@ -57,6 +57,8 @@ internal sealed class ProxyConnectionHandler(
     HostWatchList watchList,
     ProcessFilter processFilter,
     ILogger logger,
+    UpstreamConnection? upstream,
+    ProxyErrorRedactor? redactor,
     Action? onRequest = null,
     IProxyFailureRecorder? failureRecorder = null) : ConnectionHandler
 {
@@ -74,7 +76,9 @@ internal sealed class ProxyConnectionHandler(
     private const int MaxReportedFailures = 100;
 
     private static int _requestCounter;
-    private readonly WebSocketRelay _webSocketRelay = new(logger);
+
+    private Exception Redact(Exception exception) => redactor?.Redact(exception) ?? exception;
+    private readonly WebSocketRelay _webSocketRelay = new(logger, upstream, redactor);
     private readonly WebSocketMockResponder _webSocketMockResponder = new(logger);
     private readonly Lock _reportedFailuresLock = new();
     private readonly HashSet<(string Host, string Diagnostic)> _reportedFailures = [];
@@ -113,7 +117,7 @@ internal sealed class ProxyConnectionHandler(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Error handling proxy connection");
+            logger.LogError(Redact(ex), "Error handling proxy connection");
         }
     }
 
@@ -245,21 +249,25 @@ internal sealed class ProxyConnectionHandler(
     /// </summary>
     private async Task BlindTunnelAsync(Stream clientStream, string host, int port, CancellationToken ct)
     {
-        using var tcp = new TcpClient();
+        var destination = new UriBuilder("https", host, port).Uri;
+        Stream origin;
         try
         {
-            await tcp.ConnectAsync(host, port, ct).ConfigureAwait(false);
+            origin = upstream is null
+                ? await UpstreamConnection.ConnectDirectAsync(destination, ct).ConfigureAwait(false)
+                : await upstream.ConnectAsync(destination, ct).ConfigureAwait(false);
         }
-        catch (SocketException ex)
+        catch (Exception ex) when (ex is SocketException or HttpRequestException)
         {
-            logger.LogDebug(ex, "Blind-tunnel connect to {Host}:{Port} failed", host, port);
+            logger.LogDebug(Redact(ex), "Blind-tunnel connect to {Host}:{Port} failed", host, port);
             return;
         }
 
-        await using var origin = tcp.GetStream();
-
         // Relay both directions (still-encrypted bytes) until either side closes.
-        await StreamRelay.RelayBidirectionalAsync(clientStream, origin, ct).ConfigureAwait(false);
+        await using (origin.ConfigureAwait(false))
+        {
+            await StreamRelay.RelayBidirectionalAsync(clientStream, origin, ct).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -510,11 +518,11 @@ internal sealed class ProxyConnectionHandler(
             catch (Exception ex) when (ConnectionTeardown.IsExpected(ex))
             {
                 // Client or origin closed the WebSocket mid-handshake/relay — normal teardown.
-                logger.LogDebug(ex, "WebSocket relay to {Url} ended on connection close", absoluteUrl);
+                logger.LogDebug(Redact(ex), "WebSocket relay to {Url} ended on connection close", absoluteUrl);
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Error relaying WebSocket to {Url}", absoluteUrl);
+                logger.LogError(Redact(ex), "Error relaying WebSocket to {Url}", absoluteUrl);
             }
 
             // The relay never reached a handshake response (origin connect failed or it
@@ -564,17 +572,37 @@ internal sealed class ProxyConnectionHandler(
             {
                 // Like a failed blind tunnel, an unwatched request's failure is the client's to
                 // handle: it gets the gateway error, and Dev Proxy only logs it for debugging.
-                logger.LogDebug(ex, "Error forwarding unwatched request to origin {Url}", absoluteUrl);
+                logger.LogDebug(Redact(ex), "Error forwarding unwatched request to origin {Url}", absoluteUrl);
             }
             else if (UpstreamFailure.GetConnectivityDiagnostic(ex) is { } diagnostic)
             {
-                ReportFailure(request.RequestUri.IdnHost, diagnostic, ex);
+                ReportFailure(request.RequestUri.IdnHost, diagnostic, Redact(ex));
             }
             else
             {
-                logger.LogError(ex, "Error forwarding to origin {Url}", absoluteUrl);
+                logger.LogError(Redact(ex), "Error forwarding to origin {Url}", absoluteUrl);
             }
             await WriteErrorAsync(clientStream, outcome.Value.Status, outcome.Value.Message, ct).ConfigureAwait(false);
+            return false;
+        }
+
+        if (origin.Response.StatusCode == HttpStatusCode.ProxyAuthenticationRequired &&
+            request.RequestUri.Scheme == Uri.UriSchemeHttp && IsSentThroughUpstreamProxy(request.RequestUri))
+        {
+            // Only plain HTTP gets a 407 from the upstream proxy itself; for HTTPS, a rejected
+            // CONNECT throws, so a 407 comes from the origin. The credentials belong to Dev Proxy,
+            // so the client can't answer this challenge.
+            await origin.DisposeAsync().ConfigureAwait(false);
+            pipeline.Forget(session);
+            if (phase == RequestPhase.Watched)
+            {
+                ReportFailure(request.RequestUri.IdnHost, UpstreamFailure.ProxyAuthenticationDiagnostic, exception: null);
+            }
+            else
+            {
+                logger.LogDebug("Proxy connection to {Host}: {Diagnostic}", request.RequestUri.IdnHost, UpstreamFailure.ProxyAuthenticationDiagnostic);
+            }
+            await WriteErrorAsync(clientStream, HttpStatusCode.BadGateway, "Upstream proxy authentication failed", ct).ConfigureAwait(false);
             return false;
         }
 
@@ -604,6 +632,10 @@ internal sealed class ProxyConnectionHandler(
             return keepAlive;
         }
     }
+
+    // Mirrors how SocketsHttpHandler selects the proxy for the forwarded request.
+    private bool IsSentThroughUpstreamProxy(Uri uri) =>
+        redactor is not null && !redactor.IsBypassed(uri) && redactor.GetProxy(uri) is not null;
 
     private void ReportFailure(string host, string diagnostic, Exception? exception)
     {

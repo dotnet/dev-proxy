@@ -39,6 +39,81 @@ public sealed class ProcessSmokeTests
     private const string DetachInheritsRedirectedHandlesOnWindows =
         "On Windows the --detach daemon inherits the caller's redirected output handles, so output never reaches EOF.";
 
+    [RequiresCurlFact]
+    public async Task Run_ForwardsChildRequestsThroughInheritedHttpProxy()
+    {
+        var workDir = Directory.CreateTempSubdirectory("devproxy-run-upstream-");
+        using var upstream = new TcpListener(IPAddress.Loopback, 0);
+        upstream.Start();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        Task<(int ExitCode, string Output, string Error)>? result = null;
+        try
+        {
+            var (host, environment, _) = GetIsolatedCommandHost(workDir.FullName);
+            var upstreamEndpoint = (IPEndPoint)upstream.LocalEndpoint;
+            var upstreamUrl = $"http://{upstreamEndpoint}";
+            environment["HTTP_PROXY"] = environment["http_proxy"] = upstreamUrl;
+            environment["HTTPS_PROXY"] = environment["https_proxy"] = upstreamUrl;
+            environment["NO_PROXY"] = environment["no_proxy"] = "";
+            await WriteCommandConfigAsync(workDir.FullName);
+
+            result = RunCommandAsync(host, workDir.FullName,
+                ["run", "--fail-on", "violations", "-c", Path.Combine(workDir.FullName, "devproxyrc.json"),
+                 "--", RequiresCurlFactAttribute.Executable, "-q", "--max-time", "10",
+                 "--fail", "--silent", "--show-error", "--write-out", "\n%{remote_port}", "http://127.0.0.2:1/test"], environment);
+
+            while (true)
+            {
+                var accept = upstream.AcceptTcpClientAsync(deadline.Token).AsTask();
+                if (await Task.WhenAny(accept, result) == result)
+                {
+                    var early = await result;
+                    Assert.Fail($"Child exited before its request reached the upstream proxy ({early.ExitCode}): {early.Error}");
+                }
+                using var connection = await accept;
+                await using var stream = connection.GetStream();
+                using var reader = new StreamReader(stream);
+                var line = await reader.ReadLineAsync(deadline.Token);
+                while (await reader.ReadLineAsync(deadline.Token) is { Length: > 0 })
+                {
+                }
+
+                if (line == "GET http://127.0.0.2:1/test HTTP/1.1")
+                {
+                    await stream.WriteAsync(
+                        "HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\nchained to app"u8.ToArray(),
+                        deadline.Token);
+                    break;
+                }
+                await stream.WriteAsync("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(),
+                    deadline.Token);
+            }
+
+            var completed = await result;
+            Assert.True(completed.ExitCode == 0, completed.Error);
+            var output = completed.Output.Trim().Split('\n', StringSplitOptions.TrimEntries);
+            Assert.Equal(2, output.Length);
+            Assert.Equal("chained to app", output[0]);
+            Assert.True(int.TryParse(output[1], out var childProxyPort));
+            Assert.NotEqual(upstreamEndpoint.Port, childProxyPort);
+        }
+        finally
+        {
+            upstream.Stop();
+            try
+            {
+                if (result is not null)
+                {
+                    _ = await result;
+                }
+            }
+            finally
+            {
+                workDir.Delete(recursive: true);
+            }
+        }
+    }
+
     [SkipOnWindowsTheory(DetachInheritsRedirectedHandlesOnWindows)]
     [InlineData(false)]
     [InlineData(true)]
