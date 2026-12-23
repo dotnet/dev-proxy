@@ -39,7 +39,6 @@ public sealed class GraphRandomErrorPlugin(
     ISet<UrlToWatch> urlsToWatch,
     IProxyConfiguration proxyConfiguration,
     IConfigurationSection pluginConfigurationSection,
-    IRunRecorder? runRecorder = null,
     IThrottlingRegistry? throttlingRegistry = null) :
     BasePlugin<GraphRandomErrorConfiguration>(
         httpClient,
@@ -333,8 +332,7 @@ public sealed class GraphRandomErrorPlugin(
             }),
             ProxyUtils.JsonSerializerOptions
         );
-        Logger.LogRequest($"{(int)errorStatus} {errorStatus}", MessageType.Chaos, new LoggingContext(e.ProxySession));
-        runRecorder?.RecordFault(Name, $"{(int)errorStatus} {errorStatus}", request.OriginalUrl);
+        Logger.LogRequest($"{(int)errorStatus} {errorStatus}", MessageType.Chaos, new LoggingContext(e.ProxySession), RequestLogEvent.CreateFault($"{(int)errorStatus} {errorStatus}"));
         e.ProxySession.Respond(body ?? string.Empty, errorStatus, headers.Select(h => new HttpHeader(h.Name, h.Value)));
     }
 
@@ -349,8 +347,7 @@ public sealed class GraphRandomErrorPlugin(
         var headers = ProxyUtils.BuildGraphResponseHeaders(request, requestId, requestDate);
 
         var body = JsonSerializer.Serialize(response, ProxyUtils.JsonSerializerOptions);
-        Logger.LogRequest($"{(int)errorStatus} {errorStatus}", MessageType.Chaos, new LoggingContext(ev.ProxySession));
-        runRecorder?.RecordFault(Name, "failed batch requests", request.OriginalUrl);
+        Logger.LogRequest($"{(int)errorStatus} {errorStatus}", MessageType.Chaos, new LoggingContext(ev.ProxySession), RequestLogEvent.CreateFault("failed batch requests"));
         ev.ProxySession.Respond(body, errorStatus, headers.Select(h => new HttpHeader(h.Name, h.Value)));
     }
 

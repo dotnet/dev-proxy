@@ -1,0 +1,17 @@
+{
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/mockresponseplugin.mocksfile.schema.json",
+  "mocks": [
+    {
+      "request": { "url": "https://api.devproxy-ci.invalid/v1/profile" },
+      "response": { "body": { "id": "ci-fixture", "role": "reader" } }
+    },
+    {
+      "request": { "url": "https://api.devproxy-ci.invalid/python" },
+      "response": { "body": { "client": "python-ci-mock" } }
+    },
+    {
+      "request": { "url": "https://api.devproxy-ci.invalid/dotnet" },
+      "response": { "body": { "client": "dotnet-ci-mock" } }
+    }
+  ]
+}

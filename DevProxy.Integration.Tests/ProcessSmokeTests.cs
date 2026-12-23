@@ -5,6 +5,7 @@
 using System.Diagnostics;
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -895,6 +896,101 @@ public sealed class ProcessSmokeTests
         }
     }
 
+    [SkipOnWindowsTheory("This test isolates process state using a private home directory on macOS and Linux.")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HotReload_KeepsEphemeralProxyAndApiPorts(bool useCliPorts)
+    {
+        var workDir = Directory.CreateTempSubdirectory("devproxy-reload-ports-");
+        try
+        {
+            var (host, environment, _) = GetIsolatedCommandHost(workDir.FullName);
+            environment["DEV_PROXY_API_TOKEN"] = SyntheticApiToken;
+            var configPath = Path.Combine(workDir.FullName, "devproxyrc.json");
+            var config = JsonNode.Parse(ConfigFile)!.AsObject();
+            config["validateSchemas"] = false;
+            config["newVersionNotification"] = "none";
+            if (!useCliPorts)
+            {
+                config["port"] = 0;
+                config["apiPort"] = 0;
+            }
+            await File.WriteAllTextAsync(configPath, config.ToJsonString());
+            await File.WriteAllTextAsync(Path.Combine(workDir.FullName, "mocks.json"), MocksFile);
+            await File.WriteAllTextAsync(Path.Combine(workDir.FullName, "updated-mocks.json"),
+                MocksFile.Replace("hello from the mock", "hello after reload", StringComparison.Ordinal));
+
+            using var process = StartHost(LocateHostDll(), workDir.FullName, environment,
+                useCliPorts: useCliPorts);
+            var startTime = process.StartTime;
+            var stderr = process.StandardError.ReadToEndAsync(CancellationToken.None);
+            try
+            {
+                const string apiMarker = "Dev Proxy API listening on http://127.0.0.1:";
+                var proxyPort = await WaitForListeningPortAsync(process, stderr: stderr);
+                var apiPort = await WaitForListeningPortAsync(process, apiMarker, stderr);
+
+                using var proxyHandler = new HttpClientHandler { Proxy = new WebProxy($"http://127.0.0.1:{proxyPort}") };
+                using var proxyClient = new HttpClient(proxyHandler) { Timeout = TimeSpan.FromSeconds(15) };
+                proxyClient.DefaultRequestHeaders.ConnectionClose = true;
+                using var apiHandler = new HttpClientHandler { UseProxy = false };
+                using var apiClient = new HttpClient(apiHandler) { Timeout = TimeSpan.FromSeconds(15) };
+                apiClient.DefaultRequestHeaders.ConnectionClose = true;
+                apiClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", SyntheticApiToken);
+
+                var mockUrl = new Uri("http://api.contoso.local/hello");
+                var apiUrl = new Uri($"http://127.0.0.1:{apiPort}/proxy");
+                Assert.Equal("hello from the mock", await proxyClient.GetStringAsync(mockUrl));
+                using (var response = await apiClient.GetAsync(apiUrl))
+                {
+                    Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                }
+
+                config["mocksPlugin"]!["mocksFile"] = "updated-mocks.json";
+                await File.WriteAllTextAsync(configPath, config.ToJsonString());
+
+                var reloadedProxyPort = await WaitForListeningPortAsync(process, stderr: stderr);
+                var reloadedApiPort = await WaitForListeningPortAsync(process, apiMarker, stderr);
+                Assert.Equal((proxyPort, apiPort), (reloadedProxyPort, reloadedApiPort));
+                Assert.Equal("hello after reload", await proxyClient.GetStringAsync(mockUrl));
+                using var reloadedResponse = await apiClient.GetAsync(apiUrl);
+                Assert.Equal(HttpStatusCode.OK, reloadedResponse.StatusCode);
+
+                if (!useCliPorts)
+                {
+                    // Both ports belong to this process; swap them to verify explicit
+                    // settings win without probing for unrelated free ports.
+                    config["port"] = apiPort;
+                    config["apiPort"] = proxyPort;
+                    await File.WriteAllTextAsync(configPath, config.ToJsonString());
+
+                    Assert.Equal(apiPort, await WaitForListeningPortAsync(process, stderr: stderr));
+                    Assert.Equal(proxyPort, await WaitForListeningPortAsync(process, apiMarker, stderr));
+                }
+
+                var stopped = await RunCommandAsync(host, workDir.FullName,
+                    ["stop", "--pid", process.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)], environment);
+                Assert.Equal(0, stopped.ExitCode);
+                using var exitTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                await process.WaitForExitAsync(exitTimeout.Token);
+            }
+            finally
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                if (!process.HasExited && process.StartTime == startTime)
+                {
+                    StopHost(process);
+                }
+                Assert.True(process.HasExited, "The hot-reload smoke test host did not exit.");
+                _ = await stderr.WaitAsync(timeout.Token);
+            }
+        }
+        finally
+        {
+            DeleteWorkDir(workDir);
+        }
+    }
+
     [Fact]
     public async Task Stdio_BackToBackJsonRpcMessages_AreMockedIndividually()
     {
@@ -1023,7 +1119,8 @@ public sealed class ProcessSmokeTests
     }
 
     private static Process StartHost(string hostDll, string workDir,
-        IReadOnlyDictionary<string, string>? environment = null, IEnumerable<string>? extraArgs = null)
+        IReadOnlyDictionary<string, string>? environment = null, IEnumerable<string>? extraArgs = null,
+        bool useCliPorts = true)
     {
         var psi = new ProcessStartInfo
         {
@@ -1044,10 +1141,13 @@ public sealed class ProcessSmokeTests
         psi.ArgumentList.Add(hostDll);
         psi.ArgumentList.Add("--config-file");
         psi.ArgumentList.Add(Path.Combine(workDir, "devproxyrc.json"));
-        psi.ArgumentList.Add("--port");
-        psi.ArgumentList.Add("0");
-        psi.ArgumentList.Add("--api-port");
-        psi.ArgumentList.Add("0");
+        if (useCliPorts)
+        {
+            psi.ArgumentList.Add("--port");
+            psi.ArgumentList.Add("0");
+            psi.ArgumentList.Add("--api-port");
+            psi.ArgumentList.Add("0");
+        }
         psi.ArgumentList.Add("--as-system-proxy");
         psi.ArgumentList.Add("false");
         // Installing the root certificate on Windows shows a modal trust dialog that blocks
@@ -1069,24 +1169,24 @@ public sealed class ProcessSmokeTests
     /// Reads the host's stdout until it logs the bound proxy port
     /// (<c>listening on 127.0.0.1:&lt;port&gt;</c>) or the startup timeout elapses.
     /// </summary>
-    private static async Task<int> WaitForListeningPortAsync(Process process)
+    private static async Task<int> WaitForListeningPortAsync(Process process,
+        string marker = "Dev Proxy listening on 127.0.0.1:", Task<string>? stderr = null)
     {
         using var cts = new CancellationTokenSource(s_startupTimeout);
         var captured = new System.Text.StringBuilder();
 
         while (!cts.IsCancellationRequested)
         {
-            var line = await ReadLineAsync(process.StandardOutput, cts.Token);
+            var line = await process.StandardOutput.ReadLineAsync(cts.Token);
             if (line is null)
             {
                 // stdout closed — the process exited before listening.
-                var err = await process.StandardError.ReadToEndAsync(CancellationToken.None);
+                var err = await (stderr ?? process.StandardError.ReadToEndAsync(cts.Token)).WaitAsync(cts.Token);
                 throw new InvalidOperationException(
                     $"DevProxy host exited before listening.\nSTDOUT:\n{captured}\nSTDERR:\n{err}");
             }
 
             _ = captured.AppendLine(line);
-            var marker = "listening on 127.0.0.1:";
             var idx = line.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
             if (idx >= 0)
             {

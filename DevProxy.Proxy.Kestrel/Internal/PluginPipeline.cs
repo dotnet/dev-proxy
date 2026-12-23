@@ -86,6 +86,14 @@ internal sealed class PluginPipeline
     public IDisposable? BeginRequestChecks(Uri requestUri, DateTime requestReceivedAt) =>
         IsProxiedHost(requestUri.Host) ? _runRecorder?.BeginRequestChecks(requestReceivedAt) : null;
 
+    /// <summary>
+    /// Groups the faults and violations derived from plugins' request logs by
+    /// request. Call it before running the request phase and dispose it after
+    /// the response phase, so that both phases count as the same request.
+    /// </summary>
+    public IDisposable? BeginRequest(Uri requestUri) =>
+        IsProxiedHost(requestUri.Host) ? _runRecorder?.BeginRequest() : null;
+
     public async Task<RequestPhase> RunRequestAsync(CanonicalProxySession session, CancellationToken ct)
     {
         var request = session.Request;
