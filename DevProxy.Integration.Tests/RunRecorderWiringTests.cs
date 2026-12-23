@@ -66,6 +66,8 @@ public sealed class RunRecorderWiringTests
     {
         var configDir = Directory.CreateTempSubdirectory("devproxy-recorder-");
         var configPath = Path.Combine(configDir.FullName, "devproxyrc.json");
+        // macOS can deliver the fixture's initial config write after the watcher starts.
+        // These tests need one host run, not hot reload.
         await File.WriteAllTextAsync(configPath, $$"""
             {
               "plugins": [
@@ -84,6 +86,7 @@ public sealed class RunRecorderWiringTests
               "apiPort": 0,
               "asSystemProxy": false,
               "installCert": false,
+              "noWatch": true,
               "logLevel": "error",
               "newVersionNotification": "none"
             }

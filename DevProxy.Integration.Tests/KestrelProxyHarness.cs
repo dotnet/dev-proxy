@@ -61,7 +61,8 @@ internal sealed class KestrelProxyHarness : IAsyncDisposable
         string watchedHost,
         IEnumerable<IPlugin>? plugins = null,
         ILoggerFactory? loggerFactory = null,
-        IRunRecorder? runRecorder = null)
+        IRunRecorder? runRecorder = null,
+        CertificateAuthority? certificateAuthority = null)
     {
         var port = NetUtil.GetFreePort();
         var configuration = new TestProxyConfiguration
@@ -75,7 +76,7 @@ internal sealed class KestrelProxyHarness : IAsyncDisposable
         var urlsToWatch = BuildUrlsToWatch(watchedHost);
 
         var engine = new KestrelProxyEngine(
-            CertificateAuthority.CreateDefault(),
+            certificateAuthority ?? CertificateAuthority.CreateDefault(),
             plugins ?? [],
             urlsToWatch,
             configuration,

@@ -39,7 +39,8 @@ public sealed class GenericRandomErrorPlugin(
     ILogger<GenericRandomErrorPlugin> logger,
     ISet<UrlToWatch> urlsToWatch,
     IProxyConfiguration proxyConfiguration,
-    IConfigurationSection pluginConfigurationSection) :
+    IConfigurationSection pluginConfigurationSection,
+    IThrottlingRegistry? throttlingRegistry = null) :
     BasePlugin<GenericRandomErrorConfiguration>(
         httpClient,
         logger,
@@ -53,6 +54,9 @@ public sealed class GenericRandomErrorPlugin(
     private GenericErrorResponsesLoader? _loader;
 
     public override string Name => nameof(GenericRandomErrorPlugin);
+
+    private IThrottlingRegistry GetThrottlingRegistry(ProxyEventArgsBase e) =>
+        throttlingRegistry ?? new ThrottlingRegistry(e.GlobalData);
 
     public override async Task InitializeAsync(InitArgs e, CancellationToken cancellationToken)
     {
@@ -158,7 +162,7 @@ public sealed class GenericRandomErrorPlugin(
 
     private static ThrottlingInfo ShouldThrottle(IHttpRequest request, string throttlingKey, int retryAfterInSeconds)
     {
-        var throttleKeyForRequest = BuildThrottleKey(request);
+        var throttleKeyForRequest = ThrottleKeys.ForHost(request);
         return new(throttleKeyForRequest == throttlingKey ? retryAfterInSeconds : 0, "Retry-After");
     }
 
@@ -250,14 +254,9 @@ public sealed class GenericRandomErrorPlugin(
                 }
 
                 var retryAfterDate = DateTime.Now.AddSeconds(retryAfterInSeconds);
-                if (!e.GlobalData.TryGetValue(RetryAfterPlugin.ThrottledRequestsKey, out var value))
-                {
-                    value = new List<ThrottlerInfo>();
-                    e.GlobalData.Add(RetryAfterPlugin.ThrottledRequestsKey, value);
-                }
-                var throttledRequests = value as List<ThrottlerInfo>;
-                var throttleKey = BuildThrottleKey(request);
-                throttledRequests?.Add(new(throttleKey, (req, key) => ShouldThrottle(req, key, retryAfterInSeconds), retryAfterDate));
+                var throttleKey = ThrottleKeys.ForHost(request);
+                RetryAfterPlugin.RegisterThrottler(GetThrottlingRegistry(e), this,
+                    new(throttleKey, (req, key) => ShouldThrottle(req, key, retryAfterInSeconds), retryAfterDate));
                 // replace the header with the @dynamic value with the actual value
                 var h = headers.First(h => string.Equals(h.Name, "Retry-After", StringComparison.OrdinalIgnoreCase));
                 _ = headers.Remove(h);
@@ -380,9 +379,6 @@ public sealed class GenericRandomErrorPlugin(
 
         return request.BodyString.Contains(errorResponse.Request.BodyFragment, StringComparison.OrdinalIgnoreCase);
     }
-
-    // throttle requests per host
-    private static string BuildThrottleKey(IHttpRequest r) => new Uri(r.OriginalUrl).Host;
 
     protected override void Dispose(bool disposing)
     {

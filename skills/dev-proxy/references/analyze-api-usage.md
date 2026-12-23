@@ -8,32 +8,42 @@ Dev Proxy operates in two phases: intercepting (live) and reporting (after recor
 
 ### Start and Stop Recording
 
-1. Start Dev Proxy: `devproxy --config-file .devproxy/devproxyrc.json`
+1. Start Dev Proxy in a terminal: `devproxy --config-file .devproxy/devproxyrc.json --as-system-proxy false --install-cert false --port 0 --api-port 0`, and point the app at the proxy URL that Dev Proxy logs at startup
 2. Press `R` to start recording
 3. Exercise the application (run tests, use the UI, etc.)
 4. Press `S` to stop recording — reporting plugins process the captured traffic
 5. Reports appear in the current working directory
 
-For CI/CD, use the Dev Proxy API instead of keyboard shortcuts:
+For CI/CD and agents, start Dev Proxy in the background and use its API instead of keyboard shortcuts. Take the PID and API URL from the startup output, because `--api-port 0` picks a free port:
 
 ```bash
-TOKEN=$(devproxy api token)
+started=$(devproxy --config-file .devproxy/devproxyrc.json --detach --output json \
+  --as-system-proxy false --install-cert false --port 0 --api-port 0 | grep '"type":"result"')
+pid=$(sed -E 's/.*"pid":([0-9]+).*/\1/' <<<"$started")
+trap 'devproxy stop --pid "$pid"' EXIT
+api_url=$(sed -E 's/.*"apiUrl":"([^"]+)".*/\1/' <<<"$started")
+TOKEN=$(devproxy api token --pid "$pid")
+
 # Start recording
-curl --noproxy '*' --fail -X POST http://127.0.0.1:8897/proxy \
+curl --noproxy '*' --fail -X POST "$api_url/proxy" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"recording": true}'
 
 # Stop recording
-curl --noproxy '*' --fail -X POST http://127.0.0.1:8897/proxy \
+curl --noproxy '*' --fail -X POST "$api_url/proxy" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"recording": false}'
 ```
 
+The `EXIT` trap stops this instance even if a later command fails.
+
 Use `--record` to start recording automatically when Dev Proxy starts.
 
-These API examples require Dev Proxy 3.3.1 or later. Dev Proxy never prints the token in its output or logs; retrieve it explicitly with `api token`. Disable shell tracing around credentials. With multiple instances, use `api token --pid <PID>` and the API URL reported by `devproxy status`.
+If the configuration reloads while recording is active, Dev Proxy writes the current reports using the old configuration and starts a fresh recording under the new configuration. This applies to `--record`, the hotkey, and the API. Stopping Dev Proxy writes the final reports without starting another recording.
+
+These API examples require Dev Proxy 3.3.1 or later. Dev Proxy never prints the token in its output or logs; retrieve it explicitly with `api token`. Disable shell tracing around credentials. For an instance you didn't start, use `api token --pid <PID>` and the API URL reported by `devproxy status --output json`.
 
 For the full scripted sequence (start in the background, wait for startup, record, wait for reports, shut down), see [General CI/CD Pattern](ci-cd-integration.md#general-cicd-pattern). For all endpoints, see [Dev Proxy API Reference](ci-cd-integration.md#dev-proxy-api-reference).
 
@@ -47,7 +57,7 @@ Use `OpenApiSpecGeneratorPlugin` to reverse-engineer OpenAPI specs from intercep
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
     {
       "name": "OpenApiSpecGeneratorPlugin",
@@ -63,7 +73,7 @@ Use `OpenApiSpecGeneratorPlugin` to reverse-engineer OpenAPI specs from intercep
   ],
   "urlsToWatch": ["https://api.contoso.com/*"],
   "openApiSpecGeneratorPlugin": {
-    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/openapispecgeneratorplugin.schema.json",
+    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/openapispecgeneratorplugin.schema.json",
     "specVersion": "v3_0",
     "specFormat": "Json",
     "includeOptionsRequests": false,
@@ -358,7 +368,7 @@ Reporters write one file per report, named `<plugin>_<reporter>`, for example `E
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
     { "name": "ExecutionSummaryPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "executionSummaryPlugin" },
     { "name": "GraphMinimalPermissionsPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "graphMinimalPermissionsPlugin" },
@@ -378,7 +388,7 @@ Reporters write one file per report, named `<plugin>_<reporter>`, for example `E
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
     { "name": "ApiCenterOnboardingPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "apiCenterOnboardingPlugin" },
     { "name": "ApiCenterProductionVersionPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "apiCenterProductionVersionPlugin" },
@@ -394,7 +404,7 @@ Reporters write one file per report, named `<plugin>_<reporter>`, for example `E
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
     { "name": "UrlDiscoveryPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll" },
     { "name": "OpenApiSpecGeneratorPlugin", "enabled": true, "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll", "configSection": "openApiSpecGeneratorPlugin" },

@@ -6,18 +6,21 @@ using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Proxy.Http;
 using DevProxy.Commands;
+using DevProxy.Logging;
 using DevProxy.Plugins;
 using DevProxy.Plugins.Behavior;
 using DevProxy.Plugins.Mocking;
 using DevProxy.Plugins.Reporters;
 using DevProxy.Plugins.Reporting;
 using DevProxy.Proxy;
+using DevProxy.Proxy.Kestrel;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Globalization;
 using System.Reflection;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Xunit;
 
@@ -25,6 +28,48 @@ namespace DevProxy.Tests;
 
 public sealed class RunRecorderTests
 {
+    [Fact]
+    public void GetSummary_CapsFailureGroupsWithoutLosingCounts()
+    {
+        var recorder = new RunRecorder();
+        IProxyFailureRecorder failures = recorder;
+        const string diagnostic = "Could not resolve the upstream host";
+        for (var i = 0; i < 100; i++)
+        {
+            Assert.True(failures.RecordProxyFailure($"host{i.ToString(CultureInfo.InvariantCulture)}.example.test", diagnostic));
+        }
+
+        Assert.False(failures.RecordProxyFailure("overflow.example.test", diagnostic));
+        Assert.False(failures.RecordProxyFailure("overflow.example.test", diagnostic));
+        Assert.False(failures.RecordProxyFailure("host0.example.test", diagnostic));
+
+        var summary = recorder.GetSummary();
+        Assert.Equal(100, summary.ProxyFailures.Count);
+        Assert.Equal(2, Assert.Single(summary.ProxyFailures, f => f.Host == "host0.example.test").Count);
+        Assert.Equal(2, summary.AdditionalProxyFailures);
+        Assert.Contains("without a host breakdown: 2", RunSummaryFormatter.FormatText(summary), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void GetSummary_CountsDistinctDiagnosticsForSameHostSeparately()
+    {
+        var recorder = new RunRecorder();
+        IProxyFailureRecorder failures = recorder;
+        const string host = "api.example.test";
+        const string dns = "Could not resolve the upstream host";
+        const string refused = "The upstream host refused the connection";
+
+        Assert.True(failures.RecordProxyFailure(host, dns));
+        Assert.True(failures.RecordProxyFailure(host, refused));
+        Assert.False(failures.RecordProxyFailure(host, dns));
+
+        var summary = recorder.GetSummary();
+        Assert.Equal(2, summary.ProxyFailures.Count);
+        Assert.Equal(2, Assert.Single(summary.ProxyFailures, f => f.Diagnostic == dns).Count);
+        Assert.Equal(1, Assert.Single(summary.ProxyFailures, f => f.Diagnostic == refused).Count);
+        Assert.Equal(0, summary.AdditionalProxyFailures);
+    }
+
     [Fact]
     public void GetSummary_SameTrafficWithAndWithoutChecks_DistinguishesPassedFromNotVerified()
     {
@@ -80,6 +125,31 @@ public sealed class RunRecorderTests
     }
 
     [Fact]
+    public void JsonSummaryRecord_IncludesProxyFailuresAndOverflowCount()
+    {
+        var recorder = new RunRecorder();
+        IProxyFailureRecorder failures = recorder;
+        const string diagnostic = "Could not resolve the upstream host.";
+        for (var i = 0; i < 100; i++)
+        {
+            _ = failures.RecordProxyFailure($"host{i.ToString(CultureInfo.InvariantCulture)}.example.test", diagnostic);
+        }
+        _ = failures.RecordProxyFailure("host0.example.test", diagnostic);
+        _ = failures.RecordProxyFailure("overflow.example.test", diagnostic);
+
+        using var record = JsonDocument.Parse(JsonOutputRecord.Format("summary", recorder.GetSummary()));
+
+        Assert.Equal("summary", record.RootElement.GetProperty("type").GetString());
+        var data = record.RootElement.GetProperty("data");
+        var first = data.GetProperty("proxyFailures")[0];
+        Assert.Equal("host0.example.test", first.GetProperty("host").GetString());
+        Assert.Equal(diagnostic, first.GetProperty("diagnostic").GetString());
+        Assert.Equal(2, first.GetProperty("count").GetInt64());
+        Assert.Equal(100, data.GetProperty("proxyFailures").GetArrayLength());
+        Assert.Equal(1, data.GetProperty("additionalProxyFailures").GetInt64());
+    }
+
+    [Fact]
     public void GetSummary_NoWatchedRequests_ReturnsNoTraffic()
     {
         var summary = new RunRecorder().GetSummary();
@@ -102,6 +172,19 @@ public sealed class RunRecorderTests
         Assert.Contains(lines, l => l.StartsWith("    - ", StringComparison.Ordinal) && l.Contains("in-process", StringComparison.Ordinal));
         Assert.DoesNotContain(lines, l => l.Contains('\r', StringComparison.Ordinal));
         Assert.DoesNotContain("Check that your app uses Dev Proxy", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FormatText_NoTrafficForCommandWithProxyFailures_KeepsCommandCausesAndReferencesFailures()
+    {
+        var recorder = new RunRecorder();
+        _ = ((IProxyFailureRecorder)recorder).RecordProxyFailure("api.example.test", "Could not resolve the upstream host.");
+
+        var lines = RunSummaryFormatter.FormatText(recorder.GetSummary(), forCommand: true).Split(Environment.NewLine);
+
+        Assert.Contains("  Proxy connection to api.example.test: Could not resolve the upstream host. (1x)", lines);
+        Assert.Contains("  None of the command's requests matched the URLs to watch. Likely causes:", lines);
+        Assert.Equal("  See also the proxy connection failures above.", lines[^1]);
     }
 
     [Fact]
@@ -247,6 +330,59 @@ public sealed class RunRecorderTests
         deadline = DateTime.UtcNow.AddSeconds(-1);
 
         Assert.Equal(1, recorder.GetSummary().Checks);
+    }
+
+    [Fact]
+    public async Task ReloadedRateLimitRegistration_UsesOriginalDeadlineWhenResetTimeChanges()
+    {
+        const string url = "https://api.contoso.com/items";
+        using var httpClient = new HttpClient();
+        using var plugin = new RateLimitingPlugin(
+            httpClient,
+            NullLogger<RateLimitingPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            new FakeProxyConfiguration(),
+            new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["rate:rateLimit"] = "1",
+                ["rate:resetTimeWindowSeconds"] = "60"
+            }).Build().GetSection("rate"));
+        var session = CreateSession(url);
+        var args = new ProxyRequestArgs(session, new ResponseState()) { GlobalData = [], SessionData = [] };
+        await plugin.BeforeRequestAsync(args, CancellationToken.None);
+        var throttler = Assert.Single(Assert.IsType<List<ThrottlerInfo>>(args.GlobalData[RetryAfterPlugin.ThrottledRequestsKey]));
+
+        throttler.DetachFromPlugin();
+        // Early retries can rewrite ResetTime; the rate-limit window stays fixed.
+        throttler.ResetTime = DateTime.Now.AddSeconds(5);
+
+        Assert.InRange(throttler.ShouldThrottle(session.Request, throttler.ThrottlingKey).ThrottleForSeconds, 50, 60);
+    }
+
+    [Fact]
+    public async Task RateLimitRegistrationThroughRegistry_IsOwnedByPlugin()
+    {
+        using var httpClient = new HttpClient();
+        var globalData = new Dictionary<string, object>();
+        using var plugin = new RateLimitingPlugin(
+            httpClient,
+            NullLogger<RateLimitingPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            new FakeProxyConfiguration(),
+            new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["rate:rateLimit"] = "1",
+                ["rate:resetTimeWindowSeconds"] = "60"
+            }).Build().GetSection("rate"),
+            new ThrottlingRegistry(globalData));
+        var identity = new PluginReloadIdentity();
+        PluginReloadIdentity.Instances.Add(plugin, identity);
+
+        // Registered on the registry, not on the event's global data
+        await plugin.BeforeRequestAsync(new(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = [], SessionData = [] }, CancellationToken.None);
+
+        var throttler = Assert.Single(Assert.IsType<List<ThrottlerInfo>>(globalData[RetryAfterPlugin.ThrottledRequestsKey]));
+        Assert.Same(identity, throttler.Owner);
     }
 
     [Fact]
@@ -503,8 +639,52 @@ public sealed class RunRecorderTests
         Assert.Equal(("RetryAfterPlugin", "throttled"), (finding.Plugin, finding.Finding));
     }
 
+    [Fact]
+    public void RunRecorderLogger_RecordsLogsOfCapabilityOnlyPlugin()
+    {
+        var recorder = new RunRecorder();
+        using var services = CreateRunRecorderServices(recorder, () => new LoggingHttpPlugin());
+        var pluginLogger = services.GetRequiredService<ILogger<LoggingHttpPlugin>>();
+
+        pluginLogger.LogRequest("delayed", MessageType.Chaos, "GET", "https://api.contoso.com/items");
+
+        var finding = Assert.Single(recorder.GetSummary().Findings);
+        Assert.Equal((nameof(LoggingHttpPlugin), "delayed"), (finding.Plugin, finding.Finding));
+    }
+
+    [Fact]
+    public void RunRecorderLogger_PluginWithExplicitIPluginName_RecordsExplicitName()
+    {
+        var recorder = new RunRecorder();
+        using var services = CreateRunRecorderServices(recorder, () => new ExplicitNamePlugin());
+        var pluginLogger = services.GetRequiredService<ILogger<ExplicitNamePlugin>>();
+
+        pluginLogger.LogRequest("delayed", MessageType.Chaos, "GET", "https://api.contoso.com/items");
+
+        var finding = Assert.Single(recorder.GetSummary().Findings);
+        Assert.Equal("ExplicitName", finding.Plugin);
+    }
+
+    public sealed class ExplicitNamePlugin() : BasePlugin(NullLogger.Instance, new HashSet<UrlToWatch>()), IPlugin
+    {
+        public override string Name => "InheritedName";
+        string IPlugin.Name => "ExplicitName";
+    }
+
+    public sealed class LoggingHttpPlugin : IHttpPlugin
+    {
+        public string Name => nameof(LoggingHttpPlugin);
+        public bool Enabled => true;
+        public Task BeforeRequestAsync(ProxyRequestArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task BeforeResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRequestLogAsync(RequestLogArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRecordingStopAsync(RecordingArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task MockRequestAsync(EventArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
     // Logging configured like Dev Proxy with a log level that hides plugin messages
-    private static ServiceProvider CreateRunRecorderServices(RunRecorder recorder, Func<IPlugin> getPlugin)
+    private static ServiceProvider CreateRunRecorderServices(RunRecorder recorder, Func<IProxyPlugin> getPlugin)
     {
         var services = new ServiceCollection()
             .AddSingleton<IRunRecorder>(recorder)

@@ -10,7 +10,7 @@ namespace DevProxy.Proxy;
 
 sealed class ProxyStateController(
     IProxyState proxyState,
-    IEnumerable<IPlugin> plugins,
+    IEnumerable<IHttpPlugin> plugins,
     IHostApplicationLifetime hostApplicationLifetime,
     RunRecorder runRecorder,
     IProxyConfiguration proxyConfiguration,
@@ -20,7 +20,7 @@ sealed class ProxyStateController(
 
     public IProxyState ProxyState { get; } = proxyState;
 
-    private readonly IEnumerable<IPlugin> _plugins = plugins;
+    private readonly IEnumerable<IHttpPlugin> _plugins = plugins;
     private readonly IHostApplicationLifetime _hostApplicationLifetime = hostApplicationLifetime;
     private readonly IProxyConfiguration _proxyConfiguration = proxyConfiguration;
     private readonly ILogger _logger = logger;

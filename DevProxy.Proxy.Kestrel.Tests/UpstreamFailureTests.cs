@@ -16,6 +16,37 @@ namespace DevProxy.Proxy.Kestrel.Tests;
 // plus the genuine-client-cancellation path, which must stay silent.
 public class UpstreamFailureTests
 {
+    [Theory]
+    [InlineData(HttpRequestError.NameResolutionError, "Could not resolve")]
+    [InlineData(HttpRequestError.ConnectionError, "Could not connect")]
+    [InlineData(HttpRequestError.SecureConnectionError, null)]
+    public void ConnectivityDiagnostic_UsesHttpRequestError(HttpRequestError error, string? expected)
+    {
+        var diagnostic = UpstreamFailure.GetConnectivityDiagnostic(new HttpRequestException(error, "Platform-specific text"));
+
+        if (expected is null)
+        {
+            Assert.Null(diagnostic);
+        }
+        else
+        {
+            Assert.StartsWith(expected, diagnostic, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData(SocketError.NoData, "Could not resolve")]
+    [InlineData(SocketError.NoRecovery, "Could not resolve")]
+    [InlineData(SocketError.ConnectionRefused, "Could not connect")]
+    public void ConnectivityDiagnostic_UsesSocketErrorOfConnectionError(SocketError error, string expected)
+    {
+        var socketException = new SocketException((int)error);
+
+        Assert.StartsWith(expected, UpstreamFailure.GetConnectivityDiagnostic(
+            new HttpRequestException(HttpRequestError.ConnectionError, "Platform-specific text", socketException)), StringComparison.Ordinal);
+        Assert.StartsWith(expected, UpstreamFailure.GetConnectivityDiagnostic(socketException), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Timeout_TokenNotCancelled_IsGatewayTimeout()
     {

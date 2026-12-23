@@ -10,7 +10,7 @@ A configuration file follows a specific property order: `$schema`, then `plugins
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/rc.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/rc.schema.json",
   "plugins": [
     {
       "name": "RetryAfterPlugin",
@@ -28,7 +28,7 @@ A configuration file follows a specific property order: `$schema`, then `plugins
     "https://jsonplaceholder.typicode.com/*"
   ],
   "genericRandomErrorPlugin": {
-    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/genericrandomerrorplugin.schema.json",
+    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/genericrandomerrorplugin.schema.json",
     "errorsFile": "devproxy-errors.json",
     "rate": 50
   },
@@ -214,10 +214,14 @@ Without `--fail-on`, the verdict doesn't change the exit code. In a pipeline, us
 With `--output json`, the summary is a JSONL record:
 
 ```json
-{"type":"summary","data":{"verdict":"violations","watchedRequests":4,"faults":1,"checks":2,"violations":2,"plugins":{"RateLimitingPlugin":{"faults":1,"checks":0,"violations":0},"RetryAfterPlugin":{"faults":0,"checks":2,"violations":2}},"findings":[{"type":"fault","plugin":"RateLimitingPlugin","finding":"rate limit exceeded","count":1,"exampleUrl":"https://api.contoso.com/items"},{"type":"violation","plugin":"RetryAfterPlugin","finding":"retried before the Retry-After period","count":2,"exampleUrl":"https://api.contoso.com/items"}],"exitCode":3},"timestamp":"2026-03-05T14:22:42.0000000Z"}
+{"type":"summary","data":{"verdict":"violations","watchedRequests":4,"faults":1,"checks":2,"violations":2,"plugins":{"RateLimitingPlugin":{"faults":1,"checks":0,"violations":0},"RetryAfterPlugin":{"faults":0,"checks":2,"violations":2}},"findings":[{"type":"fault","plugin":"RateLimitingPlugin","finding":"rate limit exceeded","count":1,"exampleUrl":"https://api.contoso.com/items"},{"type":"violation","plugin":"RetryAfterPlugin","finding":"retried before the Retry-After period","count":2,"exampleUrl":"https://api.contoso.com/items"}],"proxyFailures":[],"additionalProxyFailures":0,"exitCode":3},"timestamp":"2026-03-05T14:22:42.0000000Z"}
 ```
 
 `findings` lists each distinct fault and violation, in the order they first occurred, with how many times it happened and the first URL (without its query string) as an example. `exampleUrl` is missing for findings that aren't about an HTTP request.
+
+`proxyFailures` lists client TLS handshake failures for intercepted hosts, and upstream DNS and connection failures for requests that match `urlsToWatch`. It reports a `count` per `host` and `diagnostic` for the first 100 distinct groups. Dev Proxy logs the first occurrence of each retained group and keeps exception details at debug level. `additionalProxyFailures` counts occurrences outside these groups. Connection failures can help explain `no-traffic`, but don't change the verdict or exit code.
+
+Some clients, such as curl and Python with OpenSSL, can finish the TLS handshake before they reject the Dev Proxy certificate and close the connection. Dev Proxy then doesn't see a handshake failure, so the diagnostic and its `proxyFailures` entry can be missing for some or all rejected connections. If a client reports a certificate error, or `no-traffic` doesn't explain why requests are missing, check that the client trusts the Dev Proxy root certificate: run `devproxy cert ensure`, or on Linux follow the steps in [First Run Setup](installation.md#first-run-setup).
 
 `devproxy stop` includes the summary of each instance it stops in its output and exits with the summary's exit code. `GET /proxy/summary` returns the summary while Dev Proxy runs.
 
@@ -337,7 +341,7 @@ Detached mode runs Dev Proxy in the background as a separate process. Use it for
 ### Starting in Detached Mode
 
 ```bash
-devproxy --detach
+devproxy --detach --as-system-proxy false --install-cert false --port 0 --api-port 0
 ```
 
 Output includes PID, proxy URL, API URL, and log file path. Use `devproxy api token --pid <PID>` to get the API token:
@@ -354,7 +358,7 @@ Dev Proxy started in background.
 For machine-readable output (useful in CI/CD), combine with `--output json`:
 
 ```bash
-devproxy --detach --output json
+devproxy --detach --output json --as-system-proxy false --install-cert false --port 0 --api-port 0
 ```
 
 ```json
@@ -363,16 +367,16 @@ devproxy --detach --output json
 
 ### Common Detached Mode Patterns
 
-Run detached without modifying system proxy settings and with OS-assigned ports:
+Run detached without modifying system proxy settings or trusting the certificate, and with OS-assigned ports:
 
 ```bash
-devproxy --detach --as-system-proxy false --port 0 --api-port 0
+devproxy --detach --as-system-proxy false --install-cert false --port 0 --api-port 0
 ```
 
 Run detached with a specific config:
 
 ```bash
-devproxy --detach --config-file .devproxy/devproxyrc.json
+devproxy --detach --config-file .devproxy/devproxyrc.json --as-system-proxy false --install-cert false --port 0 --api-port 0
 ```
 
 ### Managing Detached Instances
@@ -395,6 +399,8 @@ You can run multiple detached instances simultaneously when using `--as-system-p
 
 ## Common Commands
 
+Add `--as-system-proxy false --install-cert false --port 0 --api-port 0` to every command that starts Dev Proxy, unless the user asks to register it as the system proxy or trust its certificate. The table omits them for brevity.
+
 | Command | Description |
 |---------|-------------|
 | `devproxy` | Start with default/local config |
@@ -416,9 +422,9 @@ You can run multiple detached instances simultaneously when using `--as-system-p
 Limit interception to specific processes:
 
 ```bash
-devproxy --watch-process-names msedge node
-devproxy --watch-pids 1234 5678
-devproxy --watch-process-names code --watch-process-tree
+devproxy --watch-process-names msedge node --as-system-proxy false --install-cert false --port 0 --api-port 0
+devproxy --watch-pids 1234 5678 --as-system-proxy false --install-cert false --port 0 --api-port 0
+devproxy --watch-process-names code --watch-process-tree --as-system-proxy false --install-cert false --port 0 --api-port 0
 ```
 
 Or filter by request headers:

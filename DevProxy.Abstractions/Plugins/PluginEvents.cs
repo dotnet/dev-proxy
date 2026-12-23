@@ -35,6 +35,20 @@ public class ThrottlerInfo(string throttlingKey, Func<IHttpRequest, string, Thro
     /// returns a positive number of seconds.
     /// </summary>
     public Func<IHttpRequest, string, bool>? MatchesRequest { get; init; }
+
+    internal PluginReloadIdentity? Owner { get; set; }
+
+    // A generation-independent callback for registrations whose live callback uses plugin state.
+    internal Func<IHttpRequest, string, ThrottlingInfo>? ReloadCallback { private get; set; }
+
+    internal void DetachFromPlugin()
+    {
+        if (ReloadCallback is not null)
+        {
+            ShouldThrottle = ReloadCallback;
+            ReloadCallback = null;
+        }
+    }
 }
 
 public class ThrottlingInfo(int throttleForSeconds, string retryAfterHeaderName)

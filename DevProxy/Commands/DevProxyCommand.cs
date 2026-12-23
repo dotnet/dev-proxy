@@ -19,7 +19,7 @@ namespace DevProxy.Commands;
 sealed class DevProxyCommand : RootCommand
 {
     private readonly IServiceProvider _serviceProvider;
-    private readonly IEnumerable<IPlugin> _plugins;
+    private readonly IEnumerable<IProxyPlugin> _plugins;
     private readonly PluginInitializer _pluginInitializer;
     private readonly ILogger _logger;
     private readonly IProxyConfiguration _proxyConfiguration;
@@ -499,7 +499,7 @@ sealed class DevProxyCommand : RootCommand
         string.Equals(termEnv, "dumb", StringComparison.OrdinalIgnoreCase);
 
     public DevProxyCommand(
-        IEnumerable<IPlugin> plugins,
+        IEnumerable<IProxyPlugin> plugins,
         PluginInitializer pluginInitializer,
         ISet<UrlToWatch> urlsToWatch,
         EnabledPluginDeclarations enabledPluginDeclarations,
@@ -512,7 +512,7 @@ sealed class DevProxyCommand : RootCommand
         HotReloadPorts hotReloadPorts) : base($"Start Dev Proxy\n\nAPI:\n  Dev Proxy exposes an authenticated REST API for runtime management.\n  Use --api-port (default: {proxyConfiguration.ApiPort}) and --api-ip-address (default: 127.0.0.1).\n  The API bind address is independent of --ip-address.\n  Run 'devproxy status' for the API URL and token, or 'devproxy api show' for endpoints\n  ('devproxy api show --output json' includes request and response schemas).\n  Set the DEV_PROXY_API_TOKEN environment variable (at least 32 characters) to use a fixed API token instead of a generated one.")
     {
         _serviceProvider = serviceProvider;
-        _plugins = plugins;
+        _plugins = [.. plugins.Select(PluginCapabilities.ForHost)];
         _pluginInitializer = pluginInitializer;
         _urlsToWatch = urlsToWatch;
         _enabledPluginDeclarations = enabledPluginDeclarations;
@@ -888,7 +888,7 @@ sealed class DevProxyCommand : RootCommand
         }
 
         var optionsLoadedArgs = new OptionsLoadedArgs(parseResult);
-        foreach (var plugin in _plugins.Where(p => p.Enabled))
+        foreach (var plugin in _plugins.OfType<IOptionsPlugin>().Where(p => p.Enabled))
         {
             plugin.OptionsLoaded(optionsLoadedArgs);
         }
@@ -1023,6 +1023,7 @@ sealed class DevProxyCommand : RootCommand
         var options = CreateRootOptions(_proxyConfiguration);
         options.Add(_configFileOption);
         var pluginOptions = _plugins
+            .OfType<IOptionsPlugin>()
             .SelectMany(p => p.GetOptions())
             // remove duplicates by comparing the option names
             .GroupBy(o => o.Name)
@@ -1048,11 +1049,11 @@ sealed class DevProxyCommand : RootCommand
             ActivatorUtilities.CreateInstance<PluginCommand>(_serviceProvider),
             CreateRunCommand([.. SelectRunCommandOptions(options), .. pluginOptions])
         };
-        var pluginCommands = _plugins.SelectMany(p => p.GetCommands().Select(c => (Plugin: p, Command: c)));
+        var pluginCommands = _plugins.OfType<ICommandsPlugin>().SelectMany(p => p.GetCommands().Select(c => (Plugin: p, Command: c)));
         foreach (var group in pluginCommands.GroupBy(pc => pc.Command.Name))
         {
             var (plugin, command) = group.First();
-            HelpDocs.Set(command, DocsLinks.ForPlugin(plugin.GetType()));
+            HelpDocs.Set(command, DocsLinks.ForPlugin(PluginCapabilities.GetPluginType(plugin)));
             AddConfigFileOption(command, _configOptions.ConfigFile);
             commands.Add(command);
             _ = _pluginCommands.Add(command);

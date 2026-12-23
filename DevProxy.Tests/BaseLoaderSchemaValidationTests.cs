@@ -5,6 +5,7 @@
 using DevProxy.Abstractions.Plugins;
 using Microsoft.Extensions.Logging;
 using System.Net;
+using System.Runtime.CompilerServices;
 using Xunit;
 
 namespace DevProxy.Tests;
@@ -66,9 +67,12 @@ public sealed class BaseLoaderSchemaValidationTests : IDisposable
     {
         var timeout = TimeSpan.FromSeconds(10);
         var initialContents = $$"""{ "$schema": "{{_schemaUrl}}", "name": "initial" }""";
+        var intermediateContents = $$"""{ "$schema": "{{_schemaUrl}}", "name": "intermediate" }""";
         var updatedContents = $$"""{ "$schema": "{{_schemaUrl}}", "name": "updated" }""";
         var path = Path.Combine(_folder, "mocks.json");
+        var replacementPath = Path.Combine(_folder, "replacement.json");
         await File.WriteAllTextAsync(path, initialContents, CancellationToken.None);
+        await File.WriteAllTextAsync(replacementPath, updatedContents, CancellationToken.None);
 
         var firstRequestStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var releaseFirstRequest = new SemaphoreSlim(0, 1);
@@ -87,34 +91,29 @@ public sealed class BaseLoaderSchemaValidationTests : IDisposable
         using var httpClient = new HttpClient(handler);
         using var loader = new TestLoader(httpClient, new RecordingLogger(), path);
 
-        var init = loader.InitFileWatcherAsync(CancellationToken.None);
-        await firstRequestStarted.Task.WaitAsync(timeout);
-
-        // While the initial load waits for the schema, the only FilePath access
-        // comes from the reload triggered by the file change, right before it queues up.
-        var reloadStarted = loader.WaitForFilePathAccessAsync();
-        await File.WriteAllTextAsync(path, updatedContents, CancellationToken.None);
-        await reloadStarted.WaitAsync(timeout);
-
-        // The reload must wait for the initial load instead of reading the file.
-        var reloadReadFile = loader.WaitForFilePathAccessAsync();
-        using (var delayCancellation = new CancellationTokenSource())
+        // Drive the same load path as the watcher without relying on native notifications.
+        var initialLoad = LoadFileContentsAsync(loader, CancellationToken.None);
+        Task reload;
+        try
         {
-            _ = await Task.WhenAny(reloadReadFile, Task.Delay(TimeSpan.FromMilliseconds(500), delayCancellation.Token));
-            await delayCancellation.CancelAsync();
+            await firstRequestStarted.Task.WaitAsync(timeout);
+            await File.WriteAllTextAsync(path, intermediateContents, CancellationToken.None);
+            reload = LoadFileContentsAsync(loader, CancellationToken.None);
+
+            // Replace rather than rewrite so an already-open snapshot would still read the intermediate data.
+            File.Move(replacementPath, path, overwrite: true);
         }
-        Assert.False(reloadReadFile.IsCompleted);
-        Assert.False(init.IsCompleted);
+        finally
+        {
+            _ = releaseFirstRequest.Release();
+        }
 
-        _ = releaseFirstRequest.Release();
-        await init.WaitAsync(timeout);
-        var loadedOnInit = loader.LoadedContents;
-        Assert.NotEmpty(loadedOnInit);
-        Assert.Equal(initialContents, loadedOnInit[0]);
-
-        await loader.WaitForLoadAsync(updatedContents).WaitAsync(timeout);
+        await Task.WhenAll(initialLoad, reload).WaitAsync(timeout);
         Assert.Equal([initialContents, updatedContents], loader.LoadedContents);
     }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method)]
+    private static extern Task LoadFileContentsAsync(BaseLoader loader, CancellationToken cancellationToken);
 
     [Theory]
     [InlineData("""[{ "id": 3 }] { "extra": true }""")]
@@ -213,8 +212,6 @@ public sealed class BaseLoaderSchemaValidationTests : IDisposable
     {
         private readonly Lock _lock = new();
         private readonly List<string> _loadedContents = [];
-        private readonly List<(string Contents, TaskCompletionSource Loaded)> _loadWaiters = [];
-        private TaskCompletionSource? _filePathAccessed;
 
         public string? Contents { get; private set; }
 
@@ -229,35 +226,7 @@ public sealed class BaseLoaderSchemaValidationTests : IDisposable
             }
         }
 
-        protected override string FilePath
-        {
-            get
-            {
-                _ = Interlocked.Exchange(ref _filePathAccessed, null)?.TrySetResult();
-                return filePath;
-            }
-        }
-
-        public Task WaitForFilePathAccessAsync()
-        {
-            var accessed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _filePathAccessed = accessed;
-            return accessed.Task;
-        }
-
-        public Task WaitForLoadAsync(string contents)
-        {
-            lock (_lock)
-            {
-                if (_loadedContents.Contains(contents))
-                {
-                    return Task.CompletedTask;
-                }
-                var loaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                _loadWaiters.Add((contents, loaded));
-                return loaded.Task;
-            }
-        }
+        protected override string FilePath => filePath;
 
         protected override void LoadData(string fileContents)
         {
@@ -265,11 +234,6 @@ public sealed class BaseLoaderSchemaValidationTests : IDisposable
             {
                 Contents = fileContents;
                 _loadedContents.Add(fileContents);
-                foreach (var (contents, loaded) in _loadWaiters.Where(w => w.Contents == fileContents))
-                {
-                    loaded.SetResult();
-                }
-                _ = _loadWaiters.RemoveAll(w => w.Contents == fileContents);
             }
         }
     }

@@ -8,9 +8,13 @@ namespace DevProxy.Abstractions.Plugins;
 
 /// <summary>
 /// Interface for plugins that can intercept stdio messages.
-/// Plugins that implement both IPlugin and IStdioPlugin can participate
-/// in both HTTP proxy and stdio proxy scenarios.
+/// Plugins that implement both IHttpPlugin and IStdioPlugin can participate
+/// in both HTTP proxy and stdio proxy scenarios. Dev Proxy loads only plugins
+/// that implement <see cref="IProxyPlugin"/>, so implement it too.
 /// </summary>
+// Doesn't extend IProxyPlugin, because a plugin that explicitly implements
+// both IPlugin and IStdioPlugin would then have two implementations of
+// IProxyPlugin.Name and IProxyPlugin.Enabled
 public interface IStdioPlugin
 {
     /// <summary>

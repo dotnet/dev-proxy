@@ -29,12 +29,12 @@ namespace DevProxy.Integration.Tests;
 /// Both the engine and any plugin constructed with a logger from this factory write
 /// into the same sink, so a single <see cref="Logs"/> collection reflects the full run.
 /// </summary>
-internal sealed class CapturingLoggerFactory : ILoggerFactory
+internal sealed class CapturingLoggerFactory(bool captureDiagnostics = false) : ILoggerFactory
 {
     private readonly ConcurrentQueue<RequestLog> _logs = new();
-    private readonly CapturingLogger _logger;
+    private readonly ConcurrentQueue<(LogLevel Level, string Message, Exception? Exception)> _diagnostics = new();
 
-    public CapturingLoggerFactory() => _logger = new CapturingLogger(_logs);
+    public IReadOnlyList<(LogLevel Level, string Message, Exception? Exception)> Diagnostics => [.. _diagnostics];
 
     /// <summary>Every <see cref="RequestLog"/> captured so far, in emission order.</summary>
     public IReadOnlyList<RequestLog> Logs => [.. _logs];
@@ -46,11 +46,11 @@ internal sealed class CapturingLoggerFactory : ILoggerFactory
     public IReadOnlyList<RequestLog> LogsOfType(MessageType type) =>
         [.. _logs.Where(l => l.MessageType == type)];
 
-    public ILogger CreateLogger(string categoryName) => _logger;
+    public ILogger CreateLogger(string categoryName) => new CapturingLogger(_logs, captureDiagnostics ? _diagnostics : null);
 
     public void AddProvider(ILoggerProvider provider)
     {
-        // No-op: this factory only ever hands out the single capturing logger.
+        // No-op: this factory captures directly.
     }
 
     public void Dispose()
@@ -58,7 +58,9 @@ internal sealed class CapturingLoggerFactory : ILoggerFactory
         // Nothing to dispose; the backing queue is released with the instance.
     }
 
-    private sealed class CapturingLogger(ConcurrentQueue<RequestLog> sink) : ILogger
+    private sealed class CapturingLogger(
+        ConcurrentQueue<RequestLog> sink,
+        ConcurrentQueue<(LogLevel Level, string Message, Exception? Exception)>? diagnostics) : ILogger
     {
         private readonly ConcurrentQueue<RequestLog> _sink = sink;
 
@@ -76,6 +78,10 @@ internal sealed class CapturingLoggerFactory : ILoggerFactory
             if (state is RequestLog requestLog)
             {
                 _sink.Enqueue(requestLog);
+            }
+            else
+            {
+                diagnostics?.Enqueue((logLevel, formatter(state, exception), exception));
             }
         }
     }

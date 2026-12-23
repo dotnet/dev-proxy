@@ -219,6 +219,97 @@ public sealed class ProcessSmokeTests
         }
     }
 
+    // A recording started through the API isn't in the config, so only the reload handoff keeps it going.
+    [SkipOnWindowsTheory(DetachInheritsRedirectedHandlesOnWindows)]
+    [InlineData("information")]
+    public async Task ConfigReload_KeepsRecordingStartedThroughApi(string reloadedLogLevel)
+    {
+        var workDir = Directory.CreateTempSubdirectory("devproxy-reload-recording-");
+        var managementDir = workDir.CreateSubdirectory("management");
+        var (host, environment, _) = GetIsolatedCommandHost(workDir.FullName);
+        Assert.True(File.Exists(host), "Build DevProxy before running process smoke tests.");
+        environment["DEV_PROXY_API_TOKEN"] = SyntheticApiToken;
+        int? pid = null;
+        string? logFile = null;
+        try
+        {
+            var config = JsonNode.Parse(ConfigFile)!.AsObject();
+            config.Remove("$schema");
+            config["installCert"] = false;
+            config["noFirstRun"] = true;
+            config["validateSchemas"] = false;
+            config["mocksPlugin"]!["mocksFile"] = Path.Combine(workDir.FullName, "mocks.json");
+            var mocks = JsonNode.Parse(MocksFile)!.AsObject();
+            mocks.Remove("$schema");
+            await File.WriteAllTextAsync(Path.Combine(workDir.FullName, "mocks.json"), mocks.ToJsonString());
+            await File.WriteAllTextAsync(Path.Combine(managementDir.FullName, "devproxyrc.json"), config.ToJsonString());
+            var configPath = Path.Combine(workDir.FullName, "devproxyrc.json");
+            await File.WriteAllTextAsync(configPath, config.ToJsonString());
+
+            var startup = await RunCommandAsync(host, workDir.FullName,
+            [
+                "--detach", "--as-system-proxy", "false", "--port", "0", "--api-port", "0",
+                "--install-cert", "false", "--no-first-run", "--output", "json", "-c", configPath,
+            ], environment);
+            Assert.Equal(0, startup.ExitCode);
+            var started = GetResultData(startup.Output);
+            pid = started.GetProperty("pid").GetInt32();
+            logFile = started.GetProperty("logFile").GetString();
+            var pidArg = pid.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+            var status = GetResultData((await RunCommandAsync(host, managementDir.FullName, ["status", "--pid", pidArg, "--output", "json"], environment)).Output);
+            using (var client = new HttpClient { BaseAddress = new(status.GetProperty("apiUrl").GetString()!) })
+            {
+                client.DefaultRequestHeaders.Authorization = new("Bearer", SyntheticApiToken);
+                using var content = new StringContent("""{ "recording": true }""", System.Text.Encoding.UTF8, "application/json");
+                using var response = await client.PostAsync("/proxy", content);
+                Assert.True(response.IsSuccessStatusCode, $"Starting recording failed with {response.StatusCode}.");
+            }
+
+            config["logLevel"] = reloadedLogLevel;
+            await Task.Delay(600);
+            await File.WriteAllTextAsync(configPath, config.ToJsonString());
+
+            using var reloadTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            while (true)
+            {
+                await Task.Delay(100, reloadTimeout.Token);
+                var reloadedStatus = await RunCommandAsync(host, managementDir.FullName, ["status", "--pid", pidArg, "--output", "json"], environment);
+                if (reloadedStatus.ExitCode != 0)
+                {
+                    continue;
+                }
+                var data = GetResultData(reloadedStatus.Output);
+                if (data.GetProperty("apiStatus").GetString() == "available" &&
+                    data.GetProperty("startedAt").GetString() != status.GetProperty("startedAt").GetString())
+                {
+                    Assert.True(data.GetProperty("recording").GetBoolean());
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            try
+            {
+                if (pid.HasValue)
+                {
+                    var stopped = await RunCommandAsync(host, managementDir.FullName,
+                        ["stop", "--pid", pid.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)], environment);
+                    Assert.Equal(0, stopped.ExitCode);
+                }
+            }
+            finally
+            {
+                if (logFile is not null)
+                {
+                    File.Delete(logFile);
+                }
+                DeleteWorkDir(workDir);
+            }
+        }
+    }
+
     [SkipOnWindowsTheory(DetachInheritsRedirectedHandlesOnWindows)]
     [InlineData("text")]
     [InlineData("json")]
@@ -829,7 +920,8 @@ public sealed class ProcessSmokeTests
         }
         else
         {
-            applicationData = Path.Combine(home, ".config");
+            // ApplicationData resolves to an empty path when the folder doesn't exist
+            applicationData = Directory.CreateDirectory(Path.Combine(home, ".config")).FullName;
             environment["XDG_CONFIG_HOME"] = applicationData;
         }
         return (Path.Combine(hostDir, "devproxy"), environment, Path.Combine(applicationData, "dev-proxy", "crts"));

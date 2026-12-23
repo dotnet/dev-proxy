@@ -3,6 +3,7 @@
 // See the LICENSE file in the project root for more information.
 
 using System.Net;
+using System.Net.Sockets;
 
 namespace DevProxy.Proxy.Kestrel.Internal;
 
@@ -27,6 +28,29 @@ namespace DevProxy.Proxy.Kestrel.Internal;
 /// </summary>
 internal static class UpstreamFailure
 {
+    private const string NameResolutionDiagnostic =
+        "Could not resolve the upstream host. Check the hostname and DNS settings.";
+    private const string ConnectionDiagnostic =
+        "Could not connect to the upstream host. Check that the service is running and reachable.";
+
+    // SocketsHttpHandler reports only HostNotFound and TryAgain as NameResolutionError, so other
+    // lookup failures (NoData, NoRecovery) arrive as ConnectionError. Check the socket error
+    // first so they still get the DNS guidance.
+    public static string? GetConnectivityDiagnostic(Exception exception) => exception switch
+    {
+        HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError } => NameResolutionDiagnostic,
+        HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError, InnerException: SocketException socketException } =>
+            GetConnectivityDiagnostic(socketException),
+        HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError } => ConnectionDiagnostic,
+        SocketException socketException => GetConnectivityDiagnostic(socketException),
+        _ => null
+    };
+
+    private static string GetConnectivityDiagnostic(SocketException exception) =>
+        exception.SocketErrorCode is SocketError.HostNotFound or SocketError.NoData or SocketError.NoRecovery or SocketError.TryAgain
+            ? NameResolutionDiagnostic
+            : ConnectionDiagnostic;
+
     /// <summary>
     /// Maps a forward exception to the status/message the client should see, or
     /// <see langword="null"/> when it is a genuine client cancellation that should be

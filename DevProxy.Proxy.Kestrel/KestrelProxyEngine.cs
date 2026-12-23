@@ -24,7 +24,7 @@ namespace DevProxy.Proxy.Kestrel;
 /// </summary>
 public sealed class KestrelProxyEngine(
     CertificateAuthority certificateAuthority,
-    IEnumerable<IPlugin> plugins,
+    IEnumerable<IHttpPlugin> plugins,
     ISet<UrlToWatch> urlsToWatch,
     IProxyConfiguration configuration,
     Dictionary<string, object> globalData,
@@ -118,7 +118,8 @@ public sealed class KestrelProxyEngine(
             : null;
         var handler = new ProxyConnectionHandler(
             ca, forwarder, pipeline, watchList, processFilter, _logger,
-            inactivityTimer is null ? null : inactivityTimer.Reset);
+            inactivityTimer is null ? null : inactivityTimer.Reset,
+            runRecorder as IProxyFailureRecorder);
 
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
         _ = builder.WebHost.UseKestrelCore();

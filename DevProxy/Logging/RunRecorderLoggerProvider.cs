@@ -4,6 +4,7 @@
 
 using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
+using DevProxy.Plugins;
 using DevProxy.Proxy;
 using System.Collections.Concurrent;
 
@@ -53,10 +54,10 @@ sealed class RunRecorderLogger(string categoryName, IServiceProvider serviceProv
         if (!_pluginNameResolved)
         {
             // Resolved lazily, because plugins depend on the logger factory
-            var plugins = serviceProvider.GetRequiredService<IEnumerable<IPlugin>>();
-            _pluginName = plugins
-                .FirstOrDefault(p => string.Equals(p.GetType().FullName?.Replace('+', '.'), categoryName, StringComparison.Ordinal))?
-                .Name;
+            var plugin = serviceProvider.GetServices<IProxyPlugin>()
+                .FirstOrDefault(p => string.Equals(p.GetType().FullName?.Replace('+', '.'), categoryName, StringComparison.Ordinal));
+            // Through IPlugin for IPlugin plugins, which can implement its Name explicitly
+            _pluginName = plugin is null ? null : PluginCapabilities.ForHost(plugin).Name;
             _pluginNameResolved = true;
         }
         return _pluginName;
