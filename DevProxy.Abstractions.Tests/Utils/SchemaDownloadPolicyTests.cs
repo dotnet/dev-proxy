@@ -94,6 +94,8 @@ public sealed class SchemaDownloadPolicyTests : IDisposable
     [InlineData("\"https://user:s3cret@fabrikam.com/\"", "entry 2")]
     [InlineData("\"http://user:s3cret@fabrikam.com/\"", "entry 2")]
     [InlineData("\"user:s3cret@fabrikam.com\"", "entry 2")]
+    [InlineData("""{ "url": "https://user:s3cret@fabrikam.com/" }""", "entry 2")]
+    [InlineData("""["https://user:s3cret@fabrikam.com/"]""", "entry 2")]
     public void Load_InvalidEntry_WarnsAndKeepsValidEntries(string entry, string reported)
     {
         var logger = new CapturingLogger();

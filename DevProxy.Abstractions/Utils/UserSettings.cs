@@ -132,9 +132,11 @@ internal sealed class UserSettings
         string.IsNullOrEmpty(uri.Query) &&
         string.IsNullOrEmpty(uri.Fragment);
 
-    // entries that might contain credentials are identified only by their position
+    // entries that might contain credentials, like objects, arrays or strings
+    // with '@', are identified only by their position
     private static string DescribeInvalidEntry(JsonElement item, int position) =>
-        item.ValueKind == JsonValueKind.String && item.GetString()!.Contains('@', StringComparison.Ordinal)
+        item.ValueKind is JsonValueKind.Object or JsonValueKind.Array ||
+        (item.ValueKind == JsonValueKind.String && item.GetString()!.Contains('@', StringComparison.Ordinal))
             ? string.Create(CultureInfo.InvariantCulture, $"entry {position}, which might contain credentials,")
             : string.Create(CultureInfo.InvariantCulture, $"entry {position} ({item.GetRawText()})");
 
