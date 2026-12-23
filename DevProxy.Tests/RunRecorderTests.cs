@@ -277,6 +277,32 @@ public sealed class RunRecorderTests
     }
 
     [Fact]
+    public async Task RateLimitRegistrationThroughRegistry_IsOwnedByPlugin()
+    {
+        using var httpClient = new HttpClient();
+        var globalData = new Dictionary<string, object>();
+        using var plugin = new RateLimitingPlugin(
+            httpClient,
+            NullLogger<RateLimitingPlugin>.Instance,
+            new HashSet<UrlToWatch> { new(new Regex("^https://api\\.contoso\\.com/.*$")) },
+            new FakeProxyConfiguration(),
+            new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["rate:rateLimit"] = "1",
+                ["rate:resetTimeWindowSeconds"] = "60"
+            }).Build().GetSection("rate"),
+            new ThrottlingRegistry(globalData));
+        var identity = new PluginReloadIdentity();
+        PluginReloadIdentity.Instances.Add(plugin, identity);
+
+        // Registered on the registry, not on the event's global data
+        await plugin.BeforeRequestAsync(new(CreateSession("https://api.contoso.com/items"), new ResponseState()) { GlobalData = [], SessionData = [] }, CancellationToken.None);
+
+        var throttler = Assert.Single(Assert.IsType<List<ThrottlerInfo>>(globalData[RetryAfterPlugin.ThrottledRequestsKey]));
+        Assert.Same(identity, throttler.Owner);
+    }
+
+    [Fact]
     public async Task RetryAfterPlugin_EarlyRetryAnsweredByEarlierPlugin_RecordsViolation()
     {
         var recorder = new RunRecorder();
@@ -530,8 +556,52 @@ public sealed class RunRecorderTests
         Assert.Equal(("RetryAfterPlugin", "throttled"), (finding.Plugin, finding.Finding));
     }
 
+    [Fact]
+    public void RunRecorderLogger_RecordsLogsOfCapabilityOnlyPlugin()
+    {
+        var recorder = new RunRecorder();
+        using var services = CreateRunRecorderServices(recorder, () => new LoggingHttpPlugin());
+        var pluginLogger = services.GetRequiredService<ILogger<LoggingHttpPlugin>>();
+
+        pluginLogger.LogRequest("delayed", MessageType.Chaos, "GET", "https://api.contoso.com/items");
+
+        var finding = Assert.Single(recorder.GetSummary().Findings);
+        Assert.Equal((nameof(LoggingHttpPlugin), "delayed"), (finding.Plugin, finding.Finding));
+    }
+
+    [Fact]
+    public void RunRecorderLogger_PluginWithExplicitIPluginName_RecordsExplicitName()
+    {
+        var recorder = new RunRecorder();
+        using var services = CreateRunRecorderServices(recorder, () => new ExplicitNamePlugin());
+        var pluginLogger = services.GetRequiredService<ILogger<ExplicitNamePlugin>>();
+
+        pluginLogger.LogRequest("delayed", MessageType.Chaos, "GET", "https://api.contoso.com/items");
+
+        var finding = Assert.Single(recorder.GetSummary().Findings);
+        Assert.Equal("ExplicitName", finding.Plugin);
+    }
+
+    public sealed class ExplicitNamePlugin() : BasePlugin(NullLogger.Instance, new HashSet<UrlToWatch>()), IPlugin
+    {
+        public override string Name => "InheritedName";
+        string IPlugin.Name => "ExplicitName";
+    }
+
+    public sealed class LoggingHttpPlugin : IHttpPlugin
+    {
+        public string Name => nameof(LoggingHttpPlugin);
+        public bool Enabled => true;
+        public Task BeforeRequestAsync(ProxyRequestArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task BeforeResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRequestLogAsync(RequestLogArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRecordingStopAsync(RecordingArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task MockRequestAsync(EventArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
     // Logging configured like Dev Proxy with a log level that hides plugin messages
-    private static ServiceProvider CreateRunRecorderServices(RunRecorder recorder, Func<IPlugin> getPlugin)
+    private static ServiceProvider CreateRunRecorderServices(RunRecorder recorder, Func<IProxyPlugin> getPlugin)
     {
         var services = new ServiceCollection()
             .AddSingleton<IRunRecorder>(recorder)

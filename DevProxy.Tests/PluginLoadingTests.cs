@@ -99,6 +99,184 @@ namespace DevProxy.Tests
         }
 
         [Fact]
+        public void FindPluginType_FindsPluginWithOnlyHttpCapability()
+        {
+            var type = PluginServiceExtensions.FindPluginType(typeof(PluginLoadingTests).Assembly, nameof(HttpOnlyPlugin));
+
+            Assert.Equal(typeof(HttpOnlyPlugin), type);
+        }
+
+        [Fact]
+        public void CreatePlugin_ConstructorWithoutUrlsToWatch_CreatesPlugin()
+        {
+            using var serviceProvider = new ServiceCollection().BuildServiceProvider();
+
+            var plugin = PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(HttpOnlyPlugin), includedConfigFile: null, new HashSet<UrlToWatch>(), EmptySection);
+
+            _ = Assert.IsType<HttpOnlyPlugin>(plugin);
+        }
+
+        [Fact]
+        public void CreatePlugin_ConstructorWithUrlsToWatchAndConfigSection_PassesThem()
+        {
+            using var serviceProvider = new ServiceCollection().BuildServiceProvider();
+            var urlsToWatch = new HashSet<UrlToWatch>();
+            var configSection = new ConfigurationBuilder().Build().GetSection("section");
+
+            var plugin = Assert.IsType<ConfigurableHttpPlugin>(
+                PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(ConfigurableHttpPlugin), includedConfigFile: null, urlsToWatch, configSection));
+
+            Assert.Same(urlsToWatch, plugin.UrlsToWatch);
+            Assert.Same(configSection, plugin.ConfigSection);
+        }
+
+        [Fact]
+        public void CreatePlugin_CapabilityPluginWithConfigSection_PassesIt()
+        {
+            using var serviceProvider = new ServiceCollection().BuildServiceProvider();
+            var configSection = new ConfigurationBuilder().Build().GetSection("section");
+
+            var plugin = Assert.IsType<SectionOnlyHttpPlugin>(
+                PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(SectionOnlyHttpPlugin), includedConfigFile: null, new HashSet<UrlToWatch>(), configSection));
+
+            Assert.Same(configSection, plugin.ConfigSection);
+        }
+
+        [Fact]
+        public void AddPlugins_CapabilityPluginWithConfigSection_ResolvesIt()
+        {
+            var services = AddPlugins($$"""
+                { "plugins": [ { "name": "{{nameof(SectionOnlyHttpPlugin)}}", "pluginPath": {{TestPluginPath}}, "configSection": "sectionOnly" } ],
+                  "urlsToWatch": ["https://api.example.com/*"],
+                  "sectionOnly": { "value": "configured" } }
+                """);
+            using var provider = services.BuildServiceProvider();
+
+            // loaded in the plugin's load context, so it's a different type than SectionOnlyHttpPlugin
+            var plugin = Assert.Single(provider.GetServices<IProxyPlugin>());
+            var configSection = (IConfigurationSection)plugin.GetType().GetProperty(nameof(SectionOnlyHttpPlugin.ConfigSection))!.GetValue(plugin)!;
+
+            Assert.Equal(nameof(SectionOnlyHttpPlugin), plugin.Name);
+            Assert.Equal("configured", configSection["value"]);
+        }
+
+        [Fact]
+        public void CreatePlugin_CapabilityPluginWithIConfiguration_ResolvesRootConfiguration()
+        {
+            var root = new ConfigurationBuilder().Build();
+            using var serviceProvider = new ServiceCollection().AddSingleton<IConfiguration>(root).BuildServiceProvider();
+
+            var plugin = Assert.IsType<RootConfigurationHttpPlugin>(
+                PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(RootConfigurationHttpPlugin), includedConfigFile: null, new HashSet<UrlToWatch>(), EmptySection));
+
+            Assert.Same(root, plugin.Configuration);
+        }
+
+        [Fact]
+        public void CreatePlugin_LegacyPluginWithOverloads_UsesUrlsToWatchOverload()
+        {
+            using var serviceProvider = new ServiceCollection().BuildServiceProvider();
+
+            var plugin = Assert.IsType<OverloadedLegacyPlugin>(
+                PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(OverloadedLegacyPlugin), includedConfigFile: null, new HashSet<UrlToWatch>(), EmptySection));
+
+            Assert.True(plugin.HasUrlsToWatch);
+        }
+
+        [Fact]
+        public void CreatePlugin_CapabilityPluginWithRootAndSection_BindsEach()
+        {
+            var root = new ConfigurationBuilder().Build();
+            using var serviceProvider = new ServiceCollection().AddSingleton<IConfiguration>(root).BuildServiceProvider();
+
+            var plugin = Assert.IsType<RootAndSectionHttpPlugin>(
+                PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(RootAndSectionHttpPlugin), includedConfigFile: null, new HashSet<UrlToWatch>(), EmptySection));
+
+            Assert.Same(root, plugin.Root);
+            Assert.Same(EmptySection, plugin.Section);
+        }
+
+        [Fact]
+        public void CreatePlugin_CapabilityPluginWithUnresolvableOverload_UsesResolvableConstructor()
+        {
+            using var serviceProvider = new ServiceCollection().BuildServiceProvider();
+
+            var plugin = Assert.IsType<FallbackHttpPlugin>(
+                PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(FallbackHttpPlugin), includedConfigFile: null, new HashSet<UrlToWatch>(), EmptySection));
+
+            Assert.Null(plugin.Section);
+        }
+
+        [Fact]
+        public void CreatePlugin_CapabilityPluginWithKeyedService_ResolvesKeyedInstance()
+        {
+            var unkeyed = new KeyedDependency();
+            var keyed = new KeyedDependency();
+            using var serviceProvider = new ServiceCollection()
+                .AddSingleton(unkeyed)
+                .AddKeyedSingleton(KeyedHttpPlugin.ServiceKey, keyed)
+                .BuildServiceProvider();
+
+            var plugin = Assert.IsType<KeyedHttpPlugin>(
+                PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(KeyedHttpPlugin), includedConfigFile: null, new HashSet<UrlToWatch>(), EmptySection));
+
+            Assert.Same(keyed, plugin.Dependency);
+        }
+
+        [Fact]
+        public void CreatePlugin_CapabilityPluginWithKeyedOnlyService_UsesKeyedConstructor()
+        {
+            var keyed = new KeyedDependency();
+            using var serviceProvider = new ServiceCollection()
+                .AddKeyedSingleton(KeyedHttpPlugin.ServiceKey, keyed)
+                .BuildServiceProvider();
+
+            var plugin = Assert.IsType<KeyedHttpPlugin>(
+                PluginServiceExtensions.CreatePlugin(serviceProvider, typeof(KeyedHttpPlugin), includedConfigFile: null, new HashSet<UrlToWatch>(), EmptySection));
+
+            Assert.Same(keyed, plugin.Dependency);
+        }
+
+        [Fact]
+        public void IsConfigurablePlugin_CapabilityPluginWithConfigSection_ReturnsTrue()
+        {
+            Assert.True(PluginServiceExtensions.IsConfigurablePlugin(typeof(SectionOnlyHttpPlugin), out _));
+            Assert.False(PluginServiceExtensions.IsConfigurablePlugin(typeof(HttpOnlyPlugin), out _));
+        }
+
+        private static readonly IConfigurationSection EmptySection = new ConfigurationBuilder().Build().GetSection("section");
+
+        [Fact]
+        public async Task ForHost_BasePluginWithExplicitIPluginMembers_CallsExplicitMembers()
+        {
+            using var plugin = new ExplicitOverBasePlugin();
+            var host = PluginCapabilities.ForHost(plugin);
+
+            await host.InitializeAsync(null!, CancellationToken.None);
+            await ((IHttpPlugin)host).BeforeRequestAsync(null!, CancellationToken.None);
+            ((IOptionsPlugin)host).OptionsLoaded(null!);
+
+            Assert.Equal(["explicit-init", "explicit-request", "explicit-options"], plugin.Calls);
+            Assert.Equal(typeof(ExplicitOverBasePlugin), PluginCapabilities.GetPluginType(host));
+        }
+
+        [Fact]
+        public void HandlesStdio_BasePluginWithoutStdioOverrides_ReturnsFalse()
+        {
+            using var plugin = new HttpBasePlugin();
+
+            Assert.False(PluginCapabilities.HandlesStdio(plugin));
+        }
+
+        [Fact]
+        public void HandlesStdio_BasePluginWithStdioOverride_ReturnsTrue()
+        {
+            using var plugin = new StdioBasePlugin();
+
+            Assert.True(PluginCapabilities.HandlesStdio(plugin));
+        }
+
+        [Fact]
         public void FindPluginType_UnknownName_ReturnsNull()
         {
             Assert.Null(PluginServiceExtensions.FindPluginType(typeof(PluginLoadingTests).Assembly, "DoesNotExistPlugin"));
@@ -111,7 +289,7 @@ namespace DevProxy.Tests
 
             Assert.Equal(0, GetService<EnabledPluginDeclarations>(services).Count);
             Assert.Empty(GetService<ISet<UrlToWatch>>(services));
-            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IPlugin));
+            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IProxyPlugin));
         }
 
         [Fact]
@@ -123,7 +301,7 @@ namespace DevProxy.Tests
 
             Assert.Equal(1, GetService<EnabledPluginDeclarations>(services).Count);
             Assert.Empty(GetService<ISet<UrlToWatch>>(services));
-            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IPlugin));
+            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IProxyPlugin));
         }
 
         [Fact]
@@ -135,7 +313,7 @@ namespace DevProxy.Tests
 
             Assert.Equal(1, GetService<EnabledPluginDeclarations>(services).Count);
             Assert.NotEmpty(GetService<ISet<UrlToWatch>>(services));
-            Assert.Contains(services, d => d.ServiceType == typeof(IPlugin));
+            Assert.Contains(services, d => d.ServiceType == typeof(IProxyPlugin));
         }
 
         [Fact]
@@ -250,7 +428,7 @@ namespace DevProxy.Tests
                   minMs: 20
                 """, fileName: "devproxyrc.yaml");
 
-            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IPlugin));
+            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IProxyPlugin));
         }
 
         [Theory]
@@ -265,7 +443,7 @@ namespace DevProxy.Tests
                 }
                 """);
 
-            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IPlugin));
+            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IProxyPlugin));
         }
 
         [Theory]
@@ -284,24 +462,28 @@ namespace DevProxy.Tests
                 }
                 """);
 
-            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IPlugin));
+            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IProxyPlugin));
         }
 
         [Theory]
-        [InlineData("{}")]
-        [InlineData("[]")]
-        [InlineData("null")]
-        [InlineData("""{ "path": "plugins.dll" }""")]
-        public void AddPlugins_PluginPathThatIsNotAString_DoesNotRegisterPlugin(string pluginPath)
+        [InlineData("{}", "The pluginPath of plugin LatencyPlugin must be a string")]
+        [InlineData("[]", "The pluginPath of plugin LatencyPlugin must be a string")]
+        [InlineData("null", "The pluginPath of plugin LatencyPlugin must be a string")]
+        [InlineData("123", "The pluginPath of plugin LatencyPlugin must be a string")]
+        [InlineData("true", "The pluginPath of plugin LatencyPlugin must be a string")]
+        [InlineData("""{ "path": "plugins.dll" }""", "Skipping invalid plugin definition plugins:0")]
+        public void AddPlugins_PluginPathThatIsNotAString_DoesNotRegisterPlugin(string pluginPath, string expectedError)
         {
+            var logger = new RecordingLogger();
             var services = AddPlugins($$"""
                 {
                   "plugins": [ { "name": "LatencyPlugin", "pluginPath": {{pluginPath}} } ],
                   "urlsToWatch": ["https://api.example.com/*"]
                 }
-                """);
+                """, logger: logger);
 
-            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IPlugin));
+            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IProxyPlugin));
+            Assert.Contains(logger.Messages, m => m.LogLevel == LogLevel.Error && m.Message.StartsWith(expectedError, StringComparison.Ordinal));
         }
 
         [Theory]
@@ -355,7 +537,7 @@ namespace DevProxy.Tests
                 }
                 """);
 
-            Assert.Contains(services, d => d.ServiceType == typeof(IPlugin));
+            Assert.Contains(services, d => d.ServiceType == typeof(IProxyPlugin));
         }
 
         [Fact]
@@ -369,7 +551,7 @@ namespace DevProxy.Tests
                 }
                 """);
 
-            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IPlugin));
+            Assert.DoesNotContain(services, d => d.ServiceType == typeof(IProxyPlugin));
         }
 
         [Fact]
@@ -384,6 +566,20 @@ namespace DevProxy.Tests
 
             Assert.All(plugins, p => Assert.Equal(1, p.InitializeCount));
             Assert.All(plugins, p => Assert.Same(provider, p.InitArgs?.ServiceProvider));
+        }
+
+        [Fact]
+        public async Task PluginInitializer_InitializesCapabilityAndExplicitIPluginPlugins()
+        {
+            var capabilityPlugin = new InitCountingHttpPlugin();
+            var explicitPlugin = new ExplicitOverBasePlugin();
+            using var provider = new ServiceCollection().AddLogging().BuildServiceProvider();
+            var initializer = new PluginInitializer([capabilityPlugin, explicitPlugin], provider, provider.GetRequiredService<ILoggerFactory>());
+
+            await initializer.InitializeAsync(CancellationToken.None);
+
+            Assert.Equal(1, capabilityPlugin.InitializeCount);
+            Assert.Equal(["explicit-init"], explicitPlugin.Calls);
         }
 
         [Fact]
@@ -455,18 +651,18 @@ namespace DevProxy.Tests
 
         // Copied without its deps.json so that, like in Dev Proxy, shared
         // assemblies resolve from the default context.
-        private static readonly string RealPluginPath = JsonSerializer.Serialize(CopyPluginAssembly());
+        private static readonly string RealPluginPath = JsonSerializer.Serialize(CopyPluginAssembly(typeof(DevProxy.Plugins.Behavior.LatencyPlugin).Assembly.Location));
+        private static readonly string TestPluginPath = JsonSerializer.Serialize(CopyPluginAssembly(typeof(PluginLoadingTests).Assembly.Location));
 
-        private static string CopyPluginAssembly()
+        private static string CopyPluginAssembly(string pluginAssembly)
         {
-            var pluginAssembly = typeof(DevProxy.Plugins.Behavior.LatencyPlugin).Assembly.Location;
             var pluginsDir = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "plugin-loading-test-plugins")).FullName;
             var pluginPath = Path.Combine(pluginsDir, Path.GetFileName(pluginAssembly));
             File.Copy(pluginAssembly, pluginPath, overwrite: true);
             return pluginPath;
         }
 
-        private static ServiceCollection AddPlugins(string config, Dictionary<string, string?>? settings = null, string fileName = "devproxyrc.json")
+        private static ServiceCollection AddPlugins(string config, Dictionary<string, string?>? settings = null, string fileName = "devproxyrc.json", RecordingLogger? logger = null)
         {
             var directory = Directory.CreateTempSubdirectory("devproxy-plugin-tests").FullName;
             try
@@ -475,7 +671,13 @@ namespace DevProxy.Tests
                 File.WriteAllText(configFile, config);
                 var configuration = new ConfigurationBuilder().AddConfigFile(configFile).AddInMemoryCollection(settings ?? []).Build();
                 var services = new ServiceCollection();
-                _ = services.AddLogging();
+                _ = services.AddLogging(builder =>
+                {
+                    if (logger is not null)
+                    {
+                        _ = builder.AddProvider(new RecordingLoggerProvider(logger));
+                    }
+                });
                 _ = services.AddPlugins(configuration, new DevProxyConfigOptions());
                 return services;
             }
@@ -492,6 +694,15 @@ namespace DevProxy.Tests
         }
 
         private const string DependencyName = "xunit.assert";
+
+        private sealed class RecordingLoggerProvider(RecordingLogger logger) : ILoggerProvider
+        {
+            public ILogger CreateLogger(string categoryName) => logger;
+
+            public void Dispose()
+            {
+            }
+        }
 
         private sealed class TempPlugin : IDisposable
         {
@@ -550,6 +761,67 @@ namespace DevProxy.Tests
 
     public sealed class LookupPlugin : LookupPluginBase;
 
+    public sealed class HttpOnlyPlugin : IHttpPlugin
+    {
+        public string Name => nameof(HttpOnlyPlugin);
+        public bool Enabled => true;
+        public Task BeforeRequestAsync(ProxyRequestArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task BeforeResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRequestLogAsync(RequestLogArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRecordingStopAsync(RecordingArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task MockRequestAsync(EventArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    public sealed class ConfigurableHttpPlugin(IConfigurationSection configSection, ISet<UrlToWatch> urlsToWatch) : IHttpPlugin
+    {
+        public IConfigurationSection ConfigSection { get; } = configSection;
+        public ISet<UrlToWatch> UrlsToWatch { get; } = urlsToWatch;
+        public string Name => nameof(ConfigurableHttpPlugin);
+        public bool Enabled => true;
+        public Task BeforeRequestAsync(ProxyRequestArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task BeforeResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRequestLogAsync(RequestLogArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRecordingStopAsync(RecordingArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task MockRequestAsync(EventArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    public sealed class SectionOnlyHttpPlugin(IConfigurationSection configSection) : IHttpPlugin
+    {
+        public IConfigurationSection ConfigSection { get; } = configSection;
+        public string Name => nameof(SectionOnlyHttpPlugin);
+        public bool Enabled => true;
+        public Task BeforeRequestAsync(ProxyRequestArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task BeforeResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRequestLogAsync(RequestLogArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRecordingStopAsync(RecordingArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task MockRequestAsync(EventArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    // Inherits public methods from BasePlugin and implements IPlugin members
+    // explicitly, which Dev Proxy called before the capability interfaces
+    public sealed class ExplicitOverBasePlugin() : BasePlugin(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, new HashSet<UrlToWatch>()), IPlugin
+    {
+        public List<string> Calls { get; } = [];
+        public override string Name => nameof(ExplicitOverBasePlugin);
+
+        Task IPlugin.BeforeRequestAsync(ProxyRequestArgs e, CancellationToken cancellationToken)
+        {
+            Calls.Add("explicit-request");
+            return Task.CompletedTask;
+        }
+
+        void IPlugin.OptionsLoaded(OptionsLoadedArgs e) => Calls.Add("explicit-options");
+
+        Task IPlugin.InitializeAsync(InitArgs e, CancellationToken cancellationToken)
+        {
+            Calls.Add("explicit-init");
+            return Task.CompletedTask;
+        }
+    }
+
     public sealed class InitCountingPlugin : BasePlugin
     {
         public InitCountingPlugin() : base(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, new HashSet<UrlToWatch>()) { }
@@ -564,6 +836,102 @@ namespace DevProxy.Tests
             InitArgs = e;
             return Task.CompletedTask;
         }
+    }
+
+    public sealed class RootConfigurationHttpPlugin(IConfiguration configuration) : IHttpPlugin
+    {
+        public IConfiguration Configuration { get; } = configuration;
+        public string Name => nameof(RootConfigurationHttpPlugin);
+        public bool Enabled => true;
+        public Task BeforeRequestAsync(ProxyRequestArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task BeforeResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRequestLogAsync(RequestLogArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRecordingStopAsync(RecordingArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task MockRequestAsync(EventArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    public sealed class RootAndSectionHttpPlugin(IConfiguration root, IConfigurationSection section) : HttpPluginBase
+    {
+        public IConfiguration Root { get; } = root;
+        public IConfigurationSection Section { get; } = section;
+    }
+
+    public sealed class FallbackHttpPlugin : HttpPluginBase
+    {
+        public IConfigurationSection? Section { get; }
+
+        public FallbackHttpPlugin()
+        {
+        }
+
+        public FallbackHttpPlugin(IConfigurationSection section, string name)
+        {
+            Section = section;
+            ArgumentNullException.ThrowIfNull(name);
+        }
+    }
+
+    public sealed class InitCountingHttpPlugin : HttpPluginBase, IProxyPlugin
+    {
+        public int InitializeCount { get; private set; }
+
+        public Task InitializeAsync(InitArgs e, CancellationToken cancellationToken)
+        {
+            InitializeCount++;
+            return Task.CompletedTask;
+        }
+    }
+
+    public sealed class KeyedDependency;
+
+    public sealed class KeyedHttpPlugin : HttpPluginBase
+    {
+        public const string ServiceKey = "keyed";
+
+        public KeyedDependency? Dependency { get; }
+
+        public KeyedHttpPlugin()
+        {
+        }
+
+        public KeyedHttpPlugin([FromKeyedServices(ServiceKey)] KeyedDependency dependency)
+        {
+            Dependency = dependency;
+        }
+    }
+
+    public abstract class HttpPluginBase : IHttpPlugin
+    {
+        public string Name => GetType().Name;
+        public bool Enabled => true;
+        public Task BeforeRequestAsync(ProxyRequestArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task BeforeResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterResponseAsync(ProxyResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRequestLogAsync(RequestLogArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AfterRecordingStopAsync(RecordingArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task MockRequestAsync(EventArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    public sealed class OverloadedLegacyPlugin : LookupPluginBase
+    {
+        public bool HasUrlsToWatch { get; }
+
+        public OverloadedLegacyPlugin(ISet<UrlToWatch> urlsToWatch) => HasUrlsToWatch = urlsToWatch is not null;
+
+        public OverloadedLegacyPlugin(IConfigurationSection configSection) => ArgumentNullException.ThrowIfNull(configSection);
+    }
+
+    public sealed class HttpBasePlugin() : BasePlugin(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, new HashSet<UrlToWatch>())
+    {
+        public override string Name => nameof(HttpBasePlugin);
+        public override Task BeforeRequestAsync(ProxyRequestArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    public sealed class StdioBasePlugin() : BasePlugin(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, new HashSet<UrlToWatch>())
+    {
+        public override string Name => nameof(StdioBasePlugin);
+        public override Task AfterStdoutAsync(StdioResponseArgs e, CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     public static class Outer

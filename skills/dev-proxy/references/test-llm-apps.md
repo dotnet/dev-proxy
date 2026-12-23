@@ -154,7 +154,7 @@ Use `LanguageModelRateLimitingPlugin` to test token quota handling.
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/languagemodelratelimitingplugin.customresponsefile.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/languagemodelratelimitingplugin.customresponsefile.schema.json",
   "statusCode": 429,
   "headers": [
     { "name": "retry-after", "value": "@dynamic" },
@@ -225,7 +225,7 @@ Use `OpenAITelemetryPlugin` to send usage telemetry to OpenTelemetry-compatible 
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/openaitelemetryplugin.pricesfile.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/openaitelemetryplugin.pricesfile.schema.json",
   "prices": {
     "gpt-4": { "input": 0.03, "output": 0.06 },
     "gpt-4-turbo": { "input": 0.01, "output": 0.03 },

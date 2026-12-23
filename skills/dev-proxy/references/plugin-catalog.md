@@ -265,7 +265,7 @@ Generates a self-contained `mocks-<timestamp>/` folder in the current directory 
 **Record then replay:**
 
 1. Add `MockGeneratorPlugin` (and optionally `OpenApiSpecGeneratorPlugin`) to your config, start Dev Proxy, press `r` to record, exercise the API, press `s` to stop.
-2. Review the generated folder, then replay it offline with `devproxy --config-file mocks-<timestamp>/devproxyrc.json`.
+2. Review the generated folder, then replay it offline with `devproxy run -c mocks-<timestamp>/devproxyrc.json -- <command>`, or with `devproxy --config-file mocks-<timestamp>/devproxyrc.json --as-system-proxy false --install-cert false --port 0 --api-port 0`.
 
 - The replay config watches the same `urlsToWatch` as the recording (in order, including `!` exclusions, with sensitive query parameter values redacted to `*`). A redacted exclusion that would also match recorded requests is dropped with a warning, so those requests stay mocked. Requests to watched URLs that weren't recorded return `502` instead of reaching the live API. Requests to URLs that the recording didn't watch, or excluded, pass through.
 - Mocks use the URL the client requested (the rewritten URL if RewritePlugin sets `matchOriginalUrl` to `false`), so a recording made while RewritePlugin routes requests to an emulator or another host replays without RewritePlugin.

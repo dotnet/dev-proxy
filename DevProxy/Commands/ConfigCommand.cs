@@ -1604,7 +1604,7 @@ sealed partial class ConfigCommand : Command
                 var assembly = pluginLoadContext.LoadFromAssemblyName(
                     new AssemblyName(Path.GetFileNameWithoutExtension(resolvedPluginPath)));
                 var pluginType = assembly.GetTypes()
-                    .FirstOrDefault(t => t.Name == name && typeof(IPlugin).IsAssignableFrom(t));
+                    .FirstOrDefault(t => t.Name == name && typeof(IProxyPlugin).IsAssignableFrom(t));
                 enabledPlugins[lintIndex] = enabledPlugins[lintIndex] with { Type = pluginType };
                 if (pluginType is not null)
                 {

@@ -32,13 +32,13 @@ Randomly fails requests with errors from a configured file. Works with any API.
 | `rate` | `50` | Percentage of requests that fail (0-100) |
 | `retryAfterInSeconds` | `5` | Value for Retry-After header |
 
-CLI: `devproxy --failure-rate 80` overrides `rate`.
+CLI: `devproxy --failure-rate 80 --as-system-proxy false --install-cert false --port 0 --api-port 0` overrides `rate`.
 
 #### Error File Format
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/genericrandomerrorplugin.errorsfile.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/genericrandomerrorplugin.errorsfile.schema.json",
   "errors": [
     {
       "statusCode": 429,
@@ -67,7 +67,7 @@ When `addDynamicRetryAfter: true`, Dev Proxy auto-calculates the Retry-After val
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/genericrandomerrorplugin.errorsfile.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/genericrandomerrorplugin.errorsfile.schema.json",
   "errors": [
     { "statusCode": 400, "body": { "error": { "code": "BadRequest", "message": "The request was malformed or contains invalid parameters." } } },
     { "statusCode": 401, "body": { "error": { "code": "Unauthorized", "message": "Authentication required." } } },
@@ -86,7 +86,7 @@ When `addDynamicRetryAfter: true`, Dev Proxy auto-calculates the Retry-After val
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.0.0/genericrandomerrorplugin.errorsfile.schema.json",
+  "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/genericrandomerrorplugin.errorsfile.schema.json",
   "errors": [
     { "statusCode": 429, "headers": [{ "name": "Retry-After", "value": "@dynamic" }, { "name": "Content-Type", "value": "application/json" }], "body": { "error": { "message": "Rate limit reached for default-gpt-4 in organization org-xxx on tokens per min.", "type": "tokens", "param": null, "code": "rate_limit_exceeded" } }, "addDynamicRetryAfter": true },
     { "statusCode": 429, "body": { "error": { "message": "The engine is currently overloaded, please try again later.", "type": "server_error", "param": null, "code": null } } },
@@ -274,7 +274,7 @@ Adds random delay to responses. Works with both HTTP and STDIO.
 ## Failure Rate Tuning
 
 - Config: `"rate": 80` in the plugin's `config` or root level
-- CLI: `devproxy --failure-rate 80`
+- CLI: `devproxy --failure-rate 80 --as-system-proxy false --install-cert false --port 0 --api-port 0`
 - `0` = all requests pass through
 - `100` = all targeted requests fail
 - Config hot-reloads — change the rate without restarting
@@ -284,7 +284,7 @@ Adds random delay to responses. Works with both HTTP and STDIO.
 Load built-in presets instead of creating configs from scratch:
 
 ```bash
-devproxy --config-file "~appFolder/config/microsoft-graph-rate-limiting.json"
+devproxy --config-file "~appFolder/config/microsoft-graph-rate-limiting.json" --as-system-proxy false --install-cert false --port 0 --api-port 0
 devproxy config get openai-throttling
 ```
 
@@ -336,7 +336,7 @@ Pass the emulator URL in an environment variable so the rewrite rule doesn't har
 }
 ```
 
-Start Dev Proxy with the variable set, e.g. `GITHUB_EMULATOR_URL=http://127.0.0.1:4010 devproxy --config-file .devproxy/devproxyrc.json`. `RateLimitingPlugin` replaces the emulator's own rate-limit headers that have the same names. `warningThresholdPercent: 0` adds the headers to every response instead of only near the limit.
+Start Dev Proxy with the variable set, e.g. `GITHUB_EMULATOR_URL=http://127.0.0.1:4010 devproxy --config-file .devproxy/devproxyrc.json --as-system-proxy false --install-cert false --port 0 --api-port 0`. `RateLimitingPlugin` replaces the emulator's own rate-limit headers that have the same names. `warningThresholdPercent: 0` adds the headers to every response instead of only near the limit.
 
 If the app can call the emulator URL directly, skip `RewritePlugin` and put the emulator URL in `urlsToWatch`. Make sure the HTTP client doesn't bypass the proxy for `localhost`.
 

@@ -22,7 +22,7 @@ internal sealed class PluginReloadIdentity
 
 internal sealed class RetryAfterReloadState
 {
-    internal const string ThrottledRequestsKey = "ThrottledRequests";
+    internal static readonly string ThrottledRequestsKey = ThrottlingRegistry.GlobalDataKey;
 
     internal List<RetryAfterPeriod> Periods { get; } = [];
     // A delayed response may still announce a throttler removed after its reset.

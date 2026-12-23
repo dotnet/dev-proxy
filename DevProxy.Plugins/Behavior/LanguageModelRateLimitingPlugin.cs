@@ -39,7 +39,8 @@ public sealed class LanguageModelRateLimitingPlugin(
     ILogger<LanguageModelRateLimitingPlugin> logger,
     ISet<UrlToWatch> urlsToWatch,
     IProxyConfiguration proxyConfiguration,
-    IConfigurationSection pluginConfigurationSection) :
+    IConfigurationSection pluginConfigurationSection,
+    IThrottlingRegistry? throttlingRegistry = null) :
     BasePlugin<LanguageModelRateLimitConfiguration>(
         httpClient,
         logger,
@@ -59,6 +60,9 @@ public sealed class LanguageModelRateLimitingPlugin(
     private LanguageModelRateLimitingCustomResponseLoader? _loader;
 
     public override string Name => nameof(LanguageModelRateLimitingPlugin);
+
+    private IThrottlingRegistry GetThrottlingRegistry(ProxyEventArgsBase e) =>
+        throttlingRegistry ?? new ThrottlingRegistry(e.GlobalData);
 
     public override async Task InitializeAsync(InitArgs e, CancellationToken cancellationToken)
     {
@@ -115,7 +119,7 @@ public sealed class LanguageModelRateLimitingPlugin(
 
             if (Configuration.WhenLimitExceeded == TokenLimitResponseWhenExceeded.Throttle)
             {
-                RegisterThrottler(e.GlobalData, request, window.ResetTime);
+                RegisterThrottler(GetThrottlingRegistry(e), request, window.ResetTime);
                 ThrottleResponse(e, openAiRequest?.Model, window);
                 state.HasBeenSet = true;
             }
@@ -140,7 +144,7 @@ public sealed class LanguageModelRateLimitingPlugin(
                     var responseCode = (HttpStatusCode)(Configuration.CustomResponse.StatusCode ?? 200);
                     if (responseCode == HttpStatusCode.TooManyRequests)
                     {
-                        RegisterThrottler(e.GlobalData, request, window.ResetTime);
+                        RegisterThrottler(GetThrottlingRegistry(e), request, window.ResetTime);
                     }
 
                     string body = Configuration.CustomResponse.Body is not null ?
@@ -276,15 +280,15 @@ public sealed class LanguageModelRateLimitingPlugin(
     }
 
     private static bool MatchesThrottleKey(IHttpRequest request, string throttlingKey) =>
-        BuildThrottleKey(request) == throttlingKey;
+        ThrottleKeys.ForHost(request) == throttlingKey;
 
-    private void RegisterThrottler(Dictionary<string, object> globalData, IHttpRequest request, DateTime resetTime) =>
-        RetryAfterPlugin.RegisterThrottler(globalData, this, RetryAfterPlugin.CreateRateLimitThrottler(
-            BuildThrottleKey(request), resetTime, Configuration.HeaderRetryAfter, ShouldThrottle, MatchesThrottleKey));
+    private void RegisterThrottler(IThrottlingRegistry throttlingRegistry, IHttpRequest request, DateTime resetTime) =>
+        RetryAfterPlugin.RegisterThrottler(throttlingRegistry, this, RetryAfterPlugin.CreateRateLimitThrottler(
+            ThrottleKeys.ForHost(request), resetTime, Configuration.HeaderRetryAfter, ShouldThrottle, MatchesThrottleKey));
 
     private ThrottlingInfo ShouldThrottle(IHttpRequest request, string throttlingKey)
     {
-        var throttleKeyForRequest = BuildThrottleKey(request);
+        var throttleKeyForRequest = ThrottleKeys.ForHost(request);
         DateTime resetTime;
         lock (_tokenWindowLock)
         {
@@ -329,8 +333,6 @@ public sealed class LanguageModelRateLimitingPlugin(
 
         e.ProxySession.Respond(body, HttpStatusCode.TooManyRequests, [.. headers.Select(h => new HttpHeader(h.Name, h.Value))]);
     }
-
-    private static string BuildThrottleKey(IHttpRequest r) => new Uri(r.OriginalUrl).Host;
 
     private readonly record struct TokenWindowSnapshot(
         DateTime ResetTime,

@@ -67,6 +67,7 @@ Update `schemas/v<old>/` to `schemas/v<new>/` in:
 - `DevProxy.Plugins/Generation/MockGeneratorPlugin.cs` - schema base URL for generated mock files
 - `tests/clients/devproxy/devproxyrc.json` - `$schema` URLs
 - `tests/clients/devproxy/mocks.json` - `$schema` URL
+- `skills/*/SKILL.md` and `skills/*/references/*.md` - `$schema` URLs in agent skill examples (`AgentSkillTests` fails when they don't match `<Version>`)
 - `DevProxy.Abstractions.Tests/Utils/ProxyUtilsSchemaValidationTests.cs` - `CurrentVersion` and schema URLs in test data
 
 **Category C: Installer Files** (format: `X.Y.Z` or `X.Y.Z-beta.N`)

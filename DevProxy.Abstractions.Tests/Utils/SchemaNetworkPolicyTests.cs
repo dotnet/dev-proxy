@@ -20,13 +20,13 @@ public sealed class SchemaNetworkPolicyTests
         try
         {
             SchemaNetworkPolicy.TrustedDomains = ["https://contoso.com/Schemas/"];
-            var key = Plugins.SchemaValidationCache.CreateKey(file, "https://contoso.com/Schemas/plugin.schema.json");
-            var version = Plugins.SchemaValidationCache.GetFileVersion(file);
-            Plugins.SchemaValidationCache.SetResult(key, version, isValid: true);
+            var key = DevProxy.Abstractions.Plugins.SchemaValidationCache.CreateKey(file, "https://contoso.com/Schemas/plugin.schema.json");
+            var version = DevProxy.Abstractions.Plugins.SchemaValidationCache.GetFileVersion(file);
+            DevProxy.Abstractions.Plugins.SchemaValidationCache.SetResult(key, version, isValid: true);
 
             SchemaNetworkPolicy.TrustedDomains = ["https://contoso.com/schemas/"];
 
-            Assert.False(Plugins.SchemaValidationCache.HasPassed(key, version));
+            Assert.False(DevProxy.Abstractions.Plugins.SchemaValidationCache.HasPassed(key, version));
         }
         finally
         {

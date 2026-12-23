@@ -33,7 +33,7 @@ sealed class RequestLogger(IServiceProvider serviceProvider, IProxyState proxySt
             var joinableTaskFactory = new JoinableTaskFactory(joinableTaskContext);
 
             // Lazily resolve plugins to avoid circular dependency
-            var plugins = _serviceProvider.GetRequiredService<IEnumerable<IPlugin>>();
+            var plugins = _serviceProvider.GetRequiredService<IEnumerable<IHttpPlugin>>();
 
             foreach (var plugin in plugins.Where(p => p.Enabled))
             {

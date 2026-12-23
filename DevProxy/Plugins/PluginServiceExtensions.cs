@@ -193,8 +193,9 @@ static class PluginServiceExtensions
                 }
 
                 // a null, object or array pluginPath binds as missing, which would load
-                // the built-in plugins instead, so check the value in the file
-                if (pluginSectionPath is not null && string.IsNullOrEmpty(pluginRef.PluginPath) &&
+                // the built-in plugins instead, and a number or boolean binds as a path,
+                // so check the value in the file, like config validate does
+                if (pluginSectionPath is not null &&
                     PluginReference.SectionExists(sourceConfiguration, ConfigurationPath.Combine(pluginSectionPath, "pluginPath")))
                 {
                     if (!rawConfigLoaded)
@@ -287,10 +288,18 @@ static class PluginServiceExtensions
         _ = services.AddSingleton<ISet<UrlToWatch>>(GetGloballyWatchedUrls(pluginSources));
         _ = services.AddSingleton<PluginInitializer>();
 
-        // Register IStdioPlugin instances - plugins that implement IStdioPlugin can participate
-        // in both HTTP proxy and stdio proxy scenarios
+        // Expose each capability as a list of the plugins that have it, in
+        // configuration order
+        _ = services.AddSingleton<IEnumerable<IPlugin>>(sp =>
+            sp.GetServices<IProxyPlugin>().OfType<IPlugin>().ToList());
+        _ = services.AddSingleton<IEnumerable<IHttpPlugin>>(sp =>
+            sp.GetServices<IProxyPlugin>().Select(PluginCapabilities.ForHost).OfType<IHttpPlugin>().ToList());
+        _ = services.AddSingleton<IEnumerable<IOptionsPlugin>>(sp =>
+            sp.GetServices<IProxyPlugin>().Select(PluginCapabilities.ForHost).OfType<IOptionsPlugin>().ToList());
+        _ = services.AddSingleton<IEnumerable<ICommandsPlugin>>(sp =>
+            sp.GetServices<IProxyPlugin>().Select(PluginCapabilities.ForHost).OfType<ICommandsPlugin>().ToList());
         _ = services.AddSingleton<IEnumerable<IStdioPlugin>>(sp =>
-            sp.GetServices<IPlugin>().OfType<IStdioPlugin>().ToList());
+            sp.GetServices<IProxyPlugin>().OfType<IStdioPlugin>().Where(PluginCapabilities.HandlesStdio).ToList());
 
         return services;
     }
@@ -348,42 +357,30 @@ static class PluginServiceExtensions
             return;
         }
 
-        var isConfigurable = IsConfigurablePlugin(pluginType, out var configType);
-        // the section the plugin binds, which is its inline config or its configSection
         var registration = reloadState.AddPlugin(pluginType,
             includedConfigFile,
             string.IsNullOrEmpty(configPath) ? null : configuration.GetSection(configPath),
             urlsToWatch);
 
-        if (!isConfigurable || configType is null)
-        {
-            _ = services.AddSingleton(typeof(IPlugin), sp =>
-            {
-                var plugin = (IPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, GetPluginArguments(sp, pluginType, includedConfigFile, urlsToWatch)) ??
-                    throw new InvalidOperationException($"Failed to create instance of plugin type {pluginType}");
-                PluginReloadIdentity.Instances.Add(plugin, registration.Identity);
-                AssignReportKey(plugin, reportKey);
-                return plugin;
-            });
-            logger.LogDebug("Registered plugin {PluginName}.", pluginRef.Name);
-            return;
-        }
-
-        // if no section specified, use guid to create an empty section
+        // Passed to plugins whose constructor accepts it: the plugin's inline
+        // config or its configSection. If there's none, use a guid to create
+        // an empty section.
         var configSection = configuration.GetSection(string.IsNullOrEmpty(configPath) ? Guid.NewGuid().ToString() : configPath);
 
-        _ = services.AddSingleton(typeof(IPlugin), sp =>
+        _ = services.AddSingleton(typeof(IProxyPlugin), sp =>
         {
-            var plugin = (IPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, GetPluginArguments(sp, pluginType, includedConfigFile, configSection, urlsToWatch)) ??
-                throw new InvalidOperationException($"Failed to create instance of plugin type {pluginType}");
-            PluginReloadIdentity.Instances.Add(plugin, registration.Identity);
+            var plugin = CreatePlugin(sp, pluginType, includedConfigFile, urlsToWatch, configSection);
+            if (plugin is IPlugin legacyPlugin)
+            {
+                PluginReloadIdentity.Instances.Add(legacyPlugin, registration.Identity);
+            }
             AssignReportKey(plugin, reportKey);
             return plugin;
         });
         logger.LogDebug("Registered plugin {PluginName}.", pluginRef.Name);
     }
 
-    private static void AssignReportKey(IPlugin plugin, string? reportKey)
+    private static void AssignReportKey(IProxyPlugin plugin, string? reportKey)
     {
         if (reportKey is not null && plugin is IReportKeyAssignable reportingPlugin)
         {
@@ -430,17 +427,70 @@ static class PluginServiceExtensions
         !string.IsNullOrWhiteSpace(configSection) &&
         configSection.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.');
 
-    // Plugins from an included config file resolve relative paths and validate
-    // their settings against the included config file rather than the root one.
-    private static object[] GetPluginArguments(IServiceProvider serviceProvider, Type pluginType, string? includedConfigFile, params object[] arguments)
+    internal static IProxyPlugin CreatePlugin(
+        IServiceProvider serviceProvider,
+        Type pluginType,
+        string? includedConfigFile,
+        ISet<UrlToWatch> urlsToWatch,
+        IConfigurationSection configSection)
     {
-        if (includedConfigFile is null ||
-            !pluginType.GetConstructors().Any(c => c.GetParameters().Any(p => p.ParameterType == typeof(IProxyConfiguration))))
+        // Plugins from an included config file resolve relative paths and validate
+        // their settings against the included config file rather than the root one.
+        IProxyConfiguration? includedProxyConfiguration(IEnumerable<ParameterInfo> parameters) =>
+            includedConfigFile is not null && parameters.Any(p => p.ParameterType == typeof(IProxyConfiguration))
+                ? new IncludedProxyConfiguration(serviceProvider.GetRequiredService<IProxyConfiguration>(), includedConfigFile)
+                : null;
+
+        if (typeof(IPlugin).IsAssignableFrom(pluginType))
         {
-            return arguments;
+            // Pass the same arguments as before the capability interfaces,
+            // so that existing plugins resolve the same constructor
+            List<object> arguments = IsConfigurablePlugin(pluginType, out _) ? [configSection, urlsToWatch] : [urlsToWatch];
+            if (includedProxyConfiguration(pluginType.GetConstructors().SelectMany(c => c.GetParameters())) is { } proxyConfiguration)
+            {
+                arguments.Add(proxyConfiguration);
+            }
+            return (IProxyPlugin)ActivatorUtilities.CreateInstance(serviceProvider, pluginType, [.. arguments]);
         }
 
-        return [.. arguments, new IncludedProxyConfiguration(serviceProvider.GetRequiredService<IProxyConfiguration>(), includedConfigFile)];
+        // Bind each constructor parameter by its exact type, so that, for
+        // example, an IConfiguration parameter gets the root configuration
+        // from DI rather than the plugin's section
+        var isService = serviceProvider.GetService<IServiceProviderIsService>();
+        static object? serviceKey(ParameterInfo p) => p.GetCustomAttribute<FromKeyedServicesAttribute>()?.Key;
+        bool isResolvableService(ParameterInfo p) => serviceKey(p) is { } key
+            ? isService is IServiceProviderIsKeyedService isKeyedService
+                ? isKeyedService.IsKeyedService(p.ParameterType, key)
+                : getService(p) is not null
+            : isService?.IsService(p.ParameterType) ?? getService(p) is not null;
+        object? getService(ParameterInfo p) => serviceKey(p) is { } key
+            ? (serviceProvider as IKeyedServiceProvider)?.GetKeyedService(p.ParameterType, key)
+            : serviceProvider.GetService(p.ParameterType);
+        object getRequiredService(ParameterInfo p) => serviceKey(p) is { } key
+            ? serviceProvider.GetRequiredKeyedService(p.ParameterType, key)
+            : serviceProvider.GetRequiredService(p.ParameterType);
+        bool canResolve(ParameterInfo p) =>
+            p.ParameterType == typeof(IConfigurationSection) ||
+            p.ParameterType == typeof(ISet<UrlToWatch>) ||
+            p.HasDefaultValue ||
+            isResolvableService(p);
+        var constructors = pluginType.GetConstructors();
+        var constructor = constructors.FirstOrDefault(c => c.IsDefined(typeof(ActivatorUtilitiesConstructorAttribute), inherit: false)) ??
+            constructors
+                .Where(c => c.GetParameters().All(canResolve))
+                .MaxBy(c => c.GetParameters().Length) ??
+            throw new InvalidOperationException($"No constructor of plugin type {pluginType} can be resolved.");
+
+        var parameters = constructor.GetParameters();
+        var includedConfiguration = includedProxyConfiguration(parameters);
+        var values = parameters.Select(p =>
+            p.ParameterType == typeof(IConfigurationSection) ? configSection :
+            p.ParameterType == typeof(ISet<UrlToWatch>) ? urlsToWatch :
+            p.ParameterType == typeof(IProxyConfiguration) && includedConfiguration is not null ? includedConfiguration :
+            getService(p) ??
+                (p.HasDefaultValue ? p.DefaultValue : getRequiredService(p)));
+
+        return (IProxyPlugin)constructor.Invoke(BindingFlags.DoNotWrapExceptions, binder: null, [.. values], culture: null);
     }
 
     internal static PluginLoadContext GetPluginLoadContext(string pluginLocation)
@@ -468,7 +518,7 @@ static class PluginServiceExtensions
         foreach (var fullName in GetTypeFullNames(assembly, typeName))
         {
             var type = assembly.GetType(fullName, throwOnError: false);
-            if (type is not null && typeof(IPlugin).IsAssignableFrom(type))
+            if (type is not null && typeof(IProxyPlugin).IsAssignableFrom(type))
             {
                 return type;
             }
@@ -555,7 +605,10 @@ static class PluginServiceExtensions
             baseType = baseType.BaseType;
         }
 
-        return false;
+        // Capability plugins that aren't IPlugin<TConfiguration> get their
+        // configuration section when their constructor accepts it
+        return !typeof(IPlugin).IsAssignableFrom(pluginType) &&
+            pluginType.GetConstructors().Any(c => c.GetParameters().Any(p => p.ParameterType == typeof(IConfigurationSection)));
     }
 
     private static UrlToWatch ConvertToRegex(string stringMatcher)

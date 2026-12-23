@@ -26,7 +26,7 @@ Key points:
 ## Plugin Development
 
 To create a new plugin:
-1. Implement the `IPlugin` interface (`DevProxy.Abstractions/Plugins/IPlugin.cs`) either directly or by inheriting from `BasePlugin` / `BaseReportingPlugin`. Optionally implement `IStdioPlugin` for stdio-based communication.
+1. Inherit from `BasePlugin` / `BaseReportingPlugin`, or implement `IProxyPlugin` and only the capability interfaces the plugin uses (`IHttpPlugin`, `IStdioPlugin`, `IOptionsPlugin`, `ICommandsPlugin` in `DevProxy.Abstractions/Plugins/IProxyPlugin.cs`). `IPlugin` combines them and is kept for compatibility. To share data with other plugins, inject `IThrottlingRegistry` (with `ThrottleKeys`) and `IReportStore` instead of using `GlobalData` keys.
 2. Implement it as a **public class** in a class library project.
 3. Implement the required interface members and override any relevant base class methods/events for your use case.
 4. If the plugin has a configuration class, add `schemas/v<current version>/<lowercased plugin name>.schema.json` matching it (properties, types, defaults). `PluginSchemaConsistencyTests` in `DevProxy.Tests` fails on mismatches.
@@ -85,7 +85,7 @@ If an essential scenario cannot run safely, report **BLOCKED**, not **PASS**. Do
 
 - **Main entry point:** `DevProxy/Program.cs` — sets up web host, configuration, logging, plugins, and starts proxy engine
 - **Proxy Engine:** `DevProxy/Proxy/ProxyEngine.cs` — network interception, request/response handling, plugin invocation
-- **Plugins:** Implement `IPlugin` interface (`DevProxy.Abstractions/Plugins/IPlugin.cs`). Base classes: `BasePlugin`, `BaseReportingPlugin` in `DevProxy.Abstractions/Plugins/`
+- **Plugins:** Implement `IProxyPlugin` and capability interfaces (`DevProxy.Abstractions/Plugins/IProxyPlugin.cs`), or `IPlugin`, which combines them. Base classes: `BasePlugin`, `BaseReportingPlugin` in `DevProxy.Abstractions/Plugins/`
 - **CLI Commands:** `DevProxy/Commands/` — built with System.CommandLine, registered via `DevProxyCommand.cs`
 - **Configuration:** `DevProxy/config/devproxyrc.json` and other JSON files in `config/`
 - **macOS scripts:** `trust-cert.sh`, `remove-cert.sh`, `toggle-proxy.sh` in `DevProxy/`

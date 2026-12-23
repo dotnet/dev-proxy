@@ -38,7 +38,8 @@ public sealed class GraphRandomErrorPlugin(
     ILogger<GraphRandomErrorPlugin> logger,
     ISet<UrlToWatch> urlsToWatch,
     IProxyConfiguration proxyConfiguration,
-    IConfigurationSection pluginConfigurationSection) :
+    IConfigurationSection pluginConfigurationSection,
+    IThrottlingRegistry? throttlingRegistry = null) :
     BasePlugin<GraphRandomErrorConfiguration>(
         httpClient,
         logger,
@@ -103,6 +104,9 @@ public sealed class GraphRandomErrorPlugin(
     private readonly Random _random = new();
 
     public override string Name => nameof(GraphRandomErrorPlugin);
+
+    private IThrottlingRegistry GetThrottlingRegistry(ProxyEventArgsBase e) =>
+        throttlingRegistry ?? new ThrottlingRegistry(e.GlobalData);
 
     public override Option[] GetOptions()
     {
@@ -279,8 +283,8 @@ public sealed class GraphRandomErrorPlugin(
                 {
                     var retryAfterInSeconds = Configuration.RetryAfterInSeconds;
                     var requestUrl = ProxyUtils.GetAbsoluteRequestUrlFromBatch(e.ProxySession.Request.RequestUri, request.Url);
-                    RetryAfterPlugin.RegisterThrottler(e.GlobalData, this,
-                        CreateThrottler(GraphUtils.BuildThrottleKey(requestUrl), retryAfterInSeconds));
+                    RetryAfterPlugin.RegisterThrottler(GetThrottlingRegistry(e), this,
+                        CreateThrottler(ThrottleKeys.ForGraphWorkload(requestUrl), retryAfterInSeconds));
                     response.Headers = new() { { "Retry-After", retryAfterInSeconds.ToString(CultureInfo.InvariantCulture) } };
                 }
 
@@ -296,7 +300,7 @@ public sealed class GraphRandomErrorPlugin(
 
     private static ThrottlerInfo CreateThrottler(string key, int retryAfterInSeconds) => new(
         key,
-        (request, throttleKey) => new(GraphUtils.BuildThrottleKey(request) == throttleKey ? retryAfterInSeconds : 0, "Retry-After"),
+        (request, throttleKey) => new(ThrottleKeys.ForGraphWorkload(request) == throttleKey ? retryAfterInSeconds : 0, "Retry-After"),
         DateTime.Now.AddSeconds(retryAfterInSeconds));
 
     private void UpdateProxyResponse(ProxyRequestArgs e, HttpStatusCode errorStatus)
@@ -310,8 +314,8 @@ public sealed class GraphRandomErrorPlugin(
         if (errorStatus == HttpStatusCode.TooManyRequests)
         {
             var retryAfterInSeconds = Configuration.RetryAfterInSeconds;
-            RetryAfterPlugin.RegisterThrottler(e.GlobalData, this,
-                CreateThrottler(GraphUtils.BuildThrottleKey(request), retryAfterInSeconds));
+            RetryAfterPlugin.RegisterThrottler(GetThrottlingRegistry(e), this,
+                CreateThrottler(ThrottleKeys.ForGraphWorkload(request), retryAfterInSeconds));
             headers.Add(new("Retry-After", retryAfterInSeconds.ToString(CultureInfo.InvariantCulture)));
         }
 

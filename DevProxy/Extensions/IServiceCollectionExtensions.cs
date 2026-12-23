@@ -62,7 +62,7 @@ static class IServiceCollectionExtensions
         _ = services.AddKestrelCertificateAuthority();
         _ = services.AddHostedService(sp => new KestrelProxyEngine(
             sp.GetRequiredService<CertificateAuthority>(),
-            sp.GetServices<IPlugin>(),
+            sp.GetRequiredService<IEnumerable<IHttpPlugin>>(),
             sp.GetRequiredService<ISet<UrlToWatch>>(),
             sp.GetRequiredService<IProxyConfiguration>(),
             sp.GetRequiredService<IProxyState>().GlobalData,
@@ -127,6 +127,8 @@ static class IServiceCollectionExtensions
             })
             .AddSingleton<IProxyStateController, ProxyStateController>()
             .AddSingleton<IProxyState, ProxyState>()
+            .AddSingleton<IThrottlingRegistry>(sp => new ThrottlingRegistry(sp.GetRequiredService<IProxyState>().GlobalData))
+            .AddSingleton<IReportStore>(sp => new ReportStore(sp.GetRequiredService<IProxyState>().GlobalData))
             .AddSingleton<ISystemConsole, SystemConsole>()
             .AddHostedService<ConfigFileWatcher>()
             // Share the hosted instance so the command can release its startup-output gate.

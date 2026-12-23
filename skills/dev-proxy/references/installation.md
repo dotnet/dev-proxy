@@ -113,6 +113,8 @@ npm i -D @devproxy/cli@4.2.0
 
 The first time Dev Proxy starts, it requires certificate trust and (on some platforms) firewall access. These steps only need to be done once.
 
+These steps change machine-wide settings. As an agent, don't do them unless the user asks: to test a command, use `devproxy run`, which trusts the certificate only for that command (see [Can't Reach the API?](../SKILL.md#cant-reach-the-api)).
+
 ### macOS
 
 1. Run `devproxy` and press Enter.

@@ -211,7 +211,7 @@ sealed class PluginCommand : Command
     {
         // like the runtime loader, fail if any type can't be loaded
         return [.. assembly.GetTypes()
-            .Where(t => t.IsClass && t.IsVisible && !t.IsAbstract && !t.ContainsGenericParameters && typeof(IPlugin).IsAssignableFrom(t))
+            .Where(t => t.IsClass && t.IsVisible && !t.IsAbstract && !t.ContainsGenericParameters && typeof(IProxyPlugin).IsAssignableFrom(t))
             .OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
             .Select(t => new PluginInfo
             {
