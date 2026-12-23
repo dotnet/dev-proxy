@@ -5,13 +5,14 @@ Env: SMOKE_PROXY_URL, SMOKE_TARGET_URL, SSL_CERT_FILE, SMOKE_SSE_MIN_SPAN_MS
 Prints one "RESULT<TAB>scenario<TAB>PASS|FAIL|SKIP<TAB>detail" line per scenario.
 """
 
+import asyncio
 import hashlib
 import os
 import ssl
 import time
 
 import httpx
-from websockets.sync.client import connect
+from websockets.asyncio.client import connect
 
 PROXY = os.environ["SMOKE_PROXY_URL"]
 TARGET = os.environ["SMOKE_TARGET_URL"]
@@ -81,20 +82,20 @@ def sse():
     return None
 
 
-def websocket():
+async def websocket():
     url = TARGET.replace("https://", "wss://", 1) + "/ws"
     messages = ["hello-python", "x" * 70_000, bytes(range(256))]
-    with connect(url, proxy=PROXY, ssl=SSL_CONTEXT, open_timeout=30, max_size=None) as ws:
+    async with connect(url, proxy=PROXY, ssl=SSL_CONTEXT, open_timeout=30, max_size=None) as ws:
         for m in messages:
-            ws.send(m)
-        received = [ws.recv(timeout=30) for _ in messages]
-        ws.close()
+            await ws.send(m)
+        received = [await asyncio.wait_for(ws.recv(), timeout=30) for _ in messages]
+        await ws.close()
         # Only a completed close handshake counts: the relay must deliver the server's Close reply.
-        close_rcvd = ws.protocol.close_rcvd
+        close_code = ws.close_code
     if received != messages:
         return f"echo mismatch: {[f'{type(m).__name__}:{len(m)}' for m in received]}"
-    if close_rcvd is None or close_rcvd.code != 1000:
-        return f"unclean close: received={close_rcvd}"
+    if close_code != 1000:
+        return f"unclean close: code={close_code}"
     return None
 
 
@@ -102,4 +103,5 @@ run("mock", mock)
 run("passthrough", passthrough)
 run("upload", upload)
 run("sse", sse)
-run("websocket", websocket)
+# The threaded client can race with TLS 1.3 session tickets on loopback.
+run("websocket", lambda: asyncio.run(websocket()))

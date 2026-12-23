@@ -43,6 +43,8 @@ The suite doesn't touch your profile, the OS trust store or the system proxy, an
 | `sse` | Server-sent events arrive incrementally rather than buffered: 3 events sent 1 s apart must span at least 1.5 s at the client. |
 | `websocket` | Text, binary and large messages echo, followed by a clean close handshake. |
 
+The Python WebSocket scenario uses `websockets.asyncio` to avoid a [threaded-client TLS 1.3 handshake race on loopback](https://github.com/python-websockets/websockets/issues/1779). It still opens the connection through Dev Proxy and checks the same echoes and close handshake.
+
 ## Client contract
 
 Each client reads these environment variables:
