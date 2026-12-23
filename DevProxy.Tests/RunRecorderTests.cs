@@ -51,6 +51,26 @@ public sealed class RunRecorderTests
     }
 
     [Fact]
+    public void GetSummary_CountsDistinctDiagnosticsForSameHostSeparately()
+    {
+        var recorder = new RunRecorder();
+        IProxyFailureRecorder failures = recorder;
+        const string host = "api.example.test";
+        const string dns = "Could not resolve the upstream host";
+        const string refused = "The upstream host refused the connection";
+
+        Assert.True(failures.RecordProxyFailure(host, dns));
+        Assert.True(failures.RecordProxyFailure(host, refused));
+        Assert.False(failures.RecordProxyFailure(host, dns));
+
+        var summary = recorder.GetSummary();
+        Assert.Equal(2, summary.ProxyFailures.Count);
+        Assert.Equal(2, Assert.Single(summary.ProxyFailures, f => f.Diagnostic == dns).Count);
+        Assert.Equal(1, Assert.Single(summary.ProxyFailures, f => f.Diagnostic == refused).Count);
+        Assert.Equal(0, summary.AdditionalProxyFailures);
+    }
+
+    [Fact]
     public void GetSummary_SameTrafficWithAndWithoutChecks_DistinguishesPassedFromNotVerified()
     {
         var verified = new RunRecorder();
