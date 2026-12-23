@@ -519,12 +519,22 @@ public sealed class RunRecorder : IRunRecorder, IProxyFailureRecorder
     /// was lost on restart.
     /// </summary>
     public void DiscardPendingChecks()
+        => ResumeAfterReload(retainedChecks: null);
+
+    internal void ResumeAfterReload(IReadOnlySet<object>? retainedChecks)
     {
         lock (_expectationsLock)
         {
             ResolvePendingChecks();
-            _pendingChecks.Clear();
-            // The next run monitors requests again
+            var now = DateTime.UtcNow;
+            foreach (var (expectation, pending) in _pendingChecks)
+            {
+                // A deadline that elapsed while the proxy was stopped was not monitored.
+                if (retainedChecks?.Contains(expectation) != true || pending.Deadline() <= now)
+                {
+                    _ = _pendingChecks.Remove(expectation);
+                }
+            }
             _monitoringStoppedAt = null;
         }
     }

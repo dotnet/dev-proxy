@@ -103,6 +103,8 @@ static class PluginServiceExtensions
         pluginSources.Add(new(pluginReferences, configuration, null, [.. rootUrlsToWatch], [.. rootUrlsToWatch]));
 
         _ = services.AddSingleton(new EnabledPluginDeclarations(pluginSources.Sum(s => s.PluginReferences.Count(p => p.Enabled))));
+        var reloadState = new ProxyReloadState();
+        _ = services.AddSingleton(reloadState);
 
         // Plugin order is checked across config files, in the order in which
         // the plugins run, and reported with each plugin's index in its own file
@@ -166,7 +168,8 @@ static class PluginServiceExtensions
                         services,
                         logger,
                         options.IsStdioMode,
-                        reportKeys[reportKeyOffset + pluginIndex]);
+                        reportKeys[reportKeyOffset + pluginIndex],
+                        reloadState);
                     var pluginConfiguration = pluginRef.ConfigSection is null ? null : pluginSource.Configuration.GetSection(pluginRef.ConfigSection);
                     enabledPlugins.Add(new(pluginIndex, pluginRef.Name, FindPluginType(assembly, pluginRef.Name), pluginConfiguration, pluginSource.ConfigFile));
                 }
@@ -229,7 +232,8 @@ static class PluginServiceExtensions
         IServiceCollection services,
         ILogger logger,
         bool isStdioMode,
-        string? reportKey)
+        string? reportKey,
+        ProxyReloadState reloadState)
     {
         var pluginType = FindPluginType(assembly, pluginRef.Name);
         if (pluginType is null)
@@ -255,6 +259,10 @@ static class PluginServiceExtensions
         }
 
         var isConfigurable = IsConfigurablePlugin(pluginType, out var configType);
+        var registration = reloadState.AddPlugin(pluginType,
+            includedConfigFile,
+            pluginRef.ConfigSection is { } section ? configuration.GetSection(section) : null,
+            urlsToWatch);
 
         if (!isConfigurable || configType is null)
         {
@@ -262,6 +270,7 @@ static class PluginServiceExtensions
             {
                 var plugin = (IPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, GetPluginArguments(sp, pluginType, includedConfigFile, urlsToWatch)) ??
                     throw new InvalidOperationException($"Failed to create instance of plugin type {pluginType}");
+                PluginReloadIdentity.Instances.Add(plugin, registration.Identity);
                 AssignReportKey(plugin, reportKey);
                 return plugin;
             });
@@ -276,6 +285,7 @@ static class PluginServiceExtensions
         {
             var plugin = (IPlugin)ActivatorUtilities.CreateInstance(sp, pluginType, GetPluginArguments(sp, pluginType, includedConfigFile, configSection, urlsToWatch)) ??
                 throw new InvalidOperationException($"Failed to create instance of plugin type {pluginType}");
+            PluginReloadIdentity.Instances.Add(plugin, registration.Identity);
             AssignReportKey(plugin, reportKey);
             return plugin;
         });
