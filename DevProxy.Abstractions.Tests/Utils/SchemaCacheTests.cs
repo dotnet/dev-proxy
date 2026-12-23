@@ -661,6 +661,31 @@ public sealed class SchemaCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task UsesWorkingCopyAtStartupWhenPendingUpdateReferencesSchemaThatStalls()
+    {
+        var newUri = new Uri(_schemaUri, "new.json");
+        using var handler = new Handler(_ => Ok(RequireNameSchema, "\"v1\""));
+        using var client = new HttpClient(handler);
+        var cache = CreateCache();
+        Assert.Equal(SchemaValidationStatus.Invalid, (await ValidateAsync(cache, client)).Status);
+        handler.Respond = _ => Ok($$"""{ "required": ["name"], "allOf": [{ "$ref": "{{newUri}}" }] }""", "\"v2\"");
+        _now += TimeSpan.FromDays(2);
+        // an update that a background check stores, but that isn't used yet
+        _ = await LoadAsync(cache, client, checkForUpdates: true);
+        handler.RespondAsync = async (_, cancellationToken) =>
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException();
+        };
+
+        // other trusted domains, so that the schema parsed before isn't reused, like after a restart
+        var result = await ValidateTrustingExampleComAsync(cache, client, checkForUpdates: false);
+
+        Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
+        Assert.Equal(SchemaSource.Cached, result.Origin!.Source);
+    }
+
+    [Fact]
     public async Task LoadsReferencesOfSchemaDownloadedForFirstTimeWithinTimeForLoadingSchemas()
     {
         var refUri = new Uri(_schemaUri, "ref.json");

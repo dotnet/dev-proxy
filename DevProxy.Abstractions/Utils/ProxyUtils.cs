@@ -899,11 +899,11 @@ public static class ProxyUtils
 
             var updateCheckTimeLeft = SchemaCache.UpdateCheckTimeout - updateCheckDeadline.Elapsed;
             // schemas that an update references, which might not be cached,
-            // are loaded within the time for checking for updates, so that
-            // there's time left to use the copies that worked before. Schemas
-            // downloaded for the first time have no such copies and get the
-            // time for loading schemas
-            using var updateCts = mode == SchemaCacheMode.CheckForUpdates && pendingCopies.Exists(p => p.Document.ReplacesWorkingCopy)
+            // are loaded within the time for checking for updates, including
+            // at startup, so that there's time left to use the copies that
+            // worked before. Schemas downloaded for the first time have no
+            // such copies and get the time for loading schemas
+            using var updateCts = pendingCopies.Exists(p => p.Document.ReplacesWorkingCopy)
                 ? CancellationTokenSource.CreateLinkedTokenSource(ct)
                 : null;
             updateCts?.CancelAfter(updateCheckTimeLeft > TimeSpan.Zero ? updateCheckTimeLeft : TimeSpan.Zero);
