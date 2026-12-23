@@ -10,6 +10,8 @@ using Xunit;
 
 namespace DevProxy.Abstractions.Tests.Utils;
 
+// these tests share the parsed schemas, the schema cache and the trust policy
+[Collection("schema-state")]
 public sealed class SchemaCacheTests : IDisposable
 {
     private const string RequireNameSchema = """{ "type": "object", "required": ["name"] }""";
@@ -722,6 +724,75 @@ public sealed class SchemaCacheTests : IDisposable
 
         Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
         Assert.DoesNotContain(handler.Requests, r => r.RequestUri == docsUri);
+    }
+
+    [Fact]
+    public async Task DoesNotReadSchemaFromNetworkShare()
+    {
+        using var handler = new Handler(_ => throw new InvalidOperationException());
+        using var client = new HttpClient(handler);
+
+        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync("{}", "file://server/share/schema.json", client, NullLogger.Instance,
+            null, "0.0.0", TimeSpan.FromSeconds(5), CancellationToken.None, schemaCache: CreateCache());
+
+        Assert.Equal(SchemaValidationStatus.SchemaNotTrusted, result.Status);
+    }
+
+    [Fact]
+    public async Task DoesNotLetDownloadedSchemaReuseLocalFileLoadedByLocalSchema()
+    {
+        var localSchema = Path.Combine(_tempDir, "project.schema.json");
+        var localReference = Path.Combine(_tempDir, "local.schema.json");
+        var remoteUri = new Uri(_schemaUri, "remote.json");
+        await File.WriteAllTextAsync(localReference, AllowAnythingSchema);
+        await File.WriteAllTextAsync(localSchema, $$"""{ "allOf": [{ "$ref": "local.schema.json" }, { "$ref": "{{remoteUri}}" }] }""");
+        using var handler = new Handler(_ => Ok($$"""{ "$ref": "{{new Uri(localReference)}}" }""", "\"v1\""));
+        using var client = new HttpClient(handler);
+
+        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync("{}", new Uri(localSchema).AbsoluteUri, client, NullLogger.Instance,
+            null, "0.0.0", TimeSpan.FromSeconds(5), CancellationToken.None, schemaCache: CreateCache());
+
+        Assert.Equal(SchemaValidationStatus.SchemaNotTrusted, result.Status);
+    }
+
+    [Fact]
+    public async Task ChecksContentLengthAgainstTheMaximumBytesOfTheCharacterLimit()
+    {
+        const string schema = "\"éééé\"";
+        using var handler = new Handler(_ => Ok(schema, "\"v1\""));
+        using var client = new HttpClient(handler);
+
+        var downloaded = await SchemaCache.DownloadAsync(client, _schemaUri, null, schema.Length, CancellationToken.None);
+
+        Assert.Equal(schema, downloaded.Contents);
+    }
+
+    [Fact]
+    public async Task UsesWorkingCopyWhenPendingUpdateRedirectsToUntrustedDomain()
+    {
+        var redirectedUri = new Uri($"https://other.example/{Guid.NewGuid():N}/schema.json");
+        using var handler = new Handler(_ => Ok(RequireNameSchema, "\"v1\""));
+        using var client = new HttpClient(SchemaNetworkPolicy.CreatePolicyHandler(handler, ["*"]));
+        var cache = CreateCache();
+        cache.Commit(_schemaUri, await LoadAsync(cache, client, checkForUpdates: false), NullLogger.Instance);
+        // downloaded for a configuration that trusts the other domain
+        handler.Respond = request =>
+        {
+            if (request.RequestUri == redirectedUri)
+            {
+                return Ok(AllowAnythingSchema, "\"v2\"");
+            }
+            var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+            redirect.Headers.Location = redirectedUri;
+            return redirect;
+        };
+        _now += TimeSpan.FromDays(2);
+        Assert.True((await LoadAsync(cache, client, checkForUpdates: true)).IsPending);
+
+        var result = await ValidateTrustingExampleComAsync(cache, client, checkForUpdates: false);
+
+        Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
+        Assert.NotEmpty(cache.GetPendingPaths(_schemaUri));
     }
 
     [Fact]

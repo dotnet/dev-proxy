@@ -379,8 +379,8 @@ internal sealed class SchemaCache(string folder)
         }
 
         _ = response.EnsureSuccessStatusCode();
-        // a UTF-8 character is at least one byte
-        if (response.Content.Headers.ContentLength > maxLength)
+        // Content-Length counts bytes and a character takes at most 4 bytes
+        if (response.Content.Headers.ContentLength > maxLength * 4L)
         {
             throw new InvalidDataException($"Schema {uri} is larger than {maxLength} characters");
         }

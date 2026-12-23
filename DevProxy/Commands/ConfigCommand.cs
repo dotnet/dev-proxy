@@ -1367,8 +1367,13 @@ sealed partial class ConfigCommand : Command
             .Where(p => p.HasConflictingConfig)
             .Select(p => $"plugins[{p.Index}]")
             .ToHashSet();
+        var invalidPluginPaths = (pluginEntries ?? [])
+            .Where(p => p.InvalidPluginPathKind is not null)
+            .Select(p => $"plugins[{p.Index}].pluginPath")
+            .ToList();
         errors.InsertRange(schemaErrorsIndex, schemaErrors
             .Where(error => !IsReportedInlineConfigError(error, inlineConfigErrors) &&
+                !invalidPluginPaths.Any(path => GetSchemaErrorKey(error, path) is not null) &&
                 !conflictingConfigErrorKeys.Any(path => GetSchemaErrorKey(error, path) == ConflictingConfigSchemaErrorKey))
             .Select(error => new ValidationMessage("schema", error)));
 
@@ -1544,6 +1549,13 @@ sealed partial class ConfigCommand : Command
             if (string.IsNullOrEmpty(name))
             {
                 errors.Add(new($"plugins[{i}].name", "Plugin name is required"));
+                continue;
+            }
+
+            // an object or array binds as missing, which would load the built-in plugins
+            if (entry.InvalidPluginPathKind is { } pluginPathKind)
+            {
+                errors.Add(new($"plugins[{i}].pluginPath", $"Expected a string but got {pluginPathKind}"));
                 continue;
             }
 
@@ -2036,6 +2048,13 @@ sealed partial class ConfigCommand : Command
         public JsonElement InlineConfig { get; init; }
 
         public bool HasObjectConfig => InlineConfig.ValueKind == JsonValueKind.Object;
+
+        public JsonValueKind? InvalidPluginPathKind =>
+            Element.ValueKind == JsonValueKind.Object &&
+            Element.TryGetPropertyIgnoreCase("pluginPath", out var pluginPath) &&
+            pluginPath.ValueKind is not (JsonValueKind.String or JsonValueKind.Null)
+                ? pluginPath.ValueKind
+                : null;
 
         // the configuration path of the plugin's settings, which startup passes to the plugin
         public string? ConfigPath => HasInlineConfig ? PluginReference.GetInlineConfigPath(Index) : ConfigSection;

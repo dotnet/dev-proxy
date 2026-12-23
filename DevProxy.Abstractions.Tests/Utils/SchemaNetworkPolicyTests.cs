@@ -9,6 +9,8 @@ using Xunit;
 
 namespace DevProxy.Abstractions.Tests.Utils;
 
+// these tests share the parsed schemas, the schema cache and the trust policy
+[Collection("schema-state")]
 public sealed class SchemaNetworkPolicyTests
 {
     [Fact]

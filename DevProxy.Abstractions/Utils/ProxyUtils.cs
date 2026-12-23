@@ -851,6 +851,11 @@ public static class ProxyUtils
             // plugins, are trusted, because they're on the user's machine
             if (uri.IsFile)
             {
+                // a network share isn't a local file and isn't covered by the download policy
+                if (uri.IsUnc || !string.IsNullOrEmpty(uri.Host))
+                {
+                    throw new SchemaNotTrustedException($"Schema '{uri}' is on a network share. Only local schema files and downloads from trusted domains are supported");
+                }
                 usesLocalFiles = true;
                 var path = uri.LocalPath;
                 // a character takes at most 4 bytes in UTF-8
@@ -896,6 +901,12 @@ public static class ProxyUtils
                 SchemaCache.Discard(uri, document, logger);
                 document = await loadOptions.Cache.LoadAsync(uri, client, maxLength, SchemaCacheMode.WorkingCopyOnly, logger, ct);
             }
+            // tracked before checking its redirects, so that an update that
+            // redirects to a domain that isn't trusted falls back to the working copy
+            if (document.IsPending && !isOptional)
+            {
+                pendingCopies.Add((uri, document));
+            }
             // a cached copy can come from redirects to domains that aren't trusted anymore
             foreach (var redirect in document.Redirects)
             {
@@ -903,12 +914,6 @@ public static class ProxyUtils
                 {
                     throw new SchemaNotTrustedException(redirectBlockedReason);
                 }
-            }
-            // optional references might not be used by the validator, so
-            // they aren't known to work and stay pending
-            if (document.IsPending && !isOptional)
-            {
-                pendingCopies.Add((uri, document));
             }
             return document;
         }
@@ -973,12 +978,8 @@ public static class ProxyUtils
 
         async Task LoadReferenceAsync(Uri referenceUri, Uri referencingSchemaUri, bool isOptional)
         {
-            if (!loaded.Add(referenceUri.AbsoluteUri))
-            {
-                return;
-            }
-
-            // a downloaded schema can't read files on the user's machine
+            // a downloaded schema can't read files on the user's machine, even
+            // if a local schema already loaded them
             if (referenceUri.IsFile && !referencingSchemaUri.IsFile)
             {
                 if (isOptional)
@@ -986,6 +987,11 @@ public static class ProxyUtils
                     return;
                 }
                 throw new SchemaNotTrustedException($"Schema '{referencingSchemaUri}' references the local file '{referenceUri}'. Only local schemas can reference local files");
+            }
+
+            if (!loaded.Add(referenceUri.AbsoluteUri))
+            {
+                return;
             }
 
             // optional references that don't fit the limits are skipped, so

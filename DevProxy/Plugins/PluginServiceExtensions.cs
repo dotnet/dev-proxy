@@ -177,6 +177,25 @@ static class PluginServiceExtensions
                     logger.LogWarning("Config section {ConfigSection} for plugin {PluginName} not found. The plugin will use its default configuration.", configPath, pluginRef.Name);
                 }
 
+                // an object or array pluginPath binds as missing, which would load
+                // the built-in plugins instead, so check the value in the file
+                if (pluginSectionPath is not null && string.IsNullOrEmpty(pluginRef.PluginPath) &&
+                    PluginReference.SectionExists(sourceConfiguration, ConfigurationPath.Combine(pluginSectionPath, "pluginPath")))
+                {
+                    if (!rawConfigLoaded)
+                    {
+                        rawConfig = LoadRawConfig(pluginSource.ConfigFile ?? rootConfigFile, logger);
+                        rawConfigLoaded = true;
+                    }
+                    if (rawConfig is { } rawPluginsRoot &&
+                        rawPluginsRoot.TryGetConfigurationSection(ConfigurationPath.Combine(pluginSectionPath, "pluginPath"), out var rawPluginPath) &&
+                        rawPluginPath.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+                    {
+                        logger.LogError("The pluginPath of plugin {PluginName} must be a string. Fix it to load the plugin.", pluginRef.Name);
+                        continue;
+                    }
+                }
+
                 // Load Handler Assembly if enabled
                 var pluginPath = PluginReference.GetPluginPath(pluginRef.PluginPath);
                 var pluginLocation = Path.GetFullPath(Path.Combine(sourceDirectory, ProxyUtils.ReplacePathTokens(pluginPath.Replace('\\', Path.DirectorySeparatorChar))));
