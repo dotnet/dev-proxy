@@ -644,7 +644,7 @@ public static class ProxyUtils
             logger.LogDebug("Loading local schema {LocalSchemaPath} for {SchemaUrl}", localSchemaPath, SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
             var schemaContents = await File.ReadAllTextAsync(localSchemaPath, cancellationToken);
             // referenced schemas must be shipped too, so that the result doesn't depend on the network
-            var schema = await ParseSchemaAsync(schemaUrl, schemaContents, async (uri, _, ct) =>
+            var schema = await ParseSchemaAsync(schemaUrl, schemaContents, async (uri, _, _, ct) =>
             {
                 var referencedSchemaPath = GetLocalSchemaPath(uri.AbsoluteUri, currentVersion, localSchemasFolder) ??
                     throw new FileNotFoundException($"Referenced schema {uri} isn't available locally");
@@ -775,7 +775,25 @@ public static class ProxyUtils
             {
                 result = await LoadAndParseAsync(loadOptions.CheckForUpdates ? SchemaCacheMode.CheckForUpdates : SchemaCacheMode.CheckInBackground, deadlineCts.Token);
             }
-            catch (Exception ex) when (pendingCopies.Count > 0 && ex is not SchemaNotTrustedException && !deadlineCts.IsCancellationRequested)
+            catch (SchemaNotTrustedException ex) when (pendingCopies.Count > 0 && !deadlineCts.IsCancellationRequested)
+            {
+                // an update can reference a domain that isn't trusted. It's kept
+                // for configurations that trust it, and the copies that worked
+                // before are used if they're trusted
+                logger.LogDebug(ex, "Updated copy of schema {SchemaUrl} or the schemas it references isn't trusted. Using the copies that worked before", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
+                pendingCopies.Clear();
+                try
+                {
+                    result = await LoadAndParseAsync(SchemaCacheMode.WorkingCopyOnly, deadlineCts.Token);
+                }
+                catch (Exception fallbackException) when (!deadlineCts.IsCancellationRequested)
+                {
+                    logger.LogDebug(fallbackException, "Couldn't use the copies of schema {SchemaUrl} that worked before", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(ex);
+                    throw;
+                }
+            }
+            catch (Exception ex) when (pendingCopies.Count > 0 && !deadlineCts.IsCancellationRequested)
             {
                 // for example, a maintenance page or a schema with a broken reference
                 logger.LogDebug(ex, "Couldn't use the updated copy of schema {SchemaUrl} or the schemas it references. Using the copies that worked before", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
@@ -804,17 +822,17 @@ public static class ProxyUtils
 
         async Task<(JSchema Schema, SchemaOrigin Origin)> LoadAndParseAsync(SchemaCacheMode mode, CancellationToken ct)
         {
-            var document = await LoadSchemaDocumentAsync(schemaUri, MaxSchemasLength, isReference: false, mode, ct);
+            var document = await LoadSchemaDocumentAsync(schemaUri, MaxSchemasLength, isReference: false, isOptional: false, mode, ct);
             logger.LogDebug("Parsing schema");
-            var schema = await ParseSchemaAsync(document.Uri.AbsoluteUri, document.Contents, async (uri, maxLength, ct) =>
+            var schema = await ParseSchemaAsync(document.Uri.AbsoluteUri, document.Contents, async (uri, maxLength, isOptional, ct) =>
             {
-                var referenced = await LoadSchemaDocumentAsync(uri, maxLength, isReference: true, mode, ct);
+                var referenced = await LoadSchemaDocumentAsync(uri, maxLength, isReference: true, isOptional, mode, ct);
                 return (referenced.Uri, referenced.Contents);
             }, ct);
             return (schema, new(schemaUri, document.Source, document.Date));
         }
 
-        async Task<SchemaDocument> LoadSchemaDocumentAsync(Uri uri, int maxLength, bool isReference, SchemaCacheMode mode, CancellationToken ct)
+        async Task<SchemaDocument> LoadSchemaDocumentAsync(Uri uri, int maxLength, bool isReference, bool isOptional, SchemaCacheMode mode, CancellationToken ct)
         {
             // references to Dev Proxy's schemas for the installed version, for
             // example from an extended schema that adds custom plugins, use the
@@ -883,7 +901,9 @@ public static class ProxyUtils
                     throw new SchemaNotTrustedException(redirectBlockedReason);
                 }
             }
-            if (document.IsPending)
+            // optional references might not be used by the validator, so
+            // they aren't known to work and stay pending
+            if (document.IsPending && !isOptional)
             {
                 pendingCopies.Add((uri, document));
             }
@@ -900,7 +920,7 @@ public static class ProxyUtils
     /// <exception cref="InvalidDataException">The referenced schemas exceed the limits for their number or size.</exception>
     /// <param name="loadReferencedSchemaAsync">Loads a referenced schema and returns it with the URL from which
     /// it was retrieved, after redirects, which is the base URL of its references.</param>
-    private static async Task<JSchema> ParseSchemaAsync(string schemaUrl, string schemaContents, Func<Uri, int, CancellationToken, Task<(Uri RetrievedFrom, string Contents)>> loadReferencedSchemaAsync, CancellationToken cancellationToken)
+    private static async Task<JSchema> ParseSchemaAsync(string schemaUrl, string schemaContents, Func<Uri, int, bool, CancellationToken, Task<(Uri RetrievedFrom, string Contents)>> loadReferencedSchemaAsync, CancellationToken cancellationToken)
     {
         if (!Uri.TryCreate(schemaUrl, UriKind.Absolute, out var baseUri))
         {
@@ -914,71 +934,97 @@ public static class ProxyUtils
         var totalLength = schemaContents.Length;
         var referencedSchemasCount = 0;
         var optionalReferencesTime = System.Diagnostics.Stopwatch.StartNew();
-        while (pending.TryDequeue(out var schema))
+        // optional references are loaded after all required ones, so that an
+        // optional reference that can't be loaded doesn't block a required one
+        var deferred = new Queue<(Uri ReferenceUri, Uri BaseUri)>();
+        while (true)
         {
-            var references = GetExternalSchemaReferences(schema.BaseUri, schema.Contents);
-            // schemas embedded in a loaded schema with their own $id don't need to be loaded
-            loaded.UnionWith(references.ResourceIds.Select(id => id.AbsoluteUri));
-            foreach (var (referenceUri, isOptional) in references.Required.Select(uri => (uri, schema.IsOptional)).Concat(references.Optional.Select(uri => (uri, true))))
+            if (pending.TryDequeue(out var schema))
             {
-                if (!loaded.Add(referenceUri.AbsoluteUri))
-                {
-                    continue;
-                }
-
-                // a downloaded schema can't read files on the user's machine
-                if (referenceUri.IsFile && !schema.BaseUri.IsFile)
+                var references = GetExternalSchemaReferences(schema.BaseUri, schema.Contents);
+                // schemas embedded in a loaded schema with their own $id don't need to be loaded
+                loaded.UnionWith(references.ResourceIds.Select(id => id.AbsoluteUri));
+                foreach (var (referenceUri, isOptional) in references.Required.Select(uri => (uri, schema.IsOptional)).Concat(references.Optional.Select(uri => (uri, true))))
                 {
                     if (isOptional)
                     {
-                        continue;
+                        deferred.Enqueue((referenceUri, schema.BaseUri));
                     }
-                    throw new SchemaNotTrustedException($"Schema '{schema.BaseUri}' references the local file '{referenceUri}'. Only local schemas can reference local files");
-                }
-
-                if (++referencedSchemasCount > MaxReferencedSchemas)
-                {
-                    throw new InvalidDataException($"Schema {schemaUrl} references more than {MaxReferencedSchemas} schemas");
-                }
-
-                Uri retrievedFrom;
-                string contents;
-                var optionalTimeLeft = _optionalReferencesTimeout - optionalReferencesTime.Elapsed;
-                if (isOptional && optionalTimeLeft <= TimeSpan.Zero)
-                {
-                    continue;
-                }
-                using var loadCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                if (isOptional)
-                {
-                    loadCts.CancelAfter(optionalTimeLeft);
-                }
-                try
-                {
-                    (retrievedFrom, contents) = await loadReferencedSchemaAsync(referenceUri, MaxSchemasLength - totalLength, loadCts.Token);
-                    if (isOptional && !IsJson(contents))
+                    else
                     {
-                        continue;
+                        await LoadReferenceAsync(referenceUri, schema.BaseUri, isOptional: false);
                     }
                 }
-                catch (Exception) when (isOptional && !cancellationToken.IsCancellationRequested)
-                {
-                    // the validator resolves it only if another reference points into it
-                    continue;
-                }
-                totalLength += contents.Length;
-                if (totalLength > MaxSchemasLength)
-                {
-                    throw new InvalidDataException($"Schema {schemaUrl} and the schemas it references are larger than {MaxSchemasLength} characters");
-                }
-
-                contents = SetBaseUri(contents, referenceUri, retrievedFrom);
-                resolver.Add(referenceUri, contents);
-                pending.Enqueue((retrievedFrom, contents, isOptional));
+            }
+            else if (deferred.TryDequeue(out var reference))
+            {
+                await LoadReferenceAsync(reference.ReferenceUri, reference.BaseUri, isOptional: true);
+            }
+            else
+            {
+                break;
             }
         }
 
         return JSchema.Parse(schemaContents, new JSchemaReaderSettings { Resolver = resolver, BaseUri = baseUri });
+
+        async Task LoadReferenceAsync(Uri referenceUri, Uri referencingSchemaUri, bool isOptional)
+        {
+            if (!loaded.Add(referenceUri.AbsoluteUri))
+            {
+                return;
+            }
+
+            // a downloaded schema can't read files on the user's machine
+            if (referenceUri.IsFile && !referencingSchemaUri.IsFile)
+            {
+                if (isOptional)
+                {
+                    return;
+                }
+                throw new SchemaNotTrustedException($"Schema '{referencingSchemaUri}' references the local file '{referenceUri}'. Only local schemas can reference local files");
+            }
+
+            if (++referencedSchemasCount > MaxReferencedSchemas)
+            {
+                throw new InvalidDataException($"Schema {schemaUrl} references more than {MaxReferencedSchemas} schemas");
+            }
+
+            Uri retrievedFrom;
+            string contents;
+            var optionalTimeLeft = _optionalReferencesTimeout - optionalReferencesTime.Elapsed;
+            if (isOptional && optionalTimeLeft <= TimeSpan.Zero)
+            {
+                return;
+            }
+            using var loadCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            if (isOptional)
+            {
+                loadCts.CancelAfter(optionalTimeLeft);
+            }
+            try
+            {
+                (retrievedFrom, contents) = await loadReferencedSchemaAsync(referenceUri, MaxSchemasLength - totalLength, isOptional, loadCts.Token);
+                if (isOptional && !IsJson(contents))
+                {
+                    return;
+                }
+            }
+            catch (Exception) when (isOptional && !cancellationToken.IsCancellationRequested)
+            {
+                // the validator resolves it only if another reference points into it
+                return;
+            }
+            totalLength += contents.Length;
+            if (totalLength > MaxSchemasLength)
+            {
+                throw new InvalidDataException($"Schema {schemaUrl} and the schemas it references are larger than {MaxSchemasLength} characters");
+            }
+
+            contents = SetBaseUri(contents, referenceUri, retrievedFrom);
+            resolver.Add(referenceUri, contents);
+            pending.Enqueue((retrievedFrom, contents, isOptional));
+        }
     }
 
     // The validator resolves the references of a referenced schema relative to

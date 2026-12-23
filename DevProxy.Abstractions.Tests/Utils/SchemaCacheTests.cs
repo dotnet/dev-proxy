@@ -597,6 +597,93 @@ public sealed class SchemaCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task DoesNotRevalidateUpdatedContentsWithoutETagWithOldETag()
+    {
+        using var handler = new Handler(_ => Ok(RequireNameSchema, "\"v1\""));
+        using var client = new HttpClient(handler);
+        var cache = CreateCache();
+        _ = await LoadAsync(cache, client, checkForUpdates: false);
+        handler.Respond = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(AllowAnythingSchema) };
+        _now += TimeSpan.FromDays(2);
+        cache.Commit(_schemaUri, await LoadAsync(cache, client, checkForUpdates: true), NullLogger.Instance);
+        _now += TimeSpan.FromDays(2);
+
+        _ = await LoadAsync(cache, client, checkForUpdates: true);
+
+        Assert.Empty(handler.Requests[^1].Headers.IfNoneMatch);
+    }
+
+    [Fact]
+    public async Task UsesWorkingCopyWhenUpdateReferencesUntrustedDomain()
+    {
+        using var handler = new Handler(_ => Ok(RequireNameSchema, "\"v1\""));
+        using var client = new HttpClient(handler);
+        var cache = CreateCache();
+        Assert.Equal(SchemaValidationStatus.Invalid, (await ValidateTrustingExampleComAsync(cache, client, checkForUpdates: false)).Status);
+        handler.Respond = _ => Ok("""{ "type": "object", "required": ["name"], "allOf": [{ "$ref": "https://untrusted.example/schema.json" }] }""", "\"v2\"");
+
+        var result = await ValidateTrustingExampleComAsync(cache, client, checkForUpdates: true);
+
+        Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
+        Assert.Equal(SchemaSource.Cached, result.Origin!.Source);
+        // kept for configurations that trust the domain
+        Assert.NotEmpty(cache.GetPendingPaths(_schemaUri));
+    }
+
+    [Fact]
+    public async Task DoesNotCommitUpdatedOptionalReference()
+    {
+        var sharedUri = new Uri(_schemaUri, "shared.json");
+        using var handler = new Handler(request => request.RequestUri == sharedUri
+            ? Ok(AllowAnythingSchema, "\"v1\"")
+            : Ok($$"""{ "required": ["name"], "allOf": [{ "$ref": "{{sharedUri}}" }] }""", "\"v1\""));
+        using var client = new HttpClient(handler);
+        var cache = CreateCache();
+        Assert.Equal(SchemaValidationStatus.Invalid, (await ValidateAsync(cache, client)).Status);
+        handler.Respond = request => request.RequestUri == sharedUri
+            ? Ok("""{ "type": 5 }""", "\"v2\"")
+            : Ok($$"""{ "required": ["name"], "x-docs": { "$ref": "{{sharedUri}}" } }""", "\"v2\"");
+
+        Assert.Equal(SchemaValidationStatus.Invalid, (await ValidateAsync(cache, client, checkForUpdates: true)).Status);
+
+        var shared = await cache.LoadAsync(sharedUri, client, ProxyUtils.MaxSchemasLength, SchemaCacheMode.WorkingCopyOnly, NullLogger.Instance, CancellationToken.None);
+        Assert.Equal(AllowAnythingSchema, shared.Contents);
+    }
+
+    [Fact]
+    public async Task LoadsRequiredReferenceThatIsAlsoAnOptionalReference()
+    {
+        var aUri = new Uri(_schemaUri, "a.json");
+        var bUri = new Uri(_schemaUri, "b.json");
+        var sharedUri = new Uri(_schemaUri, "shared.json");
+        var bRequested = false;
+        using var handler = new Handler(request =>
+        {
+            if (request.RequestUri == aUri)
+            {
+                return Ok($$"""{ "allOf": [{ "$ref": "{{bUri}}" }] }""", "\"v1\"");
+            }
+            if (request.RequestUri == bUri)
+            {
+                bRequested = true;
+                return Ok($$"""{ "allOf": [{ "$ref": "{{sharedUri}}" }] }""", "\"v1\"");
+            }
+            if (request.RequestUri == sharedUri)
+            {
+                // fails when it's loaded as an optional reference before it's known to be required
+                return bRequested ? Ok(RequireNameSchema, "\"v1\"") : new HttpResponseMessage(HttpStatusCode.InternalServerError);
+            }
+            return Ok($$"""{ "x-docs": { "$ref": "{{sharedUri}}" }, "allOf": [{ "$ref": "{{aUri}}" }] }""", "\"v1\"");
+        });
+        using var client = new HttpClient(handler);
+
+        var result = await ValidateAsync(CreateCache(), client);
+
+        Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
+        Assert.Contains(result.Errors, e => e.Contains("name", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task ReadsSchemaInDeclaredCharset()
     {
         using var handler = new Handler(_ =>
@@ -623,6 +710,10 @@ public sealed class SchemaCacheTests : IDisposable
     private Task<SchemaValidationResult> ValidateAsync(SchemaCache cache, HttpClient client, bool checkForUpdates = false) =>
         ProxyUtils.ValidateJsonAgainstSchemaAsync("{}", _schemaUri.AbsoluteUri, client, NullLogger.Instance,
             null, "0.0.0", TimeSpan.FromSeconds(5), CancellationToken.None, schemaCache: cache, checkForUpdates: checkForUpdates);
+
+    private Task<SchemaValidationResult> ValidateTrustingExampleComAsync(SchemaCache cache, HttpClient client, bool checkForUpdates) =>
+        ProxyUtils.ValidateJsonAgainstSchemaAsync("{}", _schemaUri.AbsoluteUri, client, NullLogger.Instance,
+            null, "0.0.0", TimeSpan.FromSeconds(5), CancellationToken.None, schemaCache: cache, checkForUpdates: checkForUpdates, trustedDomains: ["example.com"]);
 
     private static HttpResponseMessage Ok(string contents, string etag)
     {

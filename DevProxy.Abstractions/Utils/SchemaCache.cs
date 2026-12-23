@@ -343,7 +343,9 @@ internal sealed class SchemaCache(string folder)
         }
 
         logger.LogDebug("Downloaded updated schema {SchemaUrl}", uri);
-        var updated = new CacheEntry(uri.AbsoluteUri, response.ETag ?? entry.ETag, response.Contents ?? entry.Contents, now, now) { RedirectedTo = redirects };
+        // new contents without an ETag mustn't be revalidated with the ETag of the old contents
+        var etag = response.Contents is null ? response.ETag ?? entry.ETag : response.ETag;
+        var updated = new CacheEntry(uri.AbsoluteUri, etag, response.Contents ?? entry.Contents, now, now) { RedirectedTo = redirects };
         return CreateDocument(uri, updated, SchemaSource.Downloaded, now, maxLength, await WriteAsync(updated, isPending: true, logger));
     }
 
