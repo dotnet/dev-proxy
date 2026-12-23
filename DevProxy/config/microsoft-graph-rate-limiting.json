@@ -3,8 +3,7 @@
   "plugins": [
     {
       "name": "RateLimitingPlugin",
-      "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
+      "enabled": true
     }
   ],
   "urlsToWatch": [

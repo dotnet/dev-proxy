@@ -47,10 +47,12 @@ internal static class SchemaValidationCache
     /// Records the validation result. A pass is stored only if the file didn't
     /// change while it was being validated (<paramref name="versionBefore"/> is
     /// read before reading the file and compared with the current version).
+    /// Passes against local schema files aren't stored, because changes to the
+    /// schema and the files it references aren't tracked.
     /// </summary>
     public static void SetResult(Key key, FileVersion? versionBefore, bool isValid)
     {
-        if (isValid &&
+        if (isValid && !IsLocalSchema(key.SchemaUrl) &&
             versionBefore is { } before &&
             GetFileVersion(key.FilePath, before.ContentHash) == before)
         {
@@ -61,4 +63,7 @@ internal static class SchemaValidationCache
             _ = _passed.TryRemove(key, out _);
         }
     }
+
+    private static bool IsLocalSchema(string schemaUrl) =>
+        Uri.TryCreate(schemaUrl, UriKind.Absolute, out var uri) && uri.IsFile;
 }

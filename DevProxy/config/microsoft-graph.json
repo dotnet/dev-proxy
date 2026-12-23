@@ -3,13 +3,11 @@
   "plugins": [
     {
       "name": "GraphSelectGuidancePlugin",
-      "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
+      "enabled": true
     },
     {
       "name": "GraphBetaSupportGuidancePlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
       "urlsToWatch": [
         "https://graph.microsoft.com/beta/*",
         "https://graph.microsoft.us/beta/*",
@@ -20,7 +18,6 @@
     {
       "name": "GraphConnectorGuidancePlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
       "urlsToWatch": [
         "https://graph.microsoft.com/*/external/connections/*/schema",
         "https://graph.microsoft.us/*/external/connections/*/schema",
@@ -30,40 +27,45 @@
     },
     {
       "name": "GraphSdkGuidancePlugin",
-      "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
+      "enabled": true
     },
     {
       "name": "ODataPagingGuidancePlugin",
-      "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
+      "enabled": true
     },
     {
       "name": "GraphClientRequestIdGuidancePlugin",
-      "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
+      "enabled": true
     },
     {
       "name": "GraphMissingPermissionsGuidancePlugin",
-      "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
+      "enabled": true
     },
     {
       "name": "GraphRandomErrorPlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "graphRandomErrorsPlugin"
+      "config": {
+        "allowedErrors": [
+          429,
+          500,
+          502,
+          503,
+          504,
+          507
+        ],
+        "rate": 50
+      }
     },
     {
       "name": "ExecutionSummaryPlugin",
       "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll",
-      "configSection": "executionSummaryPlugin"
+      "config": {
+        "groupBy": "url"
+      }
     },
     {
       "name": "MarkdownReporter",
-      "enabled": true,
-      "pluginPath": "~appFolder/plugins/DevProxy.Plugins.dll"
+      "enabled": true
     }
   ],
   "urlsToWatch": [
@@ -76,22 +78,6 @@
     "https://microsoftgraph.chinacloudapi.cn/v1.0/*",
     "https://microsoftgraph.chinacloudapi.cn/beta/*"
   ],
-  "graphRandomErrorsPlugin": {
-    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/graphrandomerrorplugin.schema.json",
-    "allowedErrors": [
-      429,
-      500,
-      502,
-      503,
-      504,
-      507
-    ],
-    "rate": 50
-  },
-  "executionSummaryPlugin": {
-    "$schema": "https://raw.githubusercontent.com/dotnet/dev-proxy/main/schemas/v4.2.0/executionsummaryplugin.schema.json",
-    "groupBy": "url"
-  },
   "labelMode": "text",
   "logLevel": "information"
 }

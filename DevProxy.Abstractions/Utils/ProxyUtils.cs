@@ -604,7 +604,7 @@ public static class ProxyUtils
             logger.LogDebug("Loading local schema {LocalSchemaPath} for {SchemaUrl}", localSchemaPath, schemaUrl);
             var schemaContents = await File.ReadAllTextAsync(localSchemaPath, cancellationToken);
             // referenced schemas are shipped too, so that the result doesn't depend on the network
-            return await ParseSchemaAsync(new(schemaUrl), schemaContents, (uri, ct) =>
+            return await ParseSchemaAsync(new(schemaUrl), schemaContents, (uri, _, ct) =>
             {
                 var referencedSchemaPath = GetLocalSchemaPath(uri.AbsoluteUri, currentVersion, localSchemasFolder) ??
                     throw new FileNotFoundException($"Referenced schema {uri} isn't available locally");
@@ -687,7 +687,7 @@ public static class ProxyUtils
 
         var schemaContents = await LoadSchemaAsync(schemaUri, httpClient, logger, cancellationToken);
         logger.LogDebug("Parsing schema");
-        var schema = await ParseSchemaAsync(schemaUri, schemaContents, (uri, ct) =>
+        var schema = await ParseSchemaAsync(schemaUri, schemaContents, (uri, referencingSchemaUri, ct) =>
         {
             // references to Dev Proxy's schemas for the installed version, for
             // example from an extended schema that adds custom plugins, use the
@@ -697,8 +697,8 @@ public static class ProxyUtils
                 return File.ReadAllTextAsync(installedSchemaPath, ct);
             }
             // a downloaded schema can't read files on the user's machine
-            return uri.IsFile && !schemaUri.IsFile
-                ? throw new InvalidDataException($"Schema {schemaUri} references the local file {uri}. Only local schemas can reference local files")
+            return uri.IsFile && !referencingSchemaUri.IsFile
+                ? throw new InvalidDataException($"Schema {referencingSchemaUri} references the local file {uri}. Only local schemas can reference local files")
                 : LoadSchemaAsync(uri, httpClient, logger, ct);
         }, cancellationToken);
         return schemaUri.IsFile ? schema : _schemaCache.GetOrAdd(cacheKey, schema);
@@ -719,7 +719,7 @@ public static class ProxyUtils
     // Loads the schemas that the schema references with $ref, like the plugin
     // schemas that the config schema applies to inline plugin config, so that
     // the validator can resolve them
-    private static async Task<JSchema> ParseSchemaAsync(Uri schemaUri, string schemaContents, Func<Uri, CancellationToken, Task<string>> loadReferencedSchemaAsync, CancellationToken cancellationToken)
+    private static async Task<JSchema> ParseSchemaAsync(Uri schemaUri, string schemaContents, Func<Uri, Uri, CancellationToken, Task<string>> loadReferencedSchemaAsync, CancellationToken cancellationToken)
     {
         var resolver = new JSchemaPreloadedResolver();
         var loaded = new HashSet<Uri> { GetUriWithoutFragment(schemaUri) };
@@ -730,7 +730,7 @@ public static class ProxyUtils
             {
                 if (loaded.Add(referenceUri))
                 {
-                    var contents = await loadReferencedSchemaAsync(referenceUri, cancellationToken);
+                    var contents = await loadReferencedSchemaAsync(referenceUri, schema.Uri, cancellationToken);
                     resolver.Add(referenceUri, contents);
                     pending.Enqueue((referenceUri, contents));
                 }

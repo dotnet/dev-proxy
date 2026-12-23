@@ -202,6 +202,22 @@ public sealed class ProxyUtilsSchemaValidationTests : IDisposable
         Assert.Contains(handler.RequestUris, uri => uri!.AbsolutePath.EndsWith(referencedFile, StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task ValidateJsonAgainstSchemaAsync_LocalSchemaReferencingRemoteSchemaThatReferencesLocalFile_DoesNotReadIt()
+    {
+        var localFile = Path.Combine(_schemasFolder, $"{Guid.NewGuid()}.json");
+        File.WriteAllText(localFile, RequireNameSchema);
+        var rootSchema = Path.Combine(_schemasFolder, $"{Guid.NewGuid()}.schema.json");
+        File.WriteAllText(rootSchema, """{ "allOf": [{ "$ref": "https://example.com/remote.schema.json" }] }""");
+        using var handler = new FakeHandler(_ => Ok($$"""{ "allOf": [{ "$ref": "{{new Uri(localFile).AbsoluteUri}}" }] }"""));
+        using var httpClient = new HttpClient(handler, false);
+
+        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync(JsonWithoutName, new Uri(rootSchema).AbsoluteUri, httpClient, NullLogger.Instance, _schemasFolder, CurrentVersion, TimeSpan.FromSeconds(5), CancellationToken.None);
+
+        Assert.Equal(SchemaValidationStatus.SchemaUnavailable, result.Status);
+        Assert.Contains(result.Errors, e => e.Contains("Only local schemas can reference local files", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData("${MIN_DELAY}", true)]
     [InlineData("${env:MIN_DELAY}", true)]

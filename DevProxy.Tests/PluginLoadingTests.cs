@@ -414,6 +414,23 @@ namespace DevProxy.Tests
         }
 
         [Fact]
+        public void AddPlugins_YamlInlineConfigWithNaNElsewhere_RegistersPlugin()
+        {
+            var services = AddPlugins($$"""
+                plugins:
+                  - name: LatencyPlugin
+                    pluginPath: {{RealPluginPath}}
+                    config:
+                      minMs: 10
+                urlsToWatch:
+                  - https://api.example.com/*
+                ratio: NaN
+                """, fileName: "devproxyrc.yaml");
+
+            Assert.Contains(services, d => d.ServiceType == typeof(IProxyPlugin));
+        }
+
+        [Fact]
         public void AddPlugins_YamlEmptyConfigAndConfigSection_DoesNotRegisterPlugin()
         {
             var services = AddPlugins($$"""
