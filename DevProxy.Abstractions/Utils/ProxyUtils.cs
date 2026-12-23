@@ -770,6 +770,9 @@ public static class ProxyUtils
         var updateCheckDeadline = System.Diagnostics.Stopwatch.StartNew();
         // downloaded copies that replace the cached ones once the schema is parsed
         List<(Uri Uri, SchemaDocument Document)> pendingCopies = [];
+        // schemas downloaded for the first time, which have no copies that
+        // worked before, so they're used again when the updates are rolled back
+        Dictionary<Uri, SchemaDocument> firstDownloads = [];
         // schemas that use local files aren't reused, because the files can change
         var usesLocalFiles = false;
         try
@@ -785,7 +788,7 @@ public static class ProxyUtils
                 // for configurations that trust it, and the copies that worked
                 // before are used if they're trusted
                 logger.LogDebug(ex, "Updated copy of schema {SchemaUrl} or the schemas it references isn't trusted. Using the copies that worked before", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
-                pendingCopies.Clear();
+                KeepFirstDownloads();
                 try
                 {
                     result = await LoadAndParseAsync(SchemaCacheMode.WorkingCopyOnly, deadlineCts.Token);
@@ -802,19 +805,42 @@ public static class ProxyUtils
                 // the update is kept, so that a later check can load the
                 // schemas it references
                 logger.LogDebug(ex, "Loading the updated copy of schema {SchemaUrl} took longer than the time for checking for updates. Using the copies that worked before", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
-                pendingCopies.Clear();
-                result = await LoadAndParseAsync(SchemaCacheMode.WorkingCopyOnly, deadlineCts.Token);
+                KeepFirstDownloads();
+                try
+                {
+                    result = await LoadAndParseAsync(SchemaCacheMode.WorkingCopyOnly, deadlineCts.Token);
+                }
+                catch (Exception fallbackException) when (!deadlineCts.IsCancellationRequested)
+                {
+                    logger.LogDebug(fallbackException, "Couldn't use the copies of schema {SchemaUrl} that worked before", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(ex);
+                    throw;
+                }
             }
             catch (Exception ex) when (pendingCopies.Count > 0 && !deadlineCts.IsCancellationRequested)
             {
                 // for example, a maintenance page or a schema with a broken reference
                 logger.LogDebug(ex, "Couldn't use the updated copy of schema {SchemaUrl} or the schemas it references. Using the copies that worked before", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
-                foreach (var (uri, document) in pendingCopies)
+                foreach (var (uri, document) in pendingCopies.Where(p => p.Document.ReplacesWorkingCopy))
                 {
                     SchemaCache.Discard(uri, document, logger);
                 }
-                pendingCopies.Clear();
-                result = await LoadAndParseAsync(SchemaCacheMode.WorkingCopyOnly, deadlineCts.Token);
+                KeepFirstDownloads();
+                try
+                {
+                    result = await LoadAndParseAsync(SchemaCacheMode.WorkingCopyOnly, deadlineCts.Token);
+                }
+                catch (Exception fallbackException) when (!deadlineCts.IsCancellationRequested)
+                {
+                    // the error can come from a schema downloaded for the first time
+                    logger.LogDebug(fallbackException, "Couldn't use the copies of schema {SchemaUrl} that worked before", SchemaNetworkPolicy.RemoveUserInfo(schemaUrl));
+                    foreach (var (uri, document) in firstDownloads)
+                    {
+                        SchemaCache.Discard(uri, document, logger);
+                    }
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(ex);
+                    throw;
+                }
             }
 
             foreach (var (uri, document) in pendingCopies)
@@ -830,6 +856,15 @@ public static class ProxyUtils
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && deadlineCts.IsCancellationRequested)
         {
             throw new InvalidDataException($"Loading schema {schemaUrl} and the schemas it references took longer than {_schemaLoadTimeout.TotalSeconds} seconds", ex);
+        }
+
+        void KeepFirstDownloads()
+        {
+            foreach (var (uri, document) in pendingCopies.Where(p => !p.Document.ReplacesWorkingCopy))
+            {
+                firstDownloads[uri] = document;
+            }
+            pendingCopies.Clear();
         }
 
         async Task<(JSchema Schema, SchemaOrigin Origin)> LoadAndParseAsync(SchemaCacheMode mode, CancellationToken ct)
@@ -912,13 +947,20 @@ public static class ProxyUtils
                 mode = SchemaCacheMode.CheckInBackground;
             }
             SchemaDocument document;
-            try
+            if (mode == SchemaCacheMode.WorkingCopyOnly && firstDownloads.TryGetValue(uri, out var firstDownload))
             {
-                document = await loadOptions.Cache.LoadAsync(uri, client, maxLength, mode, logger, updateCts?.Token ?? ct, updateCheckTimeLeft);
+                document = firstDownload;
             }
-            catch (OperationCanceledException ex) when (updateCts is { IsCancellationRequested: true } && !ct.IsCancellationRequested)
+            else
             {
-                throw new TimeoutException($"Loading schema {uri}, which an updated schema references, took longer than the time for checking for updates", ex);
+                try
+                {
+                    document = await loadOptions.Cache.LoadAsync(uri, client, maxLength, mode, logger, updateCts?.Token ?? ct, updateCheckTimeLeft);
+                }
+                catch (OperationCanceledException ex) when (updateCts is { IsCancellationRequested: true } && !ct.IsCancellationRequested)
+                {
+                    throw new TimeoutException($"Loading schema {uri}, which an updated schema references, took longer than the time for checking for updates", ex);
+                }
             }
             if (document.IsPending && !IsJson(document.Contents))
             {
@@ -968,6 +1010,13 @@ public static class ProxyUtils
         // be loaded, so they're registered as soon as the schema is loaded
         var rootReferences = GetExternalSchemaReferences(baseUri, schemaContents);
         loaded.UnionWith(rootReferences.Resources.Keys.Select(id => id.AbsoluteUri));
+        // loaded schemas by URL, so that JSON Pointers into them can be followed
+        var documents = new Dictionary<string, (JToken Root, Uri BaseUri)>(StringComparer.Ordinal);
+        AddDocument(baseUri, baseUri, JToken.Parse(schemaContents), rootReferences);
+        // JSON Pointers from required positions, which make the subschemas
+        // they point to required, even inside keywords the validator doesn't know
+        var pointers = new List<Uri>();
+        var resolvedPointers = new HashSet<string>(StringComparer.Ordinal);
         var pending = new Queue<(Uri BaseUri, SchemaReferences References, bool IsOptional)>([(baseUri, rootReferences, false)]);
         // required references that couldn't be loaded, which are reported if
         // a schema loaded later doesn't embed them
@@ -983,6 +1032,10 @@ public static class ProxyUtils
             if (pending.TryDequeue(out var schema))
             {
                 var references = schema.References;
+                if (!schema.IsOptional)
+                {
+                    pointers.AddRange(references.Pointers);
+                }
                 foreach (var (referenceUri, isOptional) in references.Required.Select(uri => (uri, schema.IsOptional)).Concat(references.Optional.Select(uri => (uri, true))))
                 {
                     if (isOptional)
@@ -994,6 +1047,10 @@ public static class ProxyUtils
                         await LoadReferenceAsync(referenceUri, schema.BaseUri, isOptional: false);
                     }
                 }
+            }
+            else if (ResolveRequiredPointers())
+            {
+                continue;
             }
             else if (failedRequired.Count > 0)
             {
@@ -1017,6 +1074,40 @@ public static class ProxyUtils
         }
 
         return JSchema.Parse(schemaContents, new JSchemaReaderSettings { Resolver = resolver, BaseUri = baseUri });
+
+        void AddDocument(Uri uri, Uri documentBaseUri, JToken root, SchemaReferences references)
+        {
+            _ = documents.TryAdd(GetUriWithoutFragment(uri).AbsoluteUri, (root, documentBaseUri));
+            _ = documents.TryAdd(GetUriWithoutFragment(documentBaseUri).AbsoluteUri, (root, documentBaseUri));
+            foreach (var (resourceId, resource) in references.Resources)
+            {
+                _ = documents.TryAdd(resourceId.AbsoluteUri, (resource, resourceId));
+            }
+        }
+
+        // pointers into schemas that aren't loaded yet are kept for later
+        bool ResolveRequiredPointers()
+        {
+            var resolvedAny = false;
+            foreach (var pointer in pointers.ToArray())
+            {
+                if (!documents.TryGetValue(GetUriWithoutFragment(pointer).AbsoluteUri, out var document))
+                {
+                    continue;
+                }
+                _ = pointers.Remove(pointer);
+                if (!resolvedPointers.Add(pointer.AbsoluteUri) ||
+                    ResolveJsonPointer(document.Root, document.BaseUri, pointer.Fragment[1..]) is not { } target)
+                {
+                    continue;
+                }
+                var references = new SchemaReferences([], [], [], []);
+                AddExternalSchemaReferences(target.Token, target.BaseUri, GetIdKeywords(document.Root), isSchemaMap: false, isOptional: false, references);
+                pending.Enqueue((document.BaseUri, references, false));
+                resolvedAny = true;
+            }
+            return resolvedAny;
+        }
 
         async Task LoadReferenceAsync(Uri referenceUri, Uri referencingSchemaUri, bool isOptional)
         {
@@ -1092,6 +1183,7 @@ public static class ProxyUtils
             contents = SetBaseUri(contents, referenceUri, retrievedFrom);
             resolver.Add(referenceUri, contents);
             var loadedReferences = GetExternalSchemaReferences(retrievedFrom, contents);
+            AddDocument(referenceUri, retrievedFrom, JToken.Parse(contents), loadedReferences);
             // the validator doesn't find schemas embedded in a referenced schema
             // by their $id, so they're added as schemas of their own
             foreach (var (resourceId, resource) in loadedReferences.Resources)
@@ -1202,7 +1294,41 @@ public static class ProxyUtils
     // keywords whose values are data, not schemas, so a $ref in them isn't a reference
     private static readonly HashSet<string> _schemaDataKeywords = new(["const", "default", "enum", "example", "examples"], StringComparer.Ordinal);
 
-    private sealed record SchemaReferences(HashSet<Uri> Required, HashSet<Uri> Optional, Dictionary<Uri, JObject> Resources);
+    /// <param name="Pointers">References with a JSON Pointer from required positions, including fragment.</param>
+    private sealed record SchemaReferences(HashSet<Uri> Required, HashSet<Uri> Optional, Dictionary<Uri, JObject> Resources, HashSet<Uri> Pointers);
+
+    /// <returns>The token that the JSON Pointer points to and its base URL, or null if there's no such token.</returns>
+    private static (JToken Token, Uri BaseUri)? ResolveJsonPointer(JToken root, Uri baseUri, string pointer)
+    {
+        if (pointer.Length > 0 && pointer[0] != '/')
+        {
+            return null;
+        }
+        var idKeywords = GetIdKeywords(root);
+        var token = root;
+        foreach (var escapedSegment in pointer.Split('/').Skip(1))
+        {
+            if (token is JObject schema &&
+                idKeywords.Select(keyword => schema.TryGetValue(keyword, StringComparison.Ordinal, out var value) ? value : null).FirstOrDefault(value => value is not null) is { Type: JTokenType.String } id &&
+                Uri.TryCreate(baseUri, id.Value<string>(), out var idUri))
+            {
+                baseUri = idUri;
+            }
+            var segment = Uri.UnescapeDataString(escapedSegment).Replace("~1", "/", StringComparison.Ordinal).Replace("~0", "~", StringComparison.Ordinal);
+            JToken? next = token switch
+            {
+                JObject @object => @object.TryGetValue(segment, StringComparison.Ordinal, out var value) ? value : null,
+                JArray array => int.TryParse(segment, NumberStyles.None, CultureInfo.InvariantCulture, out var index) && index < array.Count ? array[index] : null,
+                _ => null
+            };
+            if (next is null)
+            {
+                return null;
+            }
+            token = next;
+        }
+        return (token, baseUri);
+    }
 
     /// <returns>
     /// The absolute URLs, without fragment, of the schemas that the schema references,
@@ -1212,7 +1338,7 @@ public static class ProxyUtils
     /// </returns>
     private static SchemaReferences GetExternalSchemaReferences(Uri baseUri, string schemaContents)
     {
-        var references = new SchemaReferences([], [], []);
+        var references = new SchemaReferences([], [], [], []);
         var schema = JToken.Parse(schemaContents);
         AddExternalSchemaReferences(schema, baseUri, GetIdKeywords(schema), isSchemaMap: false, isOptional: false, references);
         references.Optional.ExceptWith(references.Required);
@@ -1258,10 +1384,16 @@ public static class ProxyUtils
             if (property.Name == "$ref")
             {
                 var reference = property.Value.Type == JTokenType.String ? property.Value.Value<string>() : null;
-                if (reference is { Length: > 0 } && reference[0] != '#' &&
-                    Uri.TryCreate(baseUri, reference, out var referenceUri))
+                if (reference is { Length: > 0 } && Uri.TryCreate(baseUri, reference, out var referenceUri))
                 {
-                    _ = (isOptional ? references.Optional : references.Required).Add(GetUriWithoutFragment(referenceUri));
+                    if (reference[0] != '#')
+                    {
+                        _ = (isOptional ? references.Optional : references.Required).Add(GetUriWithoutFragment(referenceUri));
+                    }
+                    if (!isOptional && referenceUri.Fragment.StartsWith("#/", StringComparison.Ordinal))
+                    {
+                        _ = references.Pointers.Add(referenceUri);
+                    }
                 }
             }
             else if (!_schemaDataKeywords.Contains(property.Name))

@@ -661,6 +661,54 @@ public sealed class SchemaCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task ReportsUntrustedSchemaThatPointerIntoUnknownKeywordRequires()
+    {
+        using var handler = new Handler(_ => Ok("""{ "allOf": [{ "$ref": "#/x-editor/name" }], "x-editor": { "name": { "$ref": "https://untrusted.example/schema.json" } } }""", "\"v1\""));
+        using var client = new HttpClient(handler);
+
+        var result = await ValidateTrustingExampleComAsync(CreateCache(), client, checkForUpdates: false);
+
+        Assert.Equal(SchemaValidationStatus.SchemaNotTrusted, result.Status);
+    }
+
+    [Fact]
+    public async Task KeepsSchemaThatPointerIntoUnknownKeywordRequires()
+    {
+        var requiredUri = new Uri(_schemaUri, "required.json");
+        using var handler = new Handler(request => request.RequestUri == requiredUri
+            ? Ok(RequireNameSchema, "\"v1\"")
+            : Ok($$"""{ "allOf": [{ "$ref": "#/x-editor/name" }], "x-editor": { "name": { "$ref": "{{requiredUri}}" } } }""", "\"v1\""));
+        using var client = new HttpClient(handler);
+        var cache = CreateCache();
+
+        var result = await ValidateTrustingExampleComAsync(cache, client, checkForUpdates: false);
+
+        Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
+        _ = await cache.LoadAsync(requiredUri, client, ProxyUtils.MaxSchemasLength, SchemaCacheMode.WorkingCopyOnly, NullLogger.Instance, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task UsesSchemaDownloadedForFirstTimeWhenUpdateOfReferenceIsNotTrusted()
+    {
+        var rootUri = new Uri(_schemaUri, "root.json");
+        using var handler = new Handler(_ => Ok(RequireNameSchema, "\"v1\""));
+        using var client = new HttpClient(handler);
+        var cache = CreateCache();
+        Assert.Equal(SchemaValidationStatus.Invalid, (await ValidateTrustingExampleComAsync(cache, client, checkForUpdates: false)).Status);
+        handler.Respond = request => request.RequestUri == rootUri
+            ? Ok($$"""{ "allOf": [{ "$ref": "{{_schemaUri}}" }] }""", "\"r1\"")
+            : Ok("""{ "allOf": [{ "$ref": "https://untrusted.example/schema.json" }] }""", "\"v2\"");
+        _now += TimeSpan.FromDays(2);
+
+        var result = await ProxyUtils.ValidateJsonAgainstSchemaAsync("{}", rootUri.AbsoluteUri, client, NullLogger.Instance,
+            null, "0.0.0", TimeSpan.FromSeconds(5), CancellationToken.None, schemaCache: cache, checkForUpdates: true, trustedDomains: ["example.com"]);
+
+        Assert.Equal(SchemaValidationStatus.Invalid, result.Status);
+        // used, so it's the working copy now
+        _ = await cache.LoadAsync(rootUri, client, ProxyUtils.MaxSchemasLength, SchemaCacheMode.WorkingCopyOnly, NullLogger.Instance, CancellationToken.None);
+    }
+
+    [Fact]
     public async Task UsesWorkingCopyAtStartupWhenPendingUpdateReferencesSchemaThatStalls()
     {
         var newUri = new Uri(_schemaUri, "new.json");
