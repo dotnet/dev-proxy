@@ -5,6 +5,8 @@
 using DevProxy.Abstractions.Proxy.Http;
 using DevProxy.Abstractions.Utils;
 using System.CommandLine;
+using System.Diagnostics.CodeAnalysis;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace DevProxy.Abstractions.Proxy;
@@ -52,10 +54,12 @@ public class InitArgs
 {
     public required IServiceProvider ServiceProvider { get; init; }
     /// <summary>
-    /// Indicates whether the proxy command (root command) is being invoked.
-    /// When false, a CLI subcommand is being executed and plugins should
-    /// skip initialization that is only relevant for proxy operation
-    /// (e.g., opening browsers, starting listeners).
+    /// Indicates whether the command starts the proxy (the root command or
+    /// <c>devproxy run</c>). Plugins are initialized only for commands that
+    /// run them. When false, <c>devproxy stdio</c> or a command that a plugin
+    /// contributes is being executed and plugins should skip initialization
+    /// that is only relevant for proxy operation (e.g., opening browsers,
+    /// starting listeners).
     /// </summary>
     public bool IsProxyCommand { get; init; } = true;
 }
@@ -76,6 +80,14 @@ public class RequestLog
     public string? PluginName { get; set; }
     public DateTimeOffset Timestamp { get; init; } = DateTimeOffset.UtcNow;
     public string? Url { get; init; }
+    /// <summary>
+    /// Optional structured data that describes what happened, so that
+    /// consumers don't need to parse <see cref="Message"/>. When it contains
+    /// a <see cref="RequestLogEvent"/>, Dev Proxy uses the event to build the
+    /// run summary. Read it with <see cref="TryGetEvent"/>.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? Data { get; init; }
 
     public RequestLog(string message, MessageType messageType, LoggingContext? context) :
         this(message, messageType, context?.Session.Request.Method, context?.Session.Request.OriginalUrl, context)
@@ -103,6 +115,15 @@ public class RequestLog
         context = Context;
         method = Method;
         url = Url;
+    }
+
+    /// <summary>
+    /// Reads the <see cref="RequestLogEvent"/> from <see cref="Data"/>.
+    /// </summary>
+    public bool TryGetEvent([NotNullWhen(true)] out RequestLogEvent? requestLogEvent)
+    {
+        requestLogEvent = null;
+        return Data is { } data && RequestLogEvent.TryParse(data, out requestLogEvent);
     }
 }
 

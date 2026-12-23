@@ -5,6 +5,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using DevProxy.Abstractions.Plugins;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Proxy.Http;
 using DevProxy.Abstractions.Utils;
@@ -158,7 +159,7 @@ public sealed class OpenApiValidationPluginTests : IDisposable
         };
 
     private async Task<OpenApiValidationPlugin> CreatePluginAsync(string configJson = """{ "specFiles": [ "contoso.json" ] }""",
-        ILogger<OpenApiValidationPlugin>? logger = null)
+        ILogger<OpenApiValidationPlugin>? logger = null, string watchedHost = "api.contoso.com")
     {
         await File.WriteAllTextAsync(Path.Combine(_dir.FullName, "contoso.json"), Spec);
 
@@ -169,7 +170,7 @@ public sealed class OpenApiValidationPluginTests : IDisposable
         var plugin = new OpenApiValidationPlugin(
             TestDefaults.HttpClient,
             logger ?? NullLogger<OpenApiValidationPlugin>.Instance,
-            KestrelProxyHarness.BuildUrlsToWatch("api.contoso.com"),
+            KestrelProxyHarness.BuildUrlsToWatch(watchedHost),
             proxyConfig,
             PluginConfig.FromJson(configJson));
 
@@ -1406,6 +1407,27 @@ public sealed class OpenApiValidationPluginTests : IDisposable
     }
 
     [Fact]
+    public async Task RemovesOnlyOwnPreviousReportWhenAnotherInstanceOfThePluginIsUsed()
+    {
+        var active = await CreatePluginAsync();
+        var idle = await CreatePluginAsync(watchedHost: "api.fabrikam.com");
+        ((IReportKeyAssignable)active).AssignReportKey("OpenApiValidationPlugin-contoso");
+        ((IReportKeyAssignable)idle).AssignReportKey("OpenApiValidationPlugin-fabrikam");
+        var args = Recording([
+            await CompleteAsync(active, Get("https://api.contoso.com/v1/users/1", HttpStatusCode.OK, """{ "id": 1, "name": "Alex" }""")),
+        ]);
+        var reports = (Dictionary<string, object>)args.GlobalData[ProxyUtils.ReportsKey];
+        reports["OpenApiValidationPlugin-fabrikam"] = new OpenApiValidationPluginReport { Results = [], ValidatedRequests = 1 };
+
+        await active.AfterRecordingStopAsync(args, CancellationToken.None);
+        await idle.AfterRecordingStopAsync(args, CancellationToken.None);
+
+        var report = Assert.IsType<OpenApiValidationPluginReport>(Assert.Single(reports).Value);
+        Assert.Equal("OpenApiValidationPlugin-contoso", reports.Keys.Single());
+        Assert.Equal(1, report.ValidatedRequests);
+    }
+
+    [Fact]
     public async Task HandlesExplodedFormDictionaryQueryParameters()
     {
         var plugin = await CreatePluginWithSpecsAsync(("dictionary.yaml", """
@@ -1900,8 +1922,11 @@ public sealed class OpenApiValidationPluginTests : IDisposable
         """;
 
     private async Task<OpenApiValidationPlugin> CreateRequestValidationPluginAsync(string onInvalidRequest, RunRecorder runRecorder,
-        ILogger<OpenApiValidationPlugin>? logger = null, string spec = RequestValidationSpec, string host = "api.contoso.com")
+        RequestLogger? logger = null, string spec = RequestValidationSpec, string host = "api.contoso.com")
     {
+        logger ??= new RequestLogger();
+        // Dev Proxy derives violations from the plugin's request logs
+        logger.RunRecorder = runRecorder;
         await File.WriteAllTextAsync(Path.Combine(_dir.FullName, "items.yaml"), spec);
 
         var proxyConfig = new TestProxyConfiguration
@@ -1910,7 +1935,7 @@ public sealed class OpenApiValidationPluginTests : IDisposable
         };
         var plugin = new OpenApiValidationPlugin(
             TestDefaults.HttpClient,
-            logger ?? NullLogger<OpenApiValidationPlugin>.Instance,
+            logger,
             KestrelProxyHarness.BuildUrlsToWatch(host),
             proxyConfig,
             PluginConfig.FromJson($$"""
@@ -2347,6 +2372,8 @@ public sealed class OpenApiValidationPluginTests : IDisposable
 
         public RequestLog[] Logs => [.. _logs];
 
+        public RunRecorder? RunRecorder { get; set; }
+
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
 
         public bool IsEnabled(LogLevel logLevel) => true;
@@ -2356,6 +2383,7 @@ public sealed class OpenApiValidationPluginTests : IDisposable
             if (state is RequestLog log)
             {
                 _logs.Enqueue(log);
+                RunRecorder?.RecordRequestLog(nameof(OpenApiValidationPlugin), log);
             }
         }
 

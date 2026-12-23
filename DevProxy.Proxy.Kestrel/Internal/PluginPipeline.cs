@@ -39,7 +39,7 @@ internal enum RequestPhase
 /// </summary>
 internal sealed class PluginPipeline
 {
-    private readonly IEnumerable<IPlugin> _plugins;
+    private readonly IEnumerable<IHttpPlugin> _plugins;
     private readonly ISet<UrlToWatch> _urlsToWatch;
     private readonly IProxyConfiguration _config;
     private readonly ILogger _logger;
@@ -49,7 +49,7 @@ internal sealed class PluginPipeline
     private readonly ConcurrentDictionary<string, Dictionary<string, object>> _sessionData = new(StringComparer.Ordinal);
 
     public PluginPipeline(
-        IEnumerable<IPlugin> plugins,
+        IEnumerable<IHttpPlugin> plugins,
         ISet<UrlToWatch> urlsToWatch,
         IProxyConfiguration config,
         Dictionary<string, object> globalData,
@@ -85,6 +85,14 @@ internal sealed class PluginPipeline
     /// </summary>
     public IDisposable? BeginRequestChecks(Uri requestUri, DateTime requestReceivedAt) =>
         IsProxiedHost(requestUri.Host) ? _runRecorder?.BeginRequestChecks(requestReceivedAt) : null;
+
+    /// <summary>
+    /// Groups the faults and violations derived from plugins' request logs by
+    /// request. Call it before running the request phase and dispose it after
+    /// the response phase, so that both phases count as the same request.
+    /// </summary>
+    public IDisposable? BeginRequest(Uri requestUri) =>
+        IsProxiedHost(requestUri.Host) ? _runRecorder?.BeginRequest() : null;
 
     public async Task<RequestPhase> RunRequestAsync(CanonicalProxySession session, CancellationToken ct)
     {

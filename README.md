@@ -34,7 +34,7 @@ With Dev Proxy you:
 - **See how your app handles slow APIs**, so that you can implement the necessary affordances, and **make your app more user-friendly**.
 - **Quickly stand-up mock APIs** without writing a line of code, so that you can **focus on building your app instead of writing code you won't be shipping**.
 - **Test your AI apps** by routing OpenAI-compatible requests to a local language model and simulating LLM failures, so that you can **build reliable AI experiences without burning tokens**.
-- **Automate resilience testing in your CI/CD pipeline** with [GitHub Actions](https://github.com/dev-proxy-tools/actions), so that you can **catch issues before your customers do**.
+- **Automate resilience testing in your CI/CD pipeline** with [`devproxy run`](skills/dev-proxy/references/ci-cd-integration.md), so that you can **catch issues before your customers do**.
 - **Configure Dev Proxy in plain English** using the [Dev Proxy MCP server](https://www.npmjs.com/package/@devproxy/mcp) with your AI coding agent, so that you can **get started in seconds**.
 - Improve your app with contextual guidance on how you use APIs, to **make your app even better**.
 
@@ -94,6 +94,20 @@ The first time you start Dev Proxy, trust its certificate so that it can interce
 Then, run your app as usual. It keeps calling the real API URLs, and Dev Proxy simulates the API's rate limits and errors. Find presets for other APIs in the [samples gallery](https://aka.ms/devproxy/samples).
 
 [![Getting started with Dev Proxy](https://img.youtube.com/vi/HVTJlGSxhcw/0.jpg)](https://www.youtube.com/watch?v=HVTJlGSxhcw)
+
+## Use Dev Proxy with coding agents
+
+The [Dev Proxy agent skill](./skills/dev-proxy/SKILL.md) teaches coding agents when and how to use Dev Proxy, for example to verify code that calls an API that their sandbox can't reach, without changing machine-wide settings. Install it with the [GitHub CLI](https://cli.github.com) (v2.90.0 or later):
+
+Agent | Your user (all projects) | Your repository (commit the folder so that teammates and cloud agents get it)
+------|--------------------------|-----------------------------------------------------------------------------
+GitHub Copilot | `gh skill install dotnet/dev-proxy dev-proxy --agent github-copilot --scope user` | `gh skill install dotnet/dev-proxy dev-proxy --agent github-copilot`
+Claude Code | `gh skill install dotnet/dev-proxy dev-proxy --agent claude-code --scope user` | `gh skill install dotnet/dev-proxy dev-proxy --agent claude-code`
+OpenAI Codex | `gh skill install dotnet/dev-proxy dev-proxy --agent codex --scope user` | `gh skill install dotnet/dev-proxy dev-proxy --agent codex`
+
+The command installs the skill from the latest Dev Proxy release into `~/.copilot/skills`, `~/.claude/skills` or `~/.agents/skills` for your user, and into `.agents/skills` (GitHub Copilot and Codex) or `.claude/skills` (Claude Code) in your repository. Update it with `gh skill update dev-proxy`. To install it without the GitHub CLI, copy the [`skills/dev-proxy`](./skills/dev-proxy) folder to one of these folders.
+
+To give a cloud agent Dev Proxy itself, see [the setup recipes for coding-agent environments](./skills/dev-proxy/references/agent-environments.md).
 
 ## .NET Foundation
 

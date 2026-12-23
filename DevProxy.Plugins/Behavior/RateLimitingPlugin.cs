@@ -53,7 +53,7 @@ public sealed class RateLimitingPlugin(
     ISet<UrlToWatch> urlsToWatch,
     IProxyConfiguration proxyConfiguration,
     IConfigurationSection pluginConfigurationSection,
-    IRunRecorder? runRecorder = null) :
+    IThrottlingRegistry? throttlingRegistry = null) :
     BasePlugin<RateLimitConfiguration>(
         httpClient,
         logger,
@@ -68,6 +68,9 @@ public sealed class RateLimitingPlugin(
     private RateLimitingCustomResponseLoader? _loader;
 
     public override string Name => nameof(RateLimitingPlugin);
+
+    private IThrottlingRegistry GetThrottlingRegistry(ProxyEventArgsBase e) =>
+        throttlingRegistry ?? new ThrottlingRegistry(e.GlobalData);
 
     public override async Task InitializeAsync(InitArgs e, CancellationToken cancellationToken)
     {
@@ -125,27 +128,15 @@ public sealed class RateLimitingPlugin(
             _resourcesRemaining = 0;
             var request = e.ProxySession.Request;
 
-            Logger.LogRequest($"Exceeded resource limit when calling {request.Url}. Request will be throttled", MessageType.Chaos, new LoggingContext(e.ProxySession));
+            // Without a custom response, the request passes through, so it isn't a fault
+            var respondsToRequest = Configuration.WhenLimitExceeded == RateLimitResponseWhenLimitExceeded.Throttle ||
+                Configuration.CustomResponse is not null;
+            Logger.LogRequest($"Exceeded resource limit when calling {request.Url}. Request will be throttled", MessageType.Chaos, new LoggingContext(e.ProxySession), respondsToRequest ? RequestLogEvent.CreateFault("rate limit exceeded") : RequestLogEvent.CreateInfo());
             if (Configuration.WhenLimitExceeded == RateLimitResponseWhenLimitExceeded.Throttle)
             {
-                if (!e.GlobalData.TryGetValue(RetryAfterPlugin.ThrottledRequestsKey, out var value))
-                {
-                    value = new List<ThrottlerInfo>();
-                    e.GlobalData.Add(RetryAfterPlugin.ThrottledRequestsKey, value);
-                }
-
-                var throttledRequests = value as List<ThrottlerInfo>;
-                throttledRequests?.Add(new(
-                    BuildThrottleKey(request),
-                    ShouldThrottle,
-                    _resetTime
-                )
-                {
-                    MatchesRequest = MatchesThrottleKey
-                });
+                RegisterThrottler(GetThrottlingRegistry(e), request);
                 ThrottleResponse(e);
                 state.HasBeenSet = true;
-                runRecorder?.RecordFault(Name, "rate limit exceeded", request.OriginalUrl);
             }
             else
             {
@@ -175,27 +166,12 @@ public sealed class RateLimitingPlugin(
                     var responseCode = (HttpStatusCode)(Configuration.CustomResponse.StatusCode ?? 200);
                     if (responseCode == HttpStatusCode.TooManyRequests)
                     {
-                        if (!e.GlobalData.TryGetValue(RetryAfterPlugin.ThrottledRequestsKey, out var value))
-                        {
-                            value = new List<ThrottlerInfo>();
-                            e.GlobalData.Add(RetryAfterPlugin.ThrottledRequestsKey, value);
-                        }
-
-                        var throttledRequests = value as List<ThrottlerInfo>;
-                        throttledRequests?.Add(new(
-                            BuildThrottleKey(request),
-                            ShouldThrottle,
-                            _resetTime
-                        )
-                        {
-                            MatchesRequest = MatchesThrottleKey
-                        });
+                        RegisterThrottler(GetThrottlingRegistry(e), request);
                     }
 
                     string body = ProxyUtils.SerializeBody(Configuration.CustomResponse.Body);
                     e.ProxySession.Respond(body, responseCode, headers);
                     state.HasBeenSet = true;
-                    runRecorder?.RecordFault(Name, "rate limit exceeded", request.OriginalUrl);
                 }
                 else
                 {
@@ -236,11 +212,15 @@ public sealed class RateLimitingPlugin(
     }
 
     private static bool MatchesThrottleKey(IHttpRequest request, string throttlingKey) =>
-        BuildThrottleKey(request) == throttlingKey;
+        ThrottleKeys.ForGraphWorkloadOrHost(request) == throttlingKey;
+
+    private void RegisterThrottler(IThrottlingRegistry throttlingRegistry, IHttpRequest request) =>
+        RetryAfterPlugin.RegisterThrottler(throttlingRegistry, this, RetryAfterPlugin.CreateRateLimitThrottler(
+            ThrottleKeys.ForGraphWorkloadOrHost(request), _resetTime, Configuration.HeaderRetryAfter, ShouldThrottle, MatchesThrottleKey));
 
     private ThrottlingInfo ShouldThrottle(IHttpRequest request, string throttlingKey)
     {
-        var throttleKeyForRequest = BuildThrottleKey(request);
+        var throttleKeyForRequest = ThrottleKeys.ForGraphWorkloadOrHost(request);
         return new(throttleKeyForRequest == throttlingKey ?
             (int)(_resetTime - DateTime.Now).TotalSeconds : 0,
             Configuration.HeaderRetryAfter);
@@ -284,7 +264,7 @@ public sealed class RateLimitingPlugin(
             headers.Add(new(Configuration.HeaderRetryAfter, ((int)(_resetTime - DateTime.Now).TotalSeconds).ToString(CultureInfo.InvariantCulture)));
             if (request.Headers.Any(h => h.Name.Equals("Origin", StringComparison.OrdinalIgnoreCase)))
             {
-                headers.Add(new("Access-Control-Allow-Origin", "*"));
+                ProxyUtils.AddCorsHeaders(request.Headers, headers);
                 headers.Add(new("Access-Control-Expose-Headers", Configuration.HeaderRetryAfter));
             }
 
@@ -324,7 +304,18 @@ public sealed class RateLimitingPlugin(
 
         ExposeRateLimitingForCors(headers, e);
 
-        e.SessionData.Add(Name, headers);
+        // Mock plugins and this plugin's instances read the headers of all
+        // instances that matched the request from one shared key. For headers
+        // that several instances set, the instance that runs last wins.
+        if (e.SessionData.TryGetValue(Name, out var pluginData) &&
+            pluginData is List<MockResponseHeader> rateLimitingHeaders)
+        {
+            ProxyUtils.MergeHeaders(rateLimitingHeaders, headers);
+        }
+        else
+        {
+            e.SessionData[Name] = headers;
+        }
     }
 
     private void ExposeRateLimitingForCors(List<MockResponseHeader> headers, ProxyRequestArgs e)
@@ -335,26 +326,10 @@ public sealed class RateLimitingPlugin(
             return;
         }
 
-        headers.Add(new("Access-Control-Allow-Origin", "*"));
         headers.Add(new("Access-Control-Expose-Headers", $"{Configuration.HeaderLimit}, {Configuration.HeaderRemaining}, {Configuration.HeaderReset}, {Configuration.HeaderRetryAfter}"));
     }
 
     private static string BuildApiErrorMessage(IHttpRequest r) => $"Some error was generated by the proxy. {(ProxyUtils.IsGraphRequest(r) ? ProxyUtils.IsSdkRequest(r) ? "" : string.Join(' ', MessageUtils.BuildUseSdkForErrorsMessage()) : "")}";
-
-    // throttle keys are based on the original URL so that they're stable when
-    // a plugin like RewritePlugin routes the request elsewhere
-    private static string BuildThrottleKey(IHttpRequest r)
-    {
-        var originalUri = new Uri(r.OriginalUrl);
-        if (ProxyUtils.IsGraphUrl(originalUri))
-        {
-            return GraphUtils.BuildThrottleKey(originalUri);
-        }
-        else
-        {
-            return originalUri.Host;
-        }
-    }
 
     protected override void Dispose(bool disposing)
     {

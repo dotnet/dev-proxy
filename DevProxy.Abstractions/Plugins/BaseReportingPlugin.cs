@@ -3,27 +3,36 @@
 // See the LICENSE file in the project root for more information.
 
 using DevProxy.Abstractions.Proxy;
-using DevProxy.Abstractions.Utils;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
 namespace DevProxy.Abstractions.Plugins;
 
+/// <summary>
+/// Lets Dev Proxy give each instance of a reporting plugin its own report key,
+/// so that several instances of the same plugin don't overwrite each other's reports.
+/// </summary>
+internal interface IReportKeyAssignable
+{
+    void AssignReportKey(string reportKey);
+}
+
 public abstract class BaseReportingPlugin(
     ILogger logger,
-    ISet<UrlToWatch> urlsToWatch) : BasePlugin(logger, urlsToWatch)
+    ISet<UrlToWatch> urlsToWatch) : BasePlugin(logger, urlsToWatch), IReportKeyAssignable
 {
-    protected virtual void StoreReport(object report, ProxyEventArgsBase e)
-    {
-        ArgumentNullException.ThrowIfNull(e);
+    private string? _reportKey;
 
-        if (report is null)
-        {
-            return;
-        }
+    /// <summary>
+    /// Key under which this instance stores its report. Equals <see cref="BasePlugin.Name"/>
+    /// unless the plugin is used more than once.
+    /// </summary>
+    protected string ReportKey => _reportKey ?? Name;
 
-        ((Dictionary<string, object>)e.GlobalData[ProxyUtils.ReportsKey])[Name] = report;
-    }
+    void IReportKeyAssignable.AssignReportKey(string reportKey) => _reportKey = reportKey;
+
+    protected virtual void StoreReport(object report, ProxyEventArgsBase e) =>
+        ReportStore.StoreReport(ReportKey, report, e);
 }
 
 public abstract class BaseReportingPlugin<TConfiguration>(
@@ -37,17 +46,18 @@ public abstract class BaseReportingPlugin<TConfiguration>(
         logger,
         urlsToWatch,
         proxyConfiguration,
-        configurationSection) where TConfiguration : new()
+        configurationSection), IReportKeyAssignable where TConfiguration : new()
 {
-    protected virtual void StoreReport(object report, ProxyEventArgsBase e)
-    {
-        ArgumentNullException.ThrowIfNull(e);
+    private string? _reportKey;
 
-        if (report is null)
-        {
-            return;
-        }
+    /// <summary>
+    /// Key under which this instance stores its report. Equals <see cref="BasePlugin.Name"/>
+    /// unless the plugin is used more than once.
+    /// </summary>
+    protected string ReportKey => _reportKey ?? Name;
 
-        ((Dictionary<string, object>)e.GlobalData[ProxyUtils.ReportsKey])[Name] = report;
-    }
+    void IReportKeyAssignable.AssignReportKey(string reportKey) => _reportKey = reportKey;
+
+    protected virtual void StoreReport(object report, ProxyEventArgsBase e) =>
+        ReportStore.StoreReport(ReportKey, report, e);
 }

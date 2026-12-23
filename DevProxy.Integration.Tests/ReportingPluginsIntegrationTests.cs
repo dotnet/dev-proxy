@@ -2,10 +2,12 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for more information.
 
+using System.Globalization;
 using System.Net;
 using DevProxy.Abstractions.Models;
 using DevProxy.Abstractions.Proxy;
 using DevProxy.Abstractions.Utils;
+using DevProxy.Plugins.Reporters;
 using DevProxy.Plugins.Reporting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -80,6 +82,49 @@ public sealed class ReportingPluginsIntegrationTests
 
         var report = GetReport<ExecutionSummaryPluginReportBase>(args, plugin.Name);
         Assert.NotEmpty(report.Data);
+    }
+
+    [Fact]
+    public async Task PlainTextReporter_DoesNotOverwriteReportsWhenTimestampNameAlsoExists()
+    {
+        var directory = Directory.CreateTempSubdirectory("devproxy-reports-");
+        try
+        {
+            const string stem = "ExecutionSummaryPlugin_PlainTextReporter";
+            var original = Path.Combine(directory.FullName, $"{stem}.txt");
+            await File.WriteAllTextAsync(original, "original recording");
+            var now = DateTime.Now;
+            var timestamped = new List<string>();
+            for (var seconds = 0; seconds < 10; seconds++)
+            {
+                var timestamp = now.AddSeconds(seconds).ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
+                var path = Path.Combine(directory.FullName, $"{stem}_{timestamp}.txt");
+                await File.WriteAllTextAsync(path, "previous recording");
+                timestamped.Add(path);
+            }
+
+            var args = Recording(PassedThroughRequestLogs());
+            using var summary = CreateExecutionSummaryPlugin("url");
+            using var reporter = new PlainTextReporter(NullLogger<PlainTextReporter>.Instance,
+                KestrelProxyHarness.BuildUrlsToWatch("api.contoso.com"),
+                new TestProxyConfiguration { ReportsFolder = directory.FullName });
+            await summary.AfterRecordingStopAsync(args, CancellationToken.None);
+            await reporter.AfterRecordingStopAsync(args, CancellationToken.None);
+
+            var written = Assert.Single(args.ReportFiles);
+            Assert.NotEqual(original, written);
+            Assert.DoesNotContain(written, timestamped);
+            Assert.Equal("original recording", await File.ReadAllTextAsync(original));
+            foreach (var path in timestamped)
+            {
+                Assert.Equal("previous recording", await File.ReadAllTextAsync(path));
+            }
+            Assert.Contains("https://api.contoso.com/users", await File.ReadAllTextAsync(written), StringComparison.Ordinal);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
     }
 
     // Engine-shaped log stream for a single passed-through request, including the

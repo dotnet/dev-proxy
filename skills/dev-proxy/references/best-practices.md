@@ -21,7 +21,7 @@
 ## Plugins
 
 - The order of plugins in the configuration file matters. Dev Proxy executes plugins in the order they are listed.
-- Plugins that can simulate a response should be put last, right before reporters.
+- Use this order: `RetryAfterPlugin` first, then `LatencyPlugin`, then plugins that simulate a response (`OAuthProviderMockPlugin` before `AuthPlugin`, `AuthPlugin` before other mocking plugins), then reporting plugins, and reporters last.
 - When adding plugin config sections, include `$schema` property for validation.
 - Multiple instances of the same plugin can be used to simulate different scenarios (e.g., latency for an LLM vs. a regular API). Use a clear name for each plugin's configuration section.
 - Reporter plugins are always placed after other plugins.
@@ -33,7 +33,7 @@
 - Mocks with the `nth` property should be defined first, because they're considered more specific than mocks without that property.
 - To return a dynamic Retry-After header value in mock responses, use `@dynamic` as the header's value.
 - When simulating APIs and their responses, consider using `LatencyPlugin` to make API responses feel more realistic.
-- If using `LatencyPlugin`, put it before other plugins in the configuration file so latency is simulated before mock responses are returned.
+- If using `LatencyPlugin`, put it right after `RetryAfterPlugin` (or first, without `RetryAfterPlugin`) and before other plugins so latency is simulated before mock responses are returned.
 
 ## File Paths
 
@@ -42,6 +42,7 @@
 ## Hot Reload
 
 - Dev Proxy supports hot reload of configuration files (v2.1.0+). Modifying the configuration file while Dev Proxy is running automatically detects changes and restarts with the new configuration.
+- When `port` or `apiPort` (or its CLI override) is `0`, hot reload keeps that listener's OS-assigned port as long as the effective setting remains `0`.
 - Hot reload works for the main configuration file and plugin-specific configuration files (mock files, CRUD API data files, etc.).
 - No manual restart needed after making configuration changes — save the file and changes take effect automatically.
 - When Dev Proxy is the system proxy, it stays registered during a reload. Known limitations: Azure sign-in requests (for example, from the API Center plugins) made while Dev Proxy restarts can fail, and if Dev Proxy can't apply a changed IP address or port, the system proxy can keep pointing at the old one until the next reload or until Dev Proxy stops.
