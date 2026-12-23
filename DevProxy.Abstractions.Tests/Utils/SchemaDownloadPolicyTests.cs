@@ -12,6 +12,8 @@ public sealed class SchemaDownloadPolicyTests : IDisposable
 {
     private readonly string _settingsFolder = Directory.CreateTempSubdirectory("devproxy-settings-").FullName;
 
+    private string SettingsPath => Path.Combine(_settingsFolder, UserSettings.FileName);
+
     public void Dispose() => Directory.Delete(_settingsFolder, true);
 
     [Theory]
@@ -46,7 +48,7 @@ public sealed class SchemaDownloadPolicyTests : IDisposable
     {
         var logger = new CapturingLogger();
 
-        var settings = UserSettings.Load(Path.Combine(_settingsFolder, UserSettings.FileName), logger);
+        var settings = UserSettings.Load(SettingsPath, logger);
 
         Assert.Empty(settings.TrustedSchemaDomains);
         Assert.Empty(logger.Warnings);
@@ -56,7 +58,7 @@ public sealed class SchemaDownloadPolicyTests : IDisposable
     public void Load_ValidFile_ReturnsTrustedSchemaDomains()
     {
         var logger = new CapturingLogger();
-        var path = CreateSettingsFile("""
+        CreateSettingsFile("""
             {
               // other settings are ignored
               "other": true,
@@ -64,7 +66,7 @@ public sealed class SchemaDownloadPolicyTests : IDisposable
             }
             """);
 
-        var settings = UserSettings.Load(path, logger);
+        var settings = UserSettings.Load(SettingsPath, logger);
 
         Assert.Equal(["https://contoso.com/schemas/", "https://schemas.fabrikam.com/"], settings.TrustedSchemaDomains);
         Assert.Empty(logger.Warnings);
@@ -80,33 +82,28 @@ public sealed class SchemaDownloadPolicyTests : IDisposable
     public void Load_InvalidFile_WarnsAndTrustsNothing(string contents)
     {
         var logger = new CapturingLogger();
-        var path = CreateSettingsFile(contents);
+        CreateSettingsFile(contents);
 
-        var settings = UserSettings.Load(path, logger);
+        var settings = UserSettings.Load(SettingsPath, logger);
 
         Assert.Empty(settings.TrustedSchemaDomains);
-        Assert.Contains(logger.Warnings, warning => warning.Contains(path, StringComparison.Ordinal));
+        Assert.Contains(logger.Warnings, warning => warning.Contains(SettingsPath, StringComparison.Ordinal));
     }
 
     [Fact]
     public void Load_ChangedFile_ReturnsNewSettings()
     {
         var logger = new CapturingLogger();
-        var path = CreateSettingsFile("""{ "trustedSchemaDomains": ["https://contoso.com/"] }""");
-        _ = UserSettings.Load(path, logger);
+        CreateSettingsFile("""{ "trustedSchemaDomains": ["https://contoso.com/"] }""");
+        _ = UserSettings.Load(SettingsPath, logger);
 
-        File.WriteAllText(path, """{ "trustedSchemaDomains": ["https://contoso.com/", "https://fabrikam.com/"] }""");
-        var settings = UserSettings.Load(path, logger);
+        CreateSettingsFile("""{ "trustedSchemaDomains": ["https://contoso.com/", "https://fabrikam.com/"] }""");
+        var settings = UserSettings.Load(SettingsPath, logger);
 
         Assert.Equal(["https://contoso.com/", "https://fabrikam.com/"], settings.TrustedSchemaDomains);
     }
 
-    private string CreateSettingsFile(string contents)
-    {
-        var path = Path.Combine(_settingsFolder, UserSettings.FileName);
-        File.WriteAllText(path, contents);
-        return path;
-    }
+    private void CreateSettingsFile(string contents) => File.WriteAllText(SettingsPath, contents);
 
     private sealed class CapturingLogger : ILogger
     {
