@@ -75,7 +75,7 @@ jobs:
       - name: Install Sign CLI tool
         run: dotnet tool install --tool-path . sign --version 0.9.1-beta.25181.2
       - name: Azure CLI Login
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ secrets.DOTNET_APPLICATION_ID }}
           tenant-id: ${{ secrets.DOTNET_TENANT_ID }}
