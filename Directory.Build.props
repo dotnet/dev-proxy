@@ -3,6 +3,14 @@
     <!-- Pin the analyzer rule set so that a newer .NET SDK doesn't introduce new build errors -->
     <AnalysisLevel>11.0</AnalysisLevel>
   </PropertyGroup>
+  <!-- Set DevProxyLocalRid (for example, osx-arm64) to use platform-specific native assets in local Debug builds without changing output paths. -->
+  <PropertyGroup Condition="'$(DevProxyLocalRid)' != '' and ('$(Configuration)' == '' or '$(Configuration)' == 'Debug') and '$(RuntimeIdentifier)' == ''">
+    <RuntimeIdentifier>$(DevProxyLocalRid)</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+    <!-- Keep RID-specific restores from rewriting the portable lock files. -->
+    <NuGetLockFilePath Condition="'$(NuGetLockFilePath)' == ''">obj/packages.$(RuntimeIdentifier).lock.json</NuGetLockFilePath>
+  </PropertyGroup>
   <ItemGroup>
     <!-- Suppress until SQLitePCLRaw releases a fix for GHSA-2m69-gcr7-jv3q -->
     <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-2m69-gcr7-jv3q" />
